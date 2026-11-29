@@ -3,7 +3,7 @@
 ## Stack and folders
 
 - Next.js App Router, React, and TypeScript provide pages, UI, and server routes.
-- PostgreSQL is the application database and Drizzle maps its tables. Neander-managed Identity Platform/Firebase owns authentication; native SDKs verify identities and issue server session cookies.
+- PostgreSQL is the application database and Drizzle maps its tables. Neander-managed Identity Platform/Firebase owns authentication. Native SDKs verify sign-in and current user/revocation state; the existing SQL session table stores only a hash of an opaque app cookie. This needs only tenant-scoped user access.
 - `app/` contains pages, route handlers, shared UI, and forms. `server/` contains database, authentication, session, and validation code. `drizzle/` contains committed SQL migrations and Drizzle history. `.neander/` contains the deployment recipe and explicit migration runner.
 
 ## Tables and migrations

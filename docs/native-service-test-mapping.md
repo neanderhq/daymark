@@ -7,7 +7,7 @@ authorization, persistence or keyboard/mobile checks.
 
 | Prior assertion | Replacement or retained assertion |
 | --- | --- |
-| Seeded-host browser password login | The official Auth emulator creates the same fictional host UID. The actual login form uses the Firebase web SDK and server session-cookie endpoint. |
+| Seeded-host browser password login | The official Auth emulator creates the same fictional host UID. The actual login form uses the Firebase web SDK and exchanges its verified ID token for a hashed app session. Native account disablement/revocation deny existing sessions; a fresh sign-in restores access. |
 | Signup fixture for owner/cross-owner journeys | Native Firebase signup and session exchange establish the same isolated host context before the unchanged domain journeys. |
 | Anonymous and tampered session denial | The native session suite checks missing/tampered cookies and rejects the former database-password HTTP route. |
 | Name/timezone validation and persistence | Exercise the existing authenticated profile API; keep invalid/offset timezones, blank/long names, normalized names and persisted updates. |

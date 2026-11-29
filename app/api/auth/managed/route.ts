@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { NextResponse } from "next/server";
 import { eq } from "drizzle-orm";
 import { authConfiguration, sessionCookie, sessionCookieName, sessionId, tenantAuth } from "../../../../server/auth";
@@ -32,10 +32,10 @@ export async function POST(request: Request) {
       emailVerified: Boolean(identity.email_verified), timezone: input.timezone,
       username: "host-" + createHash("sha256").update(identity.uid).digest("hex").slice(0, 12),
     }).onConflictDoNothing({ target: user.id });
-    const session = await tenantAuth().createSessionCookie(input.idToken, { expiresIn });
+    const session = randomBytes(32).toString("base64url");
     const id = sessionId(session);
-    // Only a one-way hash is stored; Firebase remains the credential verifier.
-    await getDb().insert(sessions).values({ id, token: id, userId: identity.uid, expiresAt: new Date(Date.now() + expiresIn), updatedAt: new Date() }).onConflictDoNothing({ target: sessions.id });
+    // Firebase verifies sign-in; the existing server lease stores only a cookie hash.
+    await getDb().insert(sessions).values({ id, token: id, userId: identity.uid, createdAt: new Date(identity.auth_time * 1000), expiresAt: new Date(Date.now() + expiresIn), updatedAt: new Date() }).onConflictDoNothing({ target: sessions.id });
     const response = NextResponse.json({ ok: true });
     response.cookies.set(sessionCookieName(), session, {
       httpOnly: true, sameSite: "lax", secure: new URL(process.env.DAYMARK_APP_URL!).protocol === "https:",
