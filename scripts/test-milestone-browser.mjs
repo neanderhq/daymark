@@ -109,6 +109,11 @@ async function tabTo(page, item) {
 }
 
 async function dates(page, day = date) {
+  try {
+    await expect(page.locator('.calendar-nav h3')).toBeVisible({ timeout: 30_000 });
+  } catch (error) {
+    throw new Error(`Booking calendar unavailable at ${page.url()}: ${await page.locator('body').innerText()}`, { cause: error });
+  }
   const expected = new Intl.DateTimeFormat('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(new Date(`${day}T12:00:00Z`));
   for (let index = 0; index < 3 && await page.locator('.calendar-nav h3').innerText() !== expected; index++) {
     const next = page.getByRole('button', { name: 'Next month', exact: true });
