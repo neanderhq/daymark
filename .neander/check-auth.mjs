@@ -1,6 +1,6 @@
 // Native session and profile regression against the built image and official emulator.
 import assert from 'node:assert/strict';
-import {randomUUID} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import {request} from '@playwright/test';
 import {Client} from 'pg';
 import {nativeLogin} from '../scripts/test-native-auth.mjs';
@@ -18,6 +18,10 @@ try{
  const state=await context.storageState();
  const native=state.cookies.find(value=>value.name.startsWith('daymark.'));
  assert.ok(native.httpOnly);assert.equal(native.sameSite,'Lax');
+ assert.match(native.value,/^[A-Za-z0-9_-]{43}$/,'The browser receives an opaque app session, without identity claims');
+ const lease=(await db.query('SELECT id,token FROM session WHERE user_id=$1',[id])).rows[0];
+ assert.equal(lease.id,createHash('sha256').update(native.value).digest('hex'));
+ assert.equal(lease.token,lease.id,'Persist only the one-way session hash');
  const cookie=state.cookies.map(value=>value.name+'='+value.value).join('; ');
  assert.equal((await fetch(origin+'/api/me')).status,401);
  assert.equal((await fetch(origin+'/api/me',{headers:{cookie:cookie+'tampered'}})).status,401);

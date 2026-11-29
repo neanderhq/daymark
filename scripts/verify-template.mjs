@@ -118,6 +118,15 @@ try {
   await ready();
   const me = await json(await context.request.get(`${origin.origin}/api/me`));
   assert.equal(me.name, 'Maya Updated', 'A real profile edit must survive both reseeding and container restart');
+  try {
+    await authFixture.auth.updateUser(DEMO_HOST_ID, { disabled: true });
+    assert.equal((await context.request.get(`${origin.origin}/api/me`)).status(), 401, 'Native account disablement must deny an existing app session');
+  } finally { await authFixture.auth.updateUser(DEMO_HOST_ID, { disabled: false }); }
+  assert.equal((await context.request.get(`${origin.origin}/api/me`)).status(), 200);
+  await authFixture.auth.revokeRefreshTokens(DEMO_HOST_ID);
+  assert.equal((await context.request.get(`${origin.origin}/api/me`)).status(), 401, 'Native revocation must deny an existing app session');
+  await nativeLogin(context.request, origin.origin, {email:DEMO_EMAIL,password});
+  assert.equal((await context.request.get(`${origin.origin}/api/me`)).status(), 200, 'A fresh native sign-in must restore access');
   assert.equal((await db.query('SELECT id FROM booking WHERE invitee_email=$1', [booking.email])).rowCount, 1, 'A real public booking must survive restart');
   await nativeLogin(anonymous.request, origin.origin, {email:DEMO_EMAIL,password});
   assert.deepEqual(pageErrors, [], 'Seeded product routes must have no browser runtime errors');

@@ -51,16 +51,16 @@ async function getSession({ headers }: { headers: Headers }) {
   if (!headers.get("cookie")) return null;
   const cookie = sessionCookie(headers);
   if (!cookie) return null;
+  const [lease] = await getDb().select().from(session).where(and(eq(session.id, sessionId(cookie)), gt(session.expiresAt, new Date()))).limit(1);
+  if (!lease) return null;
   try {
-    const identity = await tenantAuth().verifySessionCookie(cookie, true);
-    const [lease] = await getDb().select().from(session).where(and(eq(session.id, sessionId(cookie)), eq(session.userId, identity.uid), gt(session.expiresAt, new Date()))).limit(1);
-    if (!lease) return null;
+    const identity = await tenantAuth().getUser(lease.userId);
+    if (identity.disabled || lease.createdAt.getTime() < Date.parse(identity.tokensValidAfterTime ?? "")) return null;
     const [profile] = await getDb().select().from(user).where(eq(user.id, identity.uid)).limit(1);
     return profile ? { user: profile, session: lease } : null;
   } catch (error) {
     const code = (error as { code?: string }).code;
-    if (["auth/argument-error", "auth/invalid-session-cookie", "auth/session-cookie-expired", "auth/session-cookie-revoked",
-      "auth/user-disabled", "auth/user-not-found", "auth/tenant-id-mismatch"].includes(code ?? "")) return null;
+    if (code === "auth/user-not-found") return null;
     throw error;
   }
 }
