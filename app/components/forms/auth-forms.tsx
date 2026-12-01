@@ -18,8 +18,13 @@ export function SignupForm() {
     try {
       const values = new FormData(event.currentTarget);
       const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+      const name = String(values.get("name")).trim();
+      if (!name) {
+        setError("Enter your name to create your account.");
+        return;
+      }
       const result = await authClient.signUp.email({
-        name: String(values.get("name")).trim(),
+        name,
         email: String(values.get("email")).trim().toLowerCase(),
         password: String(values.get("password")),
         timezone,

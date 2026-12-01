@@ -1,9 +1,13 @@
 import type { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode } from "react";
+import { Alert, AlertDescription } from "../../components/ui/alert";
+import { Button as FoundationButton } from "../../components/ui/button";
+import { Card as FoundationCard } from "../../components/ui/card";
+import { Input as FoundationInput } from "../../components/ui/input";
 
 type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & { variant?: "primary" | "secondary" };
 
 export function Button({ className = "", variant = "primary", ...props }: ButtonProps) {
-  return <button className={`button ${variant === "secondary" ? "button-secondary" : ""} ${className}`.trim()} {...props} />;
+  return <FoundationButton size="lg" variant={variant === "secondary" ? "outline" : "default"} className={`button ${className}`} {...props} />;
 }
 
 type InputProps = InputHTMLAttributes<HTMLInputElement> & { label: string; error?: string; hint?: string };
@@ -13,7 +17,7 @@ export function Input({ id, label, error, hint, className = "", ...props }: Inpu
   return (
     <div className="field">
       <label htmlFor={inputId}>{label}</label>
-      <input id={inputId} className={`input ${error ? "input-error" : ""} ${className}`.trim()} aria-invalid={Boolean(error)} aria-describedby={error ? `${inputId}-error` : hint ? `${inputId}-hint` : undefined} {...props} />
+      <FoundationInput id={inputId} className={`input ${className}`} aria-invalid={Boolean(error)} aria-describedby={error ? `${inputId}-error` : hint ? `${inputId}-hint` : undefined} {...props} />
       {hint && !error && <span className="field-hint" id={`${inputId}-hint`}>{hint}</span>}
       {error && <ErrorField id={`${inputId}-error`}>{error}</ErrorField>}
     </div>
@@ -21,11 +25,11 @@ export function Input({ id, label, error, hint, className = "", ...props }: Inpu
 }
 
 export function ErrorField({ children, id }: { children: ReactNode; id?: string }) {
-  return <p className="error-field" id={id} role="alert">{children}</p>;
+  return <Alert className="error-field" variant="destructive" id={id}><AlertDescription>{children}</AlertDescription></Alert>;
 }
 
 export function Card({ children, className = "" }: { children: ReactNode; className?: string }) {
-  return <section className={`card ${className}`.trim()}>{children}</section>;
+  return <FoundationCard className={`card block p-0 shadow-none ${className}`}>{children}</FoundationCard>;
 }
 
 export function PageHeader({ eyebrow, title, description, action }: { eyebrow?: string; title: string; description?: string; action?: ReactNode }) {
