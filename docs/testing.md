@@ -21,6 +21,14 @@ TypeScript is the existing static gate; this migration does not introduce a new 
 Host login, scheduling pages, public bookings/conflicts, seed retries, preserved
 edits/deletions/native identities and restart persistence.
 
+The milestone suite migrates a separate empty database for first use. A host
+starts at the home page, recovers an interrupted signup, saves hours, activates
+and shares a booking page. A separate anonymous browser books and cancels. The
+test checks a different host's denial, native provider fixtures, 375 px keyboard
+use and both accounts of the outcome after restart. Set
+`DAYMARK_FIRST_USE_VIDEO=1` to retain raw recordings in the ignored milestone
+evidence directory for local review.
+
 The same built-image suite also runs `scripts/test-scorecard-browser.mjs` against
 its local server and disposable PostgreSQL database. It creates a fictional host,
 then checks event editing; hours, overrides, buffers, notice, horizon and meeting

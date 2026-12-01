@@ -365,10 +365,11 @@ export function BookingWidget({
           ) : slots.length > 0 ? (
             <div className="times-grid">
               {slots.map((slot) => (
-                <button
+                <Button
                   key={slot}
                   type="button"
-                  className="button button-secondary time-button"
+                  variant="secondary"
+                  className="time-button"
                   aria-label={`Choose ${formatTime(slot, timezone)}`}
                   onClick={() => {
                     setSelected(slot);
@@ -376,7 +377,7 @@ export function BookingWidget({
                   }}
                 >
                   {formatTime(slot, timezone)}
-                </button>
+                </Button>
               ))}
             </div>
           ) : (

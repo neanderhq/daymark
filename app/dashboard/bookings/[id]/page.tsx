@@ -108,7 +108,7 @@ export default async function BookingDetailsPage({
           <>
             <PageHeader eyebrow="Bookings" title={bookingDetails.inviteeName} description={isOneOffBooking ? bookingDetails.meetingName ?? "One-off meeting" : bookingDetails.eventName ?? undefined} />
             <Card className="scheduling-card">
-              <p><span className="field-label">Status</span>{statusLabel}</p>
+              <p><span className="field-label">Status</span>{" "}{statusLabel}</p>
               <div className="booking-details">
                 <p>
                   <span className="field-label">Date and time</span>
