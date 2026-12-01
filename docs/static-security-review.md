@@ -19,17 +19,19 @@ worktree. CI does not run the application or its scripts.
 Enrollment is an operator action. Adopt the workflow through the normal PR
 path, then enroll and validate one repository at a time.
 
-1. Use the approved Neander CI ChatGPT subscription login on an isolated Linux
-   Actions runner with Git, Python 3.10 or later, and Codex CLI 0.166.0. Give
-   the runner a private, runner-owned `CODEX_HOME` and sign in separately with
-   `codex login --device-auth` as that account. Check `codex login status`
-   from the runner service context. Keep authentication on the runner.
+1. Use one already signed-in Neander Codex CI runner. If it needs a new GitHub
+   registration, drain the runner and keep its existing private `CODEX_HOME`
+   with the reassigned service. Give that service exclusive use of the saved
+   login. Verify Git, Python 3.10 or later, Codex CLI 0.166.0 and
+   `codex login status` from its Linux runner context.
 2. Use the organization runner group `neander-clone-security`. Restrict access
-   to the selected repositories and their exact protected default-branch workflows, for
-   example `neanderhq/daymark/.github/workflows/static-security-review.yml@refs/heads/main`.
+   to the selected repositories and their exact protected default-branch
+   workflows, for example
+   `neanderhq/daymark/.github/workflows/static-security-review.yml@refs/heads/main`.
    Only those reviewed workflows should be able to reach the credential-bearing
    runner. Confirm workflow restrictions if the group admits public
    repositories. See [GitHub runner group access](https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/manage-access).
+   Add another clone by granting its workflow access to this same runner group.
 3. Arrange authorized operator access to reports and a retention period. Once
    runner eligibility, authentication and private storage are confirmed, set
    the repository Actions variable `NEANDER_STATIC_REVIEW_ENABLED` to
