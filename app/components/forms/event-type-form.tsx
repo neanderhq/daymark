@@ -48,6 +48,7 @@ export function EventTypeForm({ event, username, questions, mode = "default" }: 
 }) {
   const router = useRouter();
   const [savedPath, setSavedPath] = useState(username && event.id ? `/${username}/${event.slug}` : "");
+  const [savedActive, setSavedActive] = useState(event.active);
   const [currentEvent, setCurrentEvent] = useState(event);
   const [currentUsername, setCurrentUsername] = useState(username);
   const [durationChoice, setDurationChoice] = useState(
@@ -106,6 +107,7 @@ export function EventTypeForm({ event, username, questions, mode = "default" }: 
       }
       const savedUsername = saved.username ?? username;
       setSavedPath(savedUsername ? `/${savedUsername}/${saved.slug}` : "");
+      setSavedActive(saved.active);
       setCurrentEvent(saved);
       setCurrentUsername(savedUsername);
       setEventSaved(true);
@@ -277,7 +279,7 @@ export function EventTypeForm({ event, username, questions, mode = "default" }: 
             <span className="field-label">Public booking URL</span>
             <code>{savedPath || "Choose a username to create your URL"}</code>
           </div>
-          <CopyButton value={publicUrl} disabled={!publicUrl} />
+          <CopyButton value={publicUrl} disabled={!publicUrl || !savedActive} />
         </div>}
         {eventError && <ErrorField>{eventError}</ErrorField>}
         {eventSaved && <p className="success-message" role="status">Your event type is up to date.</p>}

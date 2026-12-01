@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 
 import { Button } from "./ui";
 
-export function CopyButton({ value, disabled = false }: { value: string; disabled?: boolean }) {
+export function CopyButton({ value, disabled = false, label = "Copy" }: { value: string; disabled?: boolean; label?: string }) {
   const [copied, setCopied] = useState(false);
   const [failed, setFailed] = useState(false);
 
@@ -26,9 +26,12 @@ export function CopyButton({ value, disabled = false }: { value: string; disable
         textarea.style.position = "fixed";
         textarea.style.opacity = "0";
         document.body.appendChild(textarea);
-        textarea.select();
-        document.execCommand("copy");
-        textarea.remove();
+        try {
+          textarea.select();
+          if (!document.execCommand("copy")) throw new Error("Clipboard write failed");
+        } finally {
+          textarea.remove();
+        }
       }
       setCopied(true);
     } catch {
@@ -39,7 +42,7 @@ export function CopyButton({ value, disabled = false }: { value: string; disable
   return (
     <>
       <Button type="button" variant="secondary" onClick={copy} disabled={disabled || !value}>
-        {copied ? "Copied" : "Copy"}
+        {copied ? "Copied" : label}
       </Button>
       {failed && <span className="copy-error">Copy failed. Select the URL and copy it manually.</span>}
     </>

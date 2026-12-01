@@ -4,7 +4,10 @@ import { redirect } from "next/navigation";
 import { and, asc, count, eq, gte } from "drizzle-orm";
 
 import { SignOutButton } from "../components/sign-out-button";
+import { CopyButton } from "../components/copy-button";
 import { Card, EmptyState, PageHeader } from "../components/ui";
+import { Button as FoundationButton } from "../../components/ui/button";
+import { ArrowUpRight, CalendarDays, Link2 } from "lucide-react";
 import { getAuth } from "../../server/auth";
 import { getDb } from "../../server/db";
 import { ensureSchedulingDefaults } from "../../server/scheduling";
@@ -37,7 +40,7 @@ export default async function DashboardPage() {
   await ensureSchedulingDefaults(session.user.id);
   const now = new Date();
   const [event] = await getDb()
-    .select({ name: eventType.name, durationMinutes: eventType.durationMinutes, active: eventType.active })
+    .select({ name: eventType.name, durationMinutes: eventType.durationMinutes, active: eventType.active, slug: eventType.slug })
     .from(eventType)
     .where(and(eq(eventType.userId, session.user.id), eq(eventType.isDefault, true)))
     .limit(1);
@@ -47,7 +50,7 @@ export default async function DashboardPage() {
     .where(eq(availabilityRange.userId, session.user.id))
     .orderBy(asc(availabilityRange.weekday), asc(availabilityRange.startMinute));
   const [profile] = await getDb()
-    .select({ timezone: user.timezone })
+    .select({ timezone: user.timezone, username: user.username })
     .from(user)
     .where(eq(user.id, session.user.id))
     .limit(1);
@@ -80,6 +83,8 @@ export default async function DashboardPage() {
     .orderBy(asc(booking.startUtc))
     .limit(1);
   const hostTimezone = profile?.timezone ?? session.user.timezone;
+  const [anyBooking] = await getDb().select({ id: booking.id }).from(booking).where(eq(booking.hostId, session.user.id)).limit(1);
+  const publicPath = event?.active && profile?.username && ranges.length > 0 ? `/${profile.username}/${event.slug}` : null;
 
   return (
     <main className="app-shell">
@@ -93,6 +98,42 @@ export default async function DashboardPage() {
       </header>
       <div className="dashboard-content">
         <PageHeader eyebrow="Your workspace" title={`Hello, ${session.user.name.split(" ")[0]}.`} description="Everything you need for the conversations ahead, all in one place." />
+        {!anyBooking && (
+          <section aria-labelledby="first-booking-title">
+            <Card className="first-booking-card">
+              <h2 id="first-booking-title">Set up your first booking</h2>
+              <ol className="first-booking-steps">
+                <li>
+                  <CalendarDays aria-hidden="true" />
+                  <div>
+                    <h3>Review your weekly hours</h3>
+                    <p>Check when invitees can book in {hostTimezone}.</p>
+                    <Link className="text-link" href="/dashboard/availability">Edit weekly hours</Link>
+                  </div>
+                </li>
+                <li>
+                  <Link2 aria-hidden="true" />
+                  <div>
+                    <h3>{publicPath ? "Share your booking link" : "Activate your booking page"}</h3>
+                    {publicPath ? (
+                      <div className="first-booking-share">
+                        <FoundationButton asChild variant="link" className="h-auto min-h-11 px-0 text-sm">
+                          <Link href={publicPath}>Open booking page <ArrowUpRight aria-hidden="true" /></Link>
+                        </FoundationButton>
+                        <CopyButton value={new URL(publicPath, process.env.DAYMARK_APP_URL).href} label="Copy booking link" />
+                      </div>
+                    ) : (
+                      <>
+                        <p>Set the meeting details, then make the page active when you’re ready to share it.</p>
+                        <Link className="text-link" href="/dashboard/event-type">Edit first booking page</Link>
+                      </>
+                    )}
+                  </div>
+                </li>
+              </ol>
+            </Card>
+          </section>
+        )}
         <div className="section-grid">
           {sections.map((section, index) => (
             <Card className="dashboard-card" key={section.title}>

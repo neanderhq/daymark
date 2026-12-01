@@ -368,7 +368,7 @@ export async function getOrCreateEventType(userId: string) {
       durationMinutes: 30,
       location: null,
       slug: "30min",
-      active: true,
+      active: false,
       isDefault: true,
     })
     .onConflictDoNothing()

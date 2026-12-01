@@ -1,7 +1,7 @@
 "use client";
 
 import { getApps, initializeApp } from "firebase/app";
-import { createUserWithEmailAndPassword, getAuth, inMemoryPersistence, setPersistence, signInWithEmailAndPassword, signOut } from "firebase/auth";
+import { createUserWithEmailAndPassword, getAuth, inMemoryPersistence, setPersistence, signInWithEmailAndPassword, signOut, updateProfile } from "firebase/auth";
 
 type Credentials = { email: string; password: string; name?: string; timezone?: string };
 
@@ -19,17 +19,26 @@ async function authenticate(input: Credentials, create: boolean) {
     }
     const signed = await (create ? createUserWithEmailAndPassword : signInWithEmailAndPassword)(auth, input.email, input.password);
     try {
+      if (create && input.name) await updateProfile(signed.user, { displayName: input.name });
       const result = await fetch("/api/auth/managed", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ idToken: await signed.user.getIdToken(), name: input.name,
+        body: JSON.stringify({ idToken: await signed.user.getIdToken(create), name: input.name,
           timezone: input.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? "UTC" }),
       });
+      if (!result.ok && create) return recoveryAfterSignup();
       return result.ok ? { error: null } : { error: { message: (await result.json()).error } };
+    } catch (error) {
+      if (create) return recoveryAfterSignup();
+      throw error;
     } finally { await signOut(auth); }
   } catch (error) {
     const code = (error as { code?: string }).code;
     return { error: { message: code === "auth/email-already-in-use" ? "An account already exists for that email address." : "Sign-in could not complete. Check your details and try again." } };
   }
+}
+
+function recoveryAfterSignup() {
+  return { error: { message: "Your account was created. Log in with the same email and password to finish setup." } };
 }
 
 export const authClient = {

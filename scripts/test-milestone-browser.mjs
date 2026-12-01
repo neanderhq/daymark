@@ -12,6 +12,7 @@ import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import { Client } from 'pg';
 import { controlledProviders } from './test-milestone-providers.mjs';
 import { startAuthEmulator, nativeLogin } from './test-native-auth.mjs';
+import { firstUseJourney } from './test-first-use-browser.mjs';
 
 const exec = promisify(execFile);
 const origin = new URL(process.env.DAYMARK_APP_URL);
@@ -173,12 +174,10 @@ const assertCallback = async (result, expected) => {
 
 try {
   await check('historical-migration', historicalMigration);
-  const runtimeDb = new URL(databaseUrl);
-  if (process.platform === 'darwin') runtimeDb.hostname = 'host.docker.internal';
   authFixture = await startAuthEmulator();
   const env = {
     ...authFixture.runtimeEnvironment,
-    DATABASE_URL: runtimeDb.href, DAYMARK_APP_URL: origin.origin, DAYMARK_APP_SECRET: process.env.DAYMARK_APP_SECRET,
+    DAYMARK_APP_URL: origin.origin, DAYMARK_APP_SECRET: process.env.DAYMARK_APP_SECRET,
     PORT: process.platform === 'linux' ? origin.port : '8080',
     DAYMARK_TEST_PROVIDER_ORIGIN: provider.origin, DAYMARK_TEST_SES_ORIGIN:provider.mailOrigin, AWS_REGION:'ap-south-1', AWS_ACCESS_KEY_ID:'fixture-daymark', AWS_SECRET_ACCESS_KEY:'fictional-test-secret-only',
     NEANDER_EMAIL_FROM:'daymark@example.invalid', AWS_SES_CONFIGURATION_SET:'fixture-config', DAYMARK_GOOGLE_CLIENT_ID: 'fictional-google-client',
@@ -187,12 +186,45 @@ try {
     DAYMARK_GOOGLE_CLIENT_SECRET: 'fictional-google-secret',
   };
   const envFile = join(directory, 'runtime.env');
-  await writeFile(envFile, Object.entries(env).map(([k, v]) => `${k}=${v}`).join('\n')+'\n', { mode: 0o600 });
   const network = process.platform === 'linux' ? ['--network', 'host'] : ['--publish', `127.0.0.1:${origin.port}:8080`];
-  await exec('docker', ['run', '--detach', '--name', name, '--env-file', envFile, ...network, image], { timeout: 60_000 });
-  running = true;
-  await ready();
+  async function startApp(url) {
+    const runtimeDb = new URL(url);
+    if (process.platform === 'darwin') runtimeDb.hostname = 'host.docker.internal';
+    const values = { ...env, DATABASE_URL: runtimeDb.href };
+    await writeFile(envFile, Object.entries(values).map(([k, v]) => `${k}=${v}`).join('\n')+'\n', { mode: 0o600 });
+    await exec('docker', ['run', '--detach', '--name', name, '--env-file', envFile, ...network, image], { timeout: 60_000 });
+    running = true;
+    await ready();
+  }
+
   browser = await chromium.launch();
+  const databaseName = `daymark_first_use_${suffix}`;
+  const firstUseUrl = new URL(databaseUrl);
+  firstUseUrl.pathname = '/' + databaseName;
+  const firstUseDb = new Client({ connectionString: firstUseUrl.href });
+  await db.query(`CREATE DATABASE "${databaseName}"`);
+  try {
+    await firstUseDb.connect();
+    await migrate(drizzle(firstUseDb), { migrationsFolder: 'drizzle' });
+    await startApp(firstUseUrl);
+    await check('first-host-and-invitee', () => firstUseJourney({
+      browser, origin: origin.origin, database: firstUseDb, provider, restart, capture, fit, tabTo, dates, evidence,
+    }));
+    await check('first-host-and-invitee-access', async () => {
+      assert.equal(measurements.filter(({state}) => state.startsWith('first-use')).length, 7);
+    });
+  } finally {
+    if (running) {
+      await exec('docker', ['rm', '--force', name]);
+      running = false;
+    }
+    await firstUseDb.end();
+    await db.query(`DROP DATABASE "${databaseName}"`);
+  }
+  provider.state.deliveries.clear();
+  provider.state.attempts.length = 0;
+  provider.state.scheduleCalls.length = 0;
+  await startApp(databaseUrl);
   const host = await ownerSession('owner');
   owner = host.context;
   other = (await ownerSession('other')).context;

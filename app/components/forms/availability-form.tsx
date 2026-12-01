@@ -81,14 +81,14 @@ export function AvailabilityForm({ ranges }: { ranges: Range[] }) {
             <div className="availability-ranges">
               {day.ranges.map((range, index) => (
                 <div className="time-range" key={`${day.weekday}-${index}`}>
-                  <label className="field-label">Start</label>
-                  <input className="input range-input" type="time" value={minutesToTime(range.startMinute)} onChange={(change) => {
+                  <label className="field-label" htmlFor={`start-${day.weekday}-${index}`}>Start</label>
+                  <input id={`start-${day.weekday}-${index}`} className="input range-input" type="time" value={minutesToTime(range.startMinute)} onChange={(change) => {
                     const value = change.target.value;
                     if (!value) return;
                     updateDay(day.weekday, (current) => ({ ...current, ranges: current.ranges.map((item, itemIndex) => (itemIndex === index ? { ...item, startMinute: timeToMinutes(value) } : item)) }));
                   }} />
-                  <label className="field-label">End</label>
-                  <input className="input range-input" type="time" value={minutesToTime(range.endMinute)} onChange={(change) => {
+                  <label className="field-label" htmlFor={`end-${day.weekday}-${index}`}>End</label>
+                  <input id={`end-${day.weekday}-${index}`} className="input range-input" type="time" value={minutesToTime(range.endMinute)} onChange={(change) => {
                     const value = change.target.value;
                     if (!value) return;
                     updateDay(day.weekday, (current) => ({ ...current, ranges: current.ranges.map((item, itemIndex) => (itemIndex === index ? { ...item, endMinute: timeToMinutes(value) } : item)) }));
