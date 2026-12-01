@@ -74,11 +74,23 @@ test('profile photos reject active HTML/SVG and accept supported image signature
 
 test('reminder handler uses bound origin and sender, not event-supplied URLs', async () => {
   const {reminderEmail}=await import('../lambda/booking-reminder.mjs');
-  const event={bookingId:'fixture',token:'a'.repeat(32),recipient:'guest@example.invalid',title:'Planning call',startsAt:'2030-01-01T10:00:00Z',url:'https://attacker.invalid'};
+  const event={bookingId:'fixture',token:'a'.repeat(32),recipient:'guest@example.invalid',title:'Plan & review <studio> 🗓️',startsAt:'2030-01-01T10:00:00Z',url:'https://untrusted.example.invalid'};
   const env={DAYMARK_APP_URL:'https://app.example.invalid',NEANDER_EMAIL_FROM:'owned@apps.example.invalid',AWS_SES_CONFIGURATION_SET:'owned-config'};
   const result=reminderEmail(event,env);
   assert.equal(result.FromEmailAddress,env.NEANDER_EMAIL_FROM);assert.equal(result.ConfigurationSetName,env.AWS_SES_CONFIGURATION_SET);
-  assert.ok(result.Content.Simple.Body.Text.Data.includes('https://app.example.invalid/booking/'+event.token));
-  assert.ok(!result.Content.Simple.Body.Text.Data.includes('attacker.invalid'));
+  assert.deepEqual(result.Destination.ToAddresses, [event.recipient]);
+  const { Text, Html } = result.Content.Simple.Body;
+  const link = 'https://app.example.invalid/booking/' + event.token;
+  assert.equal(Text.Charset, 'UTF-8');
+  assert.equal(Html.Charset, 'UTF-8');
+  assert.ok(Text.Data.includes(event.title));
+  assert.match(Html.Data, /Plan &amp; review &lt;studio&gt; 🗓️/);
+  assert.doesNotMatch(Html.Data, /<studio>/);
+  for (const body of [Text, Html]) {
+    assert.ok(body.Data.includes('January 1, 2030 at 10:00:00 AM UTC'));
+    assert.ok(body.Data.includes(link));
+    assert.ok(!body.Data.includes('untrusted.example.invalid'));
+  }
+  assert.ok(Html.Data.includes('href="' + link + '"'));
   assert.throws(()=>reminderEmail({...event,token:'../other-user'},env),/Invalid booking/);
 });

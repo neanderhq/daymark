@@ -1,5 +1,8 @@
 // AWS Lambda's Node 22 runtime supplies the native AWS SDK. No cloud keys are bundled.
 import { SESv2Client, SendEmailCommand } from "@aws-sdk/client-sesv2";
+import { bookingEmailHtml } from "./email-layout.mjs";
+
+const utcDateTime = new Intl.DateTimeFormat("en-US", { dateStyle: "long", timeStyle: "long", timeZone: "UTC" });
 
 export function reminderEmail(event, env = process.env) {
   const origin = new URL(env.DAYMARK_APP_URL);
@@ -9,10 +12,16 @@ export function reminderEmail(event, env = process.env) {
     || !Number.isFinite(Date.parse(event.startsAt))) throw new Error("Invalid booking reminder");
   const link = new URL("/booking/" + event.token, origin.origin).href;
   if (!env.NEANDER_EMAIL_FROM || !env.AWS_SES_CONFIGURATION_SET) throw new Error("Managed email not ready");
+  const heading = "Meeting reminder";
+  const starts = utcDateTime.format(new Date(event.startsAt));
+  const action = { label: "Open your booking details", url: link };
   return { FromEmailAddress: env.NEANDER_EMAIL_FROM, ConfigurationSetName: env.AWS_SES_CONFIGURATION_SET,
     Destination: { ToAddresses: [event.recipient] },
-    Content: { Simple: { Subject: { Data: "Meeting reminder: " + event.title, Charset: "UTF-8" },
-      Body: { Text: { Data: "Your meeting starts at " + event.startsAt + ".\n\nOpen your booking details:\n" + link, Charset: "UTF-8" } } } },
+    Content: { Simple: { Subject: { Data: heading + ": " + event.title, Charset: "UTF-8" },
+      Body: {
+        Text: { Data: heading + ". " + event.title + "\nStarts: " + starts + "\n" + action.label + ":\n" + action.url, Charset: "UTF-8" },
+        Html: { Data: bookingEmailHtml({ heading, title: event.title, starts, action }), Charset: "UTF-8" },
+      } } },
   };
 }
 

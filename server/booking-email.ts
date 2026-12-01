@@ -1,5 +1,6 @@
 import { and, count, desc, eq, lte } from "drizzle-orm";
 import { SESv2Client, SendEmailCommand } from "@aws-sdk/client-sesv2";
+import { bookingEmailHtml } from "../lambda/email-layout.mjs";
 import { getDb, type DbTransaction } from "./db";
 import { providerEndpoint } from "./provider-endpoints";
 import { booking, bookingEmail, bookingLink, eventType, poll } from "./schema";
@@ -24,17 +25,22 @@ export async function queueBookingEmail(transaction: DbTransaction, bookingId: s
   const origin = process.env.DAYMARK_APP_URL;
   const recipientPath = record.pollToken ? "/polls/" + record.pollToken : "/booking/" + record.token;
   const receipt = origin ? new URL(recipientPath, origin).href : null;
+  const action = receipt ? { label: record.pollToken ? "View poll result" : "Open your current booking receipt", url: receipt } : null;
+  const heading = sendLabels[kind];
+  const starts = formatInstant(record.start, record.timezone);
+  const ends = formatInstant(record.end, record.timezone);
   const revision = record.history.length + (kind === "cancelled" ? 1 : 0);
   await transaction.update(bookingEmail).set({ status: "superseded" }).where(and(eq(bookingEmail.bookingId, bookingId), eq(bookingEmail.status, "pending")));
   await transaction.insert(bookingEmail).values({
     id, bookingId, kind, revision, recipient: record.recipient,
     status: bookingEmailConfigured() ? "pending" : "unconfigured", sender: process.env.NEANDER_EMAIL_FROM,
-    subject: sendLabels[kind] + ": " + title.replace(/[\r\n]+/g, " "),
-    message: [sendLabels[kind] + ". " + title,
-      "Starts: " + formatInstant(record.start, record.timezone),
-      "Ends: " + formatInstant(record.end, record.timezone),
-      receipt ? "Open your current booking receipt: " + receipt : "",
+    subject: heading + ": " + title.replace(/[\r\n]+/g, " "),
+    message: [heading + ". " + title,
+      "Starts: " + starts,
+      "Ends: " + ends,
+      action ? action.label + ": " + action.url : "",
     ].join("\n"),
+    htmlMessage: bookingEmailHtml({ heading, title, starts, ends, action }),
   });
   return id;
 }
@@ -54,7 +60,11 @@ export async function deliverBookingEmail(id: string) {
     const result = await client.send(new SendEmailCommand({
       FromEmailAddress: record.sender, ConfigurationSetName: process.env.AWS_SES_CONFIGURATION_SET,
       Destination: { ToAddresses: [record.recipient] },
-      Content: { Simple: { Subject: { Data: record.subject, Charset: "UTF-8" }, Body: { Text: { Data: record.message, Charset: "UTF-8" } } } },
+      Content: { Simple: { Subject: { Data: record.subject, Charset: "UTF-8" }, Body: {
+        Text: { Data: record.message, Charset: "UTF-8" },
+        // Pre-migration rows retain the original send payload, including any retry.
+        ...(record.htmlMessage === null ? {} : { Html: { Data: record.htmlMessage, Charset: "UTF-8" } }),
+      } } },
     }));
     if (result.MessageId) await database.update(bookingEmail).set({ status: "accepted" }).where(eq(bookingEmail.id, id));
   } catch (error) {
