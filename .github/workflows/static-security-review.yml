@@ -42,8 +42,8 @@ jobs:
     needs: configuration
     if: needs.configuration.outputs.eligible == 'true'
     runs-on:
-      group: neander-clone-security
-      labels: [self-hosted, linux]
+      group: ci-general
+      labels: [self-hosted, linux, codex-general, clone-review]
     timeout-minutes: 20
     steps:
       - name: Check out the event commit

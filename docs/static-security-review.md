@@ -24,8 +24,10 @@ path, then enroll and validate one repository at a time.
    with the reassigned service. Give that service exclusive use of the saved
    login. Verify Git, Python 3.10 or later, Codex CLI 0.166.0 and
    `codex login status` from its Linux runner context.
-2. Use the organization runner group `neander-clone-security`. Restrict access
-   to the selected repositories and their exact protected default-branch
+2. Use the shared organization runner group `ci-general`. Its general runners
+   carry `codex-general`. Add `clone-review` to the runners that should also
+   receive clone review jobs. Start with one runner for the Daymark pilot.
+   Restrict group access to selected repositories and their exact protected
    workflows, for example
    `neanderhq/daymark/.github/workflows/static-security-review.yml@refs/heads/main`.
    Only those reviewed workflows should be able to reach the credential-bearing
