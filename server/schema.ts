@@ -351,6 +351,7 @@ export const bookingEmail = pgTable(
     recipient: text("recipient").notNull(),
     subject: text("subject").notNull(),
     message: text("message").notNull(),
+    htmlMessage: text("html_message"),
     firstAttemptAt: timestamp("first_attempt_at"),
     nextAttemptAt: timestamp("next_attempt_at").defaultNow().notNull(),
   },

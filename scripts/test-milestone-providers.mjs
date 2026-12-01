@@ -47,9 +47,13 @@ export async function controlledProviders() {
         const native=JSON.parse(raw);
         assert.equal(native.FromEmailAddress,'daymark@example.invalid');
         assert.equal(native.ConfigurationSetName,'fixture-config');
-        const payload={from:native.FromEmailAddress,to:native.Destination.ToAddresses,subject:native.Content.Simple.Subject.Data,text:native.Content.Simple.Body.Text.Data};
+        const { Text, Html } = native.Content.Simple.Body;
+        const payload = {
+          from: native.FromEmailAddress, to: native.Destination.ToAddresses,
+          subject: native.Content.Simple.Subject.Data, text: Text.Data, html: Html?.Data,
+        };
         const key=randomUUID();
-        state.attempts.push({ key, payload });
+        state.attempts.push({ key, payload, native });
         if (state.mail === 'rate-limited') return send(429, {__type:'TooManyRequestsException',message:'Fictional rate limit'});
         if (state.mail === 'unavailable') return send(503, {});
         const id = randomUUID();

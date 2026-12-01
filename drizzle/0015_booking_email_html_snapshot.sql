@@ -1,0 +1,1 @@
+ALTER TABLE "booking_email" ADD COLUMN "html_message" text;

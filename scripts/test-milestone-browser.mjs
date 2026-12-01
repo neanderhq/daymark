@@ -369,14 +369,22 @@ try {
     const records = provider.state.attempts.filter(({ payload }) => payload.to[0] === email('mail'));
     assert.equal(records.length, 2);
     assert.notEqual(records[0].key, records[1].key, 'Only a rejected rate-limited request is eligible for a new send');
+    assert.deepEqual(records[0].native, records[1].native);
+    assert.equal(records[0].payload.html, (await delivery())[0].html_message);
     assert.match(records[0].payload.text, /4:00 AM.*America\/New_York/);
     assert.ok(records[0].payload.text.includes(receipt));
+    assert.match(records[0].payload.html, /Booking confirmed/);
+    assert.match(records[0].payload.html, /4:00 AM.*America\/New_York/);
+    assert.ok(records[0].payload.html.includes('href="' + receipt + '"'));
     assert.equal([...provider.state.deliveries.values()].filter(({ payload }) => payload.to[0] === email('mail')).length, 1);
     await data(await visitor.post(`/api/public/bookings/${emailed.confirmationToken}/reschedule`, { data: { startUtc: at(1, 10) } }));
     const rescheduled = await (await visitor.get(ics)).text();
     assert.equal(rescheduled.match(/^UID:.*$/m)[0], original.match(/^UID:.*$/m)[0]);
     assert.match(rescheduled, /SEQUENCE:1/);
     assert.match(rescheduled, new RegExp(at(1, 10).replace(/[-:]|\.\d{3}/g, '')));
+    const rescheduledMail = provider.state.attempts.filter(({ payload }) => payload.to[0] === email('mail')).at(-1).payload;
+    assert.match(rescheduledMail.text, /5:00 AM.*America\/New_York/);
+    assert.match(rescheduledMail.html, /5:00 AM.*America\/New_York/);
     assert.equal((await visitor.get('/api/public/bookings/invalid/calendar')).status(), 404);
     await desktop.goto(receipt);
     await expect(desktop.getByText(/email service accepted/i)).toBeVisible();
@@ -396,6 +404,10 @@ try {
     assert.equal(provider.state.scheduleCalls.filter(call=>call.name===first.schedule_name).at(-1).method,'PUT');
     await data(await visitor.post('/api/public/bookings/'+created.confirmationToken+'/cancel',{data:{}}));
     assert.equal((await stored()).status,'cancelled');assert.equal(provider.state.schedules.has(first.schedule_name),false);
+    const cancelledMail = provider.state.attempts.filter(({ payload }) => payload.to[0] === email('scheduled-proof')).at(-1).payload;
+    assert.match(cancelledMail.text, /^Booking cancelled/);
+    assert.match(cancelledMail.html, /<h1[^>]*>Booking cancelled<\/h1>/);
+    assert.ok(cancelledMail.html.includes('href="' + origin.origin + '/booking/' + created.confirmationToken + '"'));
   });
 
   await check('unknown-native-email-is-not-resent', async () => {
@@ -499,6 +511,8 @@ try {
     const resultMail = [...provider.state.deliveries.values()].find(({ payload }) => payload.subject === 'Booking confirmed: Planning window');
     assert.ok(resultMail.payload.text.includes(`/polls/${poll.token}`));
     assert.ok(!resultMail.payload.text.includes(finalized.confirmationToken));
+    assert.ok(resultMail.payload.html.includes(`href="${origin.origin}/polls/${poll.token}"`));
+    assert.ok(!resultMail.payload.html.includes(finalized.confirmationToken));
   });
 
   await check('google-calendar-conflict-checks-access', async () => {
