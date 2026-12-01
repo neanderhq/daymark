@@ -1,0 +1,56 @@
+name: Weekly static security review
+
+on:
+  schedule:
+    - cron: '23 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: weekly-static-security-review
+  cancel-in-progress: false
+
+jobs:
+  configuration:
+    name: Check review configuration
+    if: github.repository_owner == 'neanderhq'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      eligible: ${{ steps.config.outputs.eligible }}
+    env:
+      DEFAULT_REF: refs/heads/${{ github.event.repository.default_branch }}
+      REVIEW_ENABLED: ${{ vars.NEANDER_STATIC_REVIEW_ENABLED }}
+    steps:
+      - name: Explain review availability
+        id: config
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" != "$DEFAULT_REF" ]]; then
+            echo 'Static review skipped. Dispatch this workflow from the default branch.'
+          elif [[ "$REVIEW_ENABLED" != 'true' ]]; then
+            echo 'Static review skipped. Runner enrollment is pending. See docs/static-security-review.md.'
+          else
+            echo 'eligible=true' >> "$GITHUB_OUTPUT"
+            echo 'Static review is enabled for the pinned default-branch commit.'
+          fi
+
+  static-review:
+    name: Review pinned source
+    needs: configuration
+    if: needs.configuration.outputs.eligible == 'true'
+    runs-on:
+      group: neander-clone-security
+      labels: [self-hosted, linux]
+    timeout-minutes: 20
+    steps:
+      - name: Check out the event commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Review committed source with the approved Codex CI login
+        run: python3 -I -B .github/static-security-review/review.py
