@@ -74,11 +74,12 @@ export async function firstUseJourney({ browser, origin, database, provider, res
     await show(page, 'sign-up');
     await signUpFields();
 
-    // Complete native signup first, then simulate an unavailable app session exchange.
+    // Native signup/login succeeds, but the app's session exchange can return503.
+    const unavailable = 'Managed sign-in is unavailable. Try again shortly.';
     let failedExchange = 0;
     await page.route('**/api/auth/managed', async route => {
-      if (route.request().method() === 'POST' && failedExchange++ === 0) {
-        await route.fulfill({ status: 503, json: { error: 'Fictional session-store outage' } });
+      if (route.request().method() === 'POST' && failedExchange++ < 2) {
+        await route.fulfill({ status: 503, json: { error: unavailable } });
       } else await route.continue();
     });
     await activate(page, signUp);
@@ -98,6 +99,14 @@ export async function firstUseJourney({ browser, origin, database, provider, res
     await page.keyboard.type(fixture.host.password);
     await expect(emailField).toHaveValue(fixture.host.email);
     const logIn = page.getByRole('button', { name: 'Log in', exact: true });
+    await passwordField.fill(fixture.host.password + '-wrong');
+    await activate(page, logIn);
+    await expect(formError).toContainText('That email and password don’t match');
+    await passwordField.fill(fixture.host.password);
+    await activate(page, logIn);
+    await expect(formError).toContainText(unavailable);
+    assert.equal((await database.query('SELECT 1 FROM "user"')).rowCount, 0);
+    await capture(page, 'first-use-login-server-unavailable');
     await activate(page, logIn);
     await expect(page.getByRole('heading', { name: 'Hello, Maya.' })).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Set up your first booking' })).toBeVisible();
