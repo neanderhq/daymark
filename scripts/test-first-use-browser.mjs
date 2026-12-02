@@ -172,6 +172,7 @@ export async function firstUseJourney({ browser, origin, database, provider, res
     await fit(guest, 'first-use anonymous calendar');
     const day = await dates(guest);
     const calendarEntry = guest.locator('[data-calendar-date][tabindex="0"]');
+    await expect(calendarEntry).toBeEnabled();
     await tabTo(guest, calendarEntry);
     assert.ok(await calendarEntry.evaluate(element => element.matches(':focus-visible')));
     const targetDate = await day.getAttribute('data-calendar-date');
