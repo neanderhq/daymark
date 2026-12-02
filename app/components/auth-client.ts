@@ -33,7 +33,11 @@ async function authenticate(input: Credentials, create: boolean) {
     } finally { await signOut(auth); }
   } catch (error) {
     const code = (error as { code?: string }).code;
-    return { error: { message: code === "auth/email-already-in-use" ? "An account already exists for that email address." : "Sign-in could not complete. Check your details and try again." } };
+    const message = code === "auth/email-already-in-use" ? "An account already exists for that email address."
+      : ["auth/invalid-credential", "auth/wrong-password", "auth/user-not-found"].includes(code ?? "")
+        ? "That email and password don’t match. Check them and try again."
+        : "Sign-in could not complete. Try again shortly.";
+    return { error: { message } };
   }
 }
 

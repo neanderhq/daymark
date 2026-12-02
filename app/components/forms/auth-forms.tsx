@@ -70,7 +70,7 @@ export function LoginForm() {
         password: String(values.get("password")),
       });
       if (result.error) {
-        setError("That email and password don’t match. Check them and try again.");
+        setError(result.error.message || "We couldn’t sign you in. Please try again.");
         return;
       }
       router.replace("/dashboard");
