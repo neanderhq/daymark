@@ -21,6 +21,7 @@ test('seed rejects missing configuration before contacting a database', async ()
   await assert.rejects(seed({}), /DATABASE_URL/);
 });
 
+// Fixed reference dates keep the calendar assertions deterministic.
 test('sample meetings use UTC workdays across weekends and year boundaries', () => {
   assert.equal(futureWeekday(2, new Date('2026-12-31T23:59:00-08:00')).toISOString(), '2027-01-04T10:00:00.000Z');
   assert.equal(futureWeekday(2, new Date('2026-11-06T23:00:00Z')).toISOString(), '2026-11-09T10:00:00.000Z');
