@@ -5,8 +5,9 @@ import { getAuth } from "../../../../server/auth";
 import { calendarErrorResponse, googleBusyForDates } from "../../../../server/google-calendar";
 import { getDb } from "../../../../server/db";
 import { invalidSlugMessage, invalidTimezoneMessage, normalizeSlug } from "../../../../server/profile-validation";
+import { getPublicEvent, retiredUsernameMessage } from "../../../../server/public-usernames";
 import { getAvailableSlots } from "../../../../server/slots";
-import { booking, eventType, user } from "../../../../server/schema";
+import { booking } from "../../../../server/schema";
 import { isIanaTimezone } from "../../../../server/timezone";
 
 export async function GET(request: Request) {
@@ -25,19 +26,10 @@ export async function GET(request: Request) {
     return Response.json({ error: invalidTimezoneMessage }, { status: 400 });
   }
 
-  const [event] = await getDb()
-    .select({
-      id: eventType.id,
-      active: eventType.active,
-      durationMinutes: eventType.durationMinutes,
-      hostId: user.id,
-      hostTimezone: user.timezone,
-    })
-    .from(eventType)
-    .innerJoin(user, eq(eventType.userId, user.id))
-    .where(and(eq(user.username, username), eq(eventType.slug, eventSlug)))
-    .limit(1);
-  if (!event) return Response.json({ error: "This booking page isn’t available." }, { status: 404 });
+  const result = await getPublicEvent(username, eventSlug);
+  if (result.kind === "retired") return Response.json({ error: retiredUsernameMessage }, { status: 410 });
+  if (result.kind === "missing") return Response.json({ error: "This booking page isn’t available." }, { status: 404 });
+  const { event, host } = result;
 
   const rescheduleBookingId = query.get("rescheduleBookingId");
   const rescheduleToken = query.get("rescheduleToken");
@@ -50,7 +42,7 @@ export async function GET(request: Request) {
     }
     const currentTime = new Date();
     const selector = rescheduleBookingId
-      ? and(eq(booking.id, rescheduleBookingId), eq(booking.hostId, event.hostId))
+      ? and(eq(booking.id, rescheduleBookingId), eq(booking.hostId, host.id))
       : eq(booking.confirmationToken, rescheduleToken!);
     const [reschedulingBooking] = await getDb()
       .select({
@@ -82,10 +74,10 @@ export async function GET(request: Request) {
   }
 
   try {
-    const busyTimes = await googleBusyForDates(event.hostId, dates);
+    const busyTimes = await googleBusyForDates(host.id, dates);
     const payload = await availabilityPayload(dates, query.has("month"), date => getAvailableSlots({
-      hostId: event.hostId,
-      hostTimezone: event.hostTimezone,
+      hostId: host.id,
+      hostTimezone: host.timezone,
       durationMinutes,
       date,
       timezone,

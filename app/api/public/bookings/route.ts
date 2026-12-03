@@ -11,9 +11,11 @@ import {
 } from "../../../../server/bookings";
 import { getDb } from "../../../../server/db";
 import { normalizeSlug } from "../../../../server/profile-validation";
+import { RetiredPublicBookingLinkError, StalePublicBookingDetailsError } from "../../../../server/public-booking-identity";
+import { getPublicEvent, retiredUsernameMessage } from "../../../../server/public-usernames";
 import { getQuestions, hasOnlyKeys, readJsonBody } from "../../../../server/scheduling";
 import { getAvailableSlots } from "../../../../server/slots";
-import { booking, eventType, user } from "../../../../server/schema";
+import { booking } from "../../../../server/schema";
 import { getDateInTimezone } from "../../../../server/timezone";
 
 const allowedKeys = ["username", "eventSlug", "startUtc", "timezone", "name", "email", "answers"];
@@ -29,28 +31,22 @@ export async function POST(request: Request) {
     return Response.json({ error: invalidBookingDetailsMessage }, { status: 400 });
   }
 
-  const [event] = await getDb()
-    .select({
-      id: eventType.id,
-      durationMinutes: eventType.durationMinutes,
-      hostId: user.id,
-      hostTimezone: user.timezone,
-    })
-    .from(eventType)
-    .innerJoin(user, eq(eventType.userId, user.id))
-    .where(and(eq(user.username, username), eq(eventType.slug, eventSlug), eq(eventType.active, true)))
-    .limit(1);
-  if (!event) return Response.json({ error: "This booking page isn’t available." }, { status: 404 });
+  const result = await getPublicEvent(username, eventSlug);
+  if (result.kind === "retired") return Response.json({ error: retiredUsernameMessage }, { status: 410 });
+  if (result.kind === "missing" || !result.event.active) {
+    return Response.json({ error: "This booking page isn’t available." }, { status: 404 });
+  }
+  const { event, host } = result;
 
-  const questions = await getQuestions(event.hostId);
+  const questions = await getQuestions(host.id);
   const validated = validateBookingInput(body, questions);
   if (!validated.ok) return Response.json({ error: validated.error }, { status: 400 });
 
   const value = validated.value;
   const endUtc = new Date(value.startUtc.getTime() + event.durationMinutes * 60_000);
   const availableSlots = await getAvailableSlots({
-    hostId: event.hostId,
-    hostTimezone: event.hostTimezone,
+    hostId: host.id,
+    hostTimezone: host.timezone,
     durationMinutes: event.durationMinutes,
     date: getDateInTimezone(value.startUtc, value.inviteeTimezone),
     timezone: value.inviteeTimezone,
@@ -62,7 +58,7 @@ export async function POST(request: Request) {
       .from(booking)
       .where(
         and(
-          eq(booking.hostId, event.hostId),
+          eq(booking.hostId, host.id),
           eq(booking.status, "active"),
           lt(booking.startUtc, endUtc),
           gt(booking.endUtc, value.startUtc),
@@ -75,8 +71,9 @@ export async function POST(request: Request) {
 
   try {
     const created = await createBooking({
-      hostId: event.hostId,
+      hostId: host.id,
       eventTypeId: event.id,
+      publicLink: { username, eventSlug },
       startUtc: value.startUtc,
       endUtc,
       inviteeName: value.inviteeName,
@@ -86,9 +83,12 @@ export async function POST(request: Request) {
     });
     return Response.json(created, { status: 201 });
   } catch (error) {
+    if (error instanceof RetiredPublicBookingLinkError) {
+      return Response.json({ error: retiredUsernameMessage }, { status: 410 });
+    }
     const calendarUnavailable = calendarErrorResponse(error);
     if (calendarUnavailable) return calendarUnavailable;
-    if (error instanceof StaleBookingDetailsError) {
+    if (error instanceof StaleBookingDetailsError || error instanceof StalePublicBookingDetailsError) {
       return Response.json({ error: "Choose an available time." }, { status: 400 });
     }
     if (error instanceof SlotTakenError) {

@@ -10,6 +10,7 @@ import { chromium, expect, request } from '@playwright/test';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import { Client } from 'pg';
+import { DEMO_HOST_ID, seed } from '../.neander/seed.mjs';
 import { controlledProviders } from './test-milestone-providers.mjs';
 import { startAuthEmulator, nativeLogin } from './test-native-auth.mjs';
 import { firstUseJourney } from './test-first-use-browser.mjs';
@@ -140,15 +141,42 @@ async function historicalMigration() {
   try {
     await historical.connect();
     await migrate(drizzle(historical), { migrationsFolder: schemaDir });
-    await historical.query(`INSERT INTO "user" (id,name,email,username,timezone) VALUES ('legacy-host','Legacy Host','legacy@example.invalid','legacy','UTC');
+    await historical.query(`INSERT INTO "user" (id,name,email,username,timezone) VALUES
+      ('legacy-host','Legacy Host','legacy@example.invalid','legacy','UTC'),
+      ('retired-host','Retired Host','retired@example.invalid','retired-legacy','UTC');
       INSERT INTO event_type (id,user_id,name,slug,duration_minutes) VALUES ('legacy-page','legacy-host','Legacy meeting','existing-link',30);
       INSERT INTO booking (id,host_id,event_type_id,invitee_name,invitee_email,invitee_timezone,start_utc,end_utc,confirmation_token)
       VALUES ('legacy-booking','legacy-host','legacy-page','Legacy guest','legacy-guest@example.invalid','UTC','2030-01-01 10:00','2030-01-01 10:30','legacy-token');`);
+    await historical.query('INSERT INTO "user" (id,name,email,username,timezone) VALUES ($1,$2,$3,$4,$5)',
+      [DEMO_HOST_ID, 'Renamed fixture', 'renamed@example.invalid', 'renamed-demo', 'UTC']);
     await migrate(drizzle(historical), { migrationsFolder: 'drizzle' });
     const result = await historical.query(`SELECT u.username, e.slug, e.is_default, b.id, b.confirmation_token
       FROM "user" u JOIN event_type e ON e.user_id=u.id JOIN booking b ON b.event_type_id=e.id
       WHERE u.id='legacy-host'`);
     assert.deepEqual(result.rows, [{ username: 'legacy', slug: 'existing-link', is_default: true, id: 'legacy-booking', confirmation_token: 'legacy-token' }]);
+    await historical.query('DELETE FROM "user" WHERE id = $1', ['retired-host']);
+    await assert.rejects(historical.query('INSERT INTO "user" (id,name,email,username) VALUES ($1,$2,$3,$4)',
+      ['fixture-owner', 'Fixture owner', 'fixture-owner@example.invalid', 'retired-legacy']), { code: '23505' });
+    assert.deepEqual((await historical.query('SELECT value FROM verification WHERE id = $1',
+      ['public-username:retired-legacy'])).rows, [{ value: 'retired-host' }]);
+    const originalDemoLink = await historical.query(`SELECT v.value AS owner_id, u.id AS active_owner
+      FROM verification v LEFT JOIN "user" u ON u.id=v.value AND u.username='maya-chen'
+      WHERE v.id='public-username:maya-chen'`);
+    assert.deepEqual(originalDemoLink.rows, [{ owner_id: DEMO_HOST_ID, active_owner: null }]);
+    await assert.rejects(historical.query('UPDATE "user" SET username=$1 WHERE id=$2',
+      ['maya-chen', 'legacy-host']), { code: '23505' });
+    await historical.query('DELETE FROM "user" WHERE id=$1', [DEMO_HOST_ID]);
+    assert.deepEqual(await seed({ databaseUrl: url.href }), { created: false });
+    assert.equal((await historical.query('SELECT id FROM "user" WHERE id=$1', [DEMO_HOST_ID])).rowCount, 0);
+    // A workspace fixture restored after migration can have a profile without its seed marker.
+    await historical.query("DELETE FROM verification WHERE id='daymark-seed:workspace'");
+    await historical.query('INSERT INTO "user" (id,name,email,username) VALUES ($1,$2,$3,$4)',
+      [DEMO_HOST_ID, 'Restored fixture', 'restored@example.invalid', 'restored-demo']);
+    assert.deepEqual(await seed({ databaseUrl: url.href }), { created: false });
+    assert.deepEqual((await historical.query('SELECT username FROM "user" WHERE id=$1', [DEMO_HOST_ID])).rows,
+      [{ username: 'restored-demo' }]);
+    assert.deepEqual((await historical.query("SELECT value FROM verification WHERE id='daymark-seed:workspace'")).rows,
+      [{ value: DEMO_HOST_ID }]);
     await historical.query("INSERT INTO event_type (id,user_id,name,slug,duration_minutes) VALUES ('another','legacy-host','Another','second-link',15)");
     await assert.rejects(historical.query("UPDATE event_type SET is_default=true WHERE id='another'"), { code: '23505' });
   } finally {

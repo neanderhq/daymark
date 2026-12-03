@@ -20,7 +20,10 @@ export async function seed({ databaseUrl }) {
   try {
     await client.query('BEGIN');
     await client.query("SELECT pg_advisory_xact_lock(hashtext('template-calendly-seed-v1'))");
-    if ((await client.query('SELECT id FROM "user" WHERE id=$1', [DEMO_HOST_ID])).rowCount) {
+    const marker = await client.query(`INSERT INTO verification (id,identifier,value,expires_at)
+      VALUES ('daymark-seed:workspace','daymark-seed',$1,'infinity') ON CONFLICT (id) DO NOTHING RETURNING id`, [DEMO_HOST_ID]);
+    const existingHost = await client.query('SELECT id FROM "user" WHERE id=$1', [DEMO_HOST_ID]);
+    if (!marker.rowCount || existingHost.rowCount) {
       // The first successful seed owns initialization. Never reset edited records,
       // passwords, dates or deleted children on a retry.
       await client.query('COMMIT');

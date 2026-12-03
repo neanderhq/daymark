@@ -1,0 +1,75 @@
+import { createHash } from "node:crypto";
+import { and, eq, ne, sql } from "drizzle-orm";
+
+import { getDb, type DbTransaction } from "./db";
+import { eventType, user, verification } from "./schema";
+
+const claimNamespace = "public-username";
+export const retiredUsernameMessage = "This booking link has been retired. Contact the host for a new one.";
+
+export class UsernameTakenError extends Error {}
+
+function usernameClaim(username: string) {
+  return and(eq(verification.id, `${claimNamespace}:${username}`), eq(verification.identifier, claimNamespace));
+}
+
+export async function claimUsername(transaction: DbTransaction, username: string, ownerId: string) {
+  // Existing profiles can predate the claim, so their current names also count.
+  const [otherOwner] = await transaction.select({ id: user.id }).from(user)
+    .where(and(eq(user.username, username), ne(user.id, ownerId))).limit(1);
+  if (otherOwner) throw new UsernameTakenError();
+
+  // Native auth does not use the legacy verification table. The namespaced
+  // primary key reserves the name permanently, even after a profile is removed.
+  const [inserted] = await transaction.insert(verification).values({
+    id: `${claimNamespace}:${username}`,
+    identifier: claimNamespace,
+    value: ownerId,
+    expiresAt: sql`'infinity'::timestamp`,
+    updatedAt: new Date(),
+  }).onConflictDoNothing({ target: verification.id }).returning({ id: verification.id });
+  if (inserted) return;
+
+  const [claim] = await transaction.select({ ownerId: verification.value }).from(verification)
+    .where(usernameClaim(username));
+  if (claim?.ownerId !== ownerId) throw new UsernameTakenError();
+}
+
+export async function claimAvailableUsername(transaction: DbTransaction, ownerId: string) {
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const input = attempt === 0 ? ownerId : JSON.stringify([ownerId, attempt]);
+    const username = "host-" + createHash("sha256").update(input).digest("hex").slice(0, 12);
+    try {
+      await claimUsername(transaction, username, ownerId);
+      return username;
+    } catch (error) {
+      if (!(error instanceof UsernameTakenError)) throw error;
+    }
+  }
+  throw new UsernameTakenError();
+}
+
+export async function getPublicEvent(username: string, eventSlug: string, executor: Pick<DbTransaction, "select"> = getDb()) {
+  const [result] = await executor.select({
+    claimedBy: verification.value,
+    host: { id: user.id, name: user.name, timezone: user.timezone },
+    event: {
+      id: eventType.id,
+      name: eventType.name,
+      description: eventType.description,
+      durationMinutes: eventType.durationMinutes,
+      location: eventType.location,
+      active: eventType.active,
+    },
+  })
+    // Keep a result row for a claim even when the corresponding profile is gone.
+    .from(sql`(select 1) as requested`)
+    .leftJoin(verification, usernameClaim(username)!)
+    .leftJoin(user, and(eq(user.username, username), eq(user.id, verification.value))!)
+    .leftJoin(eventType, and(eq(eventType.userId, user.id), eq(eventType.slug, eventSlug))!)
+    .limit(1);
+
+  if (result.claimedBy && !result.host) return { kind: "retired" } as const;
+  if (!result.host || !result.event) return { kind: "missing" } as const;
+  return { kind: "event", host: result.host, event: result.event } as const;
+}
