@@ -7,6 +7,8 @@ import { and, eq, gt, lt } from "drizzle-orm";
 
 import { upsertBookingContact } from "./contacts";
 import { getDb } from "./db";
+import { requireCurrentPublicBooking, RetiredPublicBookingLinkError } from "./public-booking-identity";
+import { getPublicEvent } from "./public-usernames";
 import {
   invalidEmailMessage,
   invalidTimezoneMessage,
@@ -195,6 +197,7 @@ export function validateBookingInput(
 export async function createBooking(input: {
   hostId: string;
   eventTypeId?: string;
+  publicLink?: { username: string; eventSlug: string };
   bookingLinkId?: string;
   startUtc: Date;
   endUtc: Date;
@@ -218,7 +221,16 @@ export async function createBooking(input: {
 
   try {
     const result = await getDb().transaction(async (transaction) => {
-      await lockBookingHost(transaction, input.hostId);
+      try {
+        await lockBookingHost(transaction, input.hostId);
+      } catch (error) {
+        if (input.publicLink && error instanceof BookingNotFoundError) throw new RetiredPublicBookingLinkError();
+        throw error;
+      }
+      if (input.publicLink) {
+        const current = await getPublicEvent(input.publicLink.username, input.publicLink.eventSlug, transaction);
+        requireCurrentPublicBooking(current, input.hostId, input.eventTypeId);
+      }
       let resolvedEventTypeId = input.eventTypeId ?? null;
       let meetingDuration: number;
       let link: typeof bookingLink.$inferSelect | null = null;

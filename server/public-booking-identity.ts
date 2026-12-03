@@ -1,0 +1,11 @@
+type PublicBookingTarget =
+  | { kind: "retired" | "missing" }
+  | { kind: "event"; host: { id: string }; event: { id: string; active: boolean } };
+
+export class RetiredPublicBookingLinkError extends Error {}
+
+export function requireCurrentPublicBooking(result: PublicBookingTarget, hostId: string, eventId: string | undefined) {
+  if (result.kind !== "event" || !result.event.active || result.host.id !== hostId || result.event.id !== eventId) {
+    throw new RetiredPublicBookingLinkError();
+  }
+}

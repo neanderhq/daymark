@@ -140,10 +140,24 @@ try {
     })).status(), 409, 'A different host cannot take a retired booking name');
     await db.query('INSERT INTO "user" (id,name,email,username) VALUES ($1,$2,$3,$4)',
       [conflictingOwner, 'Conflicting fixture', `${conflictingOwner}@example.invalid`, booking.username]);
-    await db.query('INSERT INTO event_type (id,user_id,name,slug,duration_minutes,active) VALUES ($1,$2,$3,$4,30,true)',
+    await db.query('INSERT INTO event_type (id,user_id,name,slug,duration_minutes,active,is_default) VALUES ($1,$2,$3,$4,30,true,true)',
       [`${conflictingOwner}-page`, conflictingOwner, 'Fixture event', booking.eventSlug]);
     await assertRetiredLink();
     assert.equal((await db.query('SELECT id FROM booking WHERE host_id=$1', [conflictingOwner])).rowCount, 0);
+    const recovered = `recovered-${randomUUID().slice(0, 8)}`;
+    const conflictingEmail = `${conflictingOwner}@example.invalid`;
+    await authFixture.auth.createUser({ uid: conflictingOwner, email: conflictingEmail, password, emailVerified: true });
+    const recovery = await browser.newContext({ extraHTTPHeaders: { origin: origin.origin } });
+    try {
+      await nativeLogin(recovery.request, origin.origin, { email: conflictingEmail, password });
+      await json(await recovery.request.patch(`${origin.origin}/api/event-type`, { data: { ...event, username: recovered } }));
+      assert.deepEqual((await db.query('SELECT username FROM "user" WHERE id=$1', [conflictingOwner])).rows,
+        [{ username: recovered }]);
+      assert.deepEqual((await db.query('SELECT value FROM verification WHERE id=$1',
+        [`public-username:${booking.username}`])).rows, [{ value: DEMO_HOST_ID }]);
+    } finally {
+      await recovery.close();
+    }
 
     const fallbackClaim = `public-username:${created.username}`;
     assert.deepEqual((await db.query('SELECT value FROM verification WHERE id=$1', [fallbackClaim])).rows, [{ value: signupHost }]);
@@ -154,8 +168,8 @@ try {
     await db.query('DELETE FROM "user" WHERE id=$1', [conflictingOwner]);
     await json(await context.request.patch(`${origin.origin}/api/event-type`, { data: { ...event, username: booking.username } }));
     await db.query('DELETE FROM "user" WHERE id=$1', [signupHost]);
-    await db.query('DELETE FROM verification WHERE id=$1 OR (identifier=$2 AND value=$3) OR (id=$4 AND value=$5)',
-      [collisionId, 'public-username', signupHost, `public-username:${replacement}`, DEMO_HOST_ID]);
+    await db.query('DELETE FROM verification WHERE id=$1 OR (identifier=$2 AND value IN ($3,$4)) OR (id=$5 AND value=$6)',
+      [collisionId, 'public-username', signupHost, conflictingOwner, `public-username:${replacement}`, DEMO_HOST_ID]);
   }
   await json(await anonymous.request.post(`${origin.origin}/api/public/bookings`, { data: booking }), 201);
   assert.equal((await anonymous.request.post(`${origin.origin}/api/public/bookings`, { data: booking })).status(), 409, 'Booking a taken slot must be rejected');

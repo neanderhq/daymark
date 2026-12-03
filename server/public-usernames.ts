@@ -49,8 +49,8 @@ export async function claimAvailableUsername(transaction: DbTransaction, ownerId
   throw new UsernameTakenError();
 }
 
-export async function getPublicEvent(username: string, eventSlug: string) {
-  const [result] = await getDb().select({
+export async function getPublicEvent(username: string, eventSlug: string, executor: Pick<DbTransaction, "select"> = getDb()) {
+  const [result] = await executor.select({
     claimedBy: verification.value,
     host: { id: user.id, name: user.name, timezone: user.timezone },
     event: {

@@ -4,6 +4,7 @@ import test from 'node:test';
 import { availabilityDates, availabilityPayload } from '../server/calendar-availability.ts';
 import { getDateInTimezone, isIanaTimezone, zonedWallTimeToUtc } from '../server/timezone.ts';
 import { futureWeekday, seed } from '../.neander/seed.mjs';
+import { requireCurrentPublicBooking, RetiredPublicBookingLinkError } from '../server/public-booking-identity.ts';
 
 test('credential forms require client readiness and use POST', async () => {
   const source = await readFile(new URL('../app/components/forms/auth-forms.tsx', import.meta.url), 'utf8');
@@ -51,6 +52,15 @@ test('public usernames retain their claim and use one booking lookup', async () 
 test('sample meetings use UTC workdays across weekends and year boundaries', () => {
   assert.equal(futureWeekday(2, new Date('2026-12-31T23:59:00-08:00')).toISOString(), '2027-01-04T10:00:00.000Z');
   assert.equal(futureWeekday(2, new Date('2026-11-06T23:00:00Z')).toISOString(), '2026-11-09T10:00:00.000Z');
+});
+
+test('a booking write requires the original public owner and event', () => {
+  const current = { kind: 'event', host: { id: 'fixture-host' }, event: { id: 'fixture-event', active: true } };
+  assert.doesNotThrow(() => requireCurrentPublicBooking(current, 'fixture-host', 'fixture-event'));
+  for (const result of [{ kind: 'retired' }, { kind: 'missing' },
+    { ...current, host: { id: 'another-host' } }, { ...current, event: { ...current.event, active: false } }]) {
+    assert.throws(() => requireCurrentPublicBooking(result, 'fixture-host', 'fixture-event'), RetiredPublicBookingLinkError);
+  }
 });
 
 

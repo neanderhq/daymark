@@ -60,7 +60,13 @@ async function save(request: Request, create: boolean) {
         return Response.json({ error: "Edit the public username on the default page." }, { status: 400 });
       }
       if (username !== undefined && username !== owner.username) {
-        if (owner.username) await claimUsername(transaction, owner.username, hostId);
+        if (owner.username) {
+          try {
+            await claimUsername(transaction, owner.username, hostId);
+          } catch (error) {
+            if (!(error instanceof UsernameTakenError)) throw error;
+          }
+        }
         await claimUsername(transaction, username, hostId);
         await transaction.update(user).set({ username, updatedAt: new Date() }).where(eq(user.id, hostId));
       }

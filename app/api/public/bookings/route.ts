@@ -11,6 +11,7 @@ import {
 } from "../../../../server/bookings";
 import { getDb } from "../../../../server/db";
 import { normalizeSlug } from "../../../../server/profile-validation";
+import { RetiredPublicBookingLinkError } from "../../../../server/public-booking-identity";
 import { getPublicEvent, retiredUsernameMessage } from "../../../../server/public-usernames";
 import { getQuestions, hasOnlyKeys, readJsonBody } from "../../../../server/scheduling";
 import { getAvailableSlots } from "../../../../server/slots";
@@ -72,6 +73,7 @@ export async function POST(request: Request) {
     const created = await createBooking({
       hostId: host.id,
       eventTypeId: event.id,
+      publicLink: { username, eventSlug },
       startUtc: value.startUtc,
       endUtc,
       inviteeName: value.inviteeName,
@@ -81,6 +83,9 @@ export async function POST(request: Request) {
     });
     return Response.json(created, { status: 201 });
   } catch (error) {
+    if (error instanceof RetiredPublicBookingLinkError) {
+      return Response.json({ error: retiredUsernameMessage }, { status: 410 });
+    }
     const calendarUnavailable = calendarErrorResponse(error);
     if (calendarUnavailable) return calendarUnavailable;
     if (error instanceof StaleBookingDetailsError) {
