@@ -1,7 +1,7 @@
 import { googleBusyTimes, recordCalendarFailure } from "./google-calendar";
 import { deliverBookingEmail, queueBookingEmail } from "./booking-email";
 import { reconcileBookingReminder } from "./booking-reminders";
-import { randomBytes } from "node:crypto";
+import { issueBookingReceipt, verifiedBookingReceiptPattern } from "./booking-receipt";
 
 import { and, eq, gt, lt } from "drizzle-orm";
 
@@ -205,7 +205,7 @@ export async function createBooking(input: {
   durationMinutes?: number;
   pollId?: string;
   attendees?: { name: string; email: string }[];
-}): Promise<{ id: string; confirmationToken: string }> {
+}, verifiedEmail?: string | null): Promise<{ id: string; confirmationToken: string }> {
   const inviteeName = normalizeUserName(input.inviteeName);
   const inviteeEmail = normalizeEmail(input.inviteeEmail);
   if (inviteeName === null || inviteeEmail === null) throw new Error(invalidBookingDetailsMessage);
@@ -353,7 +353,7 @@ export async function createBooking(input: {
     await checkCalendarConflict(transaction, input.hostId, candidateInterval);
 
     const id = crypto.randomUUID();
-    const confirmationToken = randomBytes(24).toString("base64url");
+    const confirmationToken = issueBookingReceipt(inviteeEmail, verifiedEmail);
     await transaction.insert(booking).values({
       id,
       hostId: input.hostId,
@@ -382,7 +382,9 @@ export async function createBooking(input: {
       );
     }
 
-    await upsertBookingContact(transaction, input.hostId, inviteeName, inviteeEmail);
+    if (verifiedBookingReceiptPattern.test(confirmationToken)) {
+      await upsertBookingContact(transaction, input.hostId, inviteeName, inviteeEmail);
+    }
 
     if (input.attendees && input.attendees.length > 0) {
       const normalizedAttendees: { name: string; email: string }[] = [];
@@ -404,7 +406,9 @@ export async function createBooking(input: {
         })),
       );
       for (const attendee of normalizedAttendees) {
-        await upsertBookingContact(transaction, input.hostId, attendee.name, attendee.email);
+        if (attendee.email === verifiedEmail) {
+          await upsertBookingContact(transaction, input.hostId, attendee.name, attendee.email);
+        }
       }
     }
 
@@ -580,7 +584,9 @@ async function rescheduleBooking(selector: BookingActionSelector, startUtc: Date
       .returning({ id: booking.id });
     if (!updated) throw new BookingNotAvailableError();
 
-    await upsertBookingContact(transaction, existing.hostId, existing.inviteeName, existing.inviteeEmail);
+    if (verifiedBookingReceiptPattern.test(existing.confirmationToken)) {
+      await upsertBookingContact(transaction, existing.hostId, existing.inviteeName, existing.inviteeEmail);
+    }
     const deliveryId = await queueBookingEmail(transaction, updated.id, "rescheduled");
     return { updated, deliveryId };
   }).catch(async (error: unknown) => {

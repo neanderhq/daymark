@@ -489,7 +489,7 @@ export async function bookPollOption({
   pollId: string;
   startUtc: Date;
   extraAttendees?: { name: string; email: string }[];
-}) {
+}, verifiedEmail?: string | null) {
   const [record] = await getDb()
     .select({
       id: poll.id,
@@ -572,5 +572,5 @@ export async function bookPollOption({
     durationMinutes: record.durationMinutes,
     pollId: record.id,
     attendees,
-  });
+  }, verifiedEmail);
 }

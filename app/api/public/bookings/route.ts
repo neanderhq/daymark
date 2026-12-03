@@ -1,5 +1,6 @@
 import { calendarErrorResponse } from "../../../../server/google-calendar";
 import { and, eq, gt, lt } from "drizzle-orm";
+import { verifiedEmailForBooking } from "../../../../server/auth";
 
 import {
   createBooking,
@@ -83,7 +84,7 @@ export async function POST(request: Request) {
       inviteeEmail: value.inviteeEmail,
       inviteeTimezone: value.inviteeTimezone,
       answers: value.answers,
-    });
+    }, await verifiedEmailForBooking(request.headers));
     return Response.json(created, { status: 201 });
   } catch (error) {
     const calendarUnavailable = calendarErrorResponse(error);
