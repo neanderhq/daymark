@@ -4,7 +4,7 @@ import test from 'node:test';
 import { availabilityDates, availabilityPayload } from '../server/calendar-availability.ts';
 import { getDateInTimezone, isIanaTimezone, zonedWallTimeToUtc } from '../server/timezone.ts';
 import { futureWeekday, seed } from '../.neander/seed.mjs';
-import { requireCurrentPublicBooking, RetiredPublicBookingLinkError } from '../server/public-booking-identity.ts';
+import { requireCurrentPublicBooking, RetiredPublicBookingLinkError, StalePublicBookingDetailsError } from '../server/public-booking-identity.ts';
 
 test('credential forms require client readiness and use POST', async () => {
   const source = await readFile(new URL('../app/components/forms/auth-forms.tsx', import.meta.url), 'utf8');
@@ -37,7 +37,7 @@ test('public usernames retain their claim and use one booking lookup', async () 
   assert.match(claims, /'infinity'::timestamp/);
   assert.match(claims, /onConflictDoNothing\(\{ target: verification.id \}\)/);
   assert.match(claims, /if \(claim\?\.ownerId !== ownerId\) throw new UsernameTakenError/);
-  assert.match(claims, /or\(isNull\(verification.id\), eq\(user.id, verification.value\)\)/);
+  assert.match(claims, /leftJoin\(user, and\(eq\(user.username, username\), eq\(user.id, verification.value\)\)/);
   assert.match(claims, /if \(result.claimedBy && !result.host\) return \{ kind: "retired" \}/);
   assert.match(rename, /transaction\(async \(transaction\)[\s\S]*claimUsername\(transaction, owner.username, hostId\)[\s\S]*claimUsername\(transaction, username, hostId\)[\s\S]*transaction.update\(user\)/);
   assert.match(signup, /transaction\(async \(transaction\)[\s\S]*claimAvailableUsername\(transaction, identity.uid\)[\s\S]*transaction.insert\(user\)/);
@@ -57,9 +57,16 @@ test('sample meetings use UTC workdays across weekends and year boundaries', () 
 test('a booking write requires the original public owner and event', () => {
   const current = { kind: 'event', host: { id: 'fixture-host' }, event: { id: 'fixture-event', active: true } };
   assert.doesNotThrow(() => requireCurrentPublicBooking(current, 'fixture-host', 'fixture-event'));
-  for (const result of [{ kind: 'retired' }, { kind: 'missing' },
-    { ...current, host: { id: 'another-host' } }, { ...current, event: { ...current.event, active: false } }]) {
-    assert.throws(() => requireCurrentPublicBooking(result, 'fixture-host', 'fixture-event'), RetiredPublicBookingLinkError);
+  let bookingWriteStarted = false;
+  assert.throws(() => {
+    requireCurrentPublicBooking({ kind: 'retired' }, current.host.id, current.event.id);
+    bookingWriteStarted = true;
+  }, RetiredPublicBookingLinkError);
+  assert.equal(bookingWriteStarted, false);
+  for (const result of [{ kind: 'missing' }, { ...current, host: { id: 'another-host' } },
+    { ...current, event: { id: 'another-event', active: true } },
+    { ...current, event: { ...current.event, active: false } }]) {
+    assert.throws(() => requireCurrentPublicBooking(result, 'fixture-host', 'fixture-event'), StalePublicBookingDetailsError);
   }
 });
 

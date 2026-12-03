@@ -11,7 +11,7 @@ import {
 } from "../../../../server/bookings";
 import { getDb } from "../../../../server/db";
 import { normalizeSlug } from "../../../../server/profile-validation";
-import { RetiredPublicBookingLinkError } from "../../../../server/public-booking-identity";
+import { RetiredPublicBookingLinkError, StalePublicBookingDetailsError } from "../../../../server/public-booking-identity";
 import { getPublicEvent, retiredUsernameMessage } from "../../../../server/public-usernames";
 import { getQuestions, hasOnlyKeys, readJsonBody } from "../../../../server/scheduling";
 import { getAvailableSlots } from "../../../../server/slots";
@@ -88,7 +88,7 @@ export async function POST(request: Request) {
     }
     const calendarUnavailable = calendarErrorResponse(error);
     if (calendarUnavailable) return calendarUnavailable;
-    if (error instanceof StaleBookingDetailsError) {
+    if (error instanceof StaleBookingDetailsError || error instanceof StalePublicBookingDetailsError) {
       return Response.json({ error: "Choose an available time." }, { status: 400 });
     }
     if (error instanceof SlotTakenError) {

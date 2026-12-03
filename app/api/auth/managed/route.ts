@@ -5,7 +5,7 @@ import { authConfiguration, sessionCookie, sessionCookieName, sessionId, tenantA
 import { getDb } from "../../../../server/db";
 import { session as sessions, user } from "../../../../server/schema";
 import { normalizeUserName } from "../../../../server/profile-validation";
-import { claimAvailableUsername } from "../../../../server/public-usernames";
+import { claimAvailableUsername, claimUsername, UsernameTakenError } from "../../../../server/public-usernames";
 import { isIanaTimezone } from "../../../../server/timezone";
 
 const expiresIn = 5 * 24 * 60 * 60 * 1000;
@@ -30,8 +30,18 @@ export async function POST(request: Request) {
     // Never link a native UID to a different existing host based on email alone.
     const email = identity.email.toLowerCase();
     await getDb().transaction(async (transaction) => {
-      const [profile] = await transaction.select({ id: user.id }).from(user).where(eq(user.id, identity.uid));
-      if (profile) return;
+      const [profile] = await transaction.select({ username: user.username }).from(user)
+        .where(eq(user.id, identity.uid)).for("no key update");
+      if (profile) {
+        if (profile.username) {
+          try {
+            await claimUsername(transaction, profile.username, identity.uid);
+          } catch (error) {
+            if (!(error instanceof UsernameTakenError)) throw error;
+          }
+        }
+        return;
+      }
       const username = await claimAvailableUsername(transaction, identity.uid);
       await transaction.insert(user).values({
         id: identity.uid, name, email, emailVerified: Boolean(identity.email_verified), timezone: input.timezone, username,

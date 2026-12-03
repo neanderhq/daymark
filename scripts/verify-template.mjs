@@ -155,6 +155,9 @@ try {
         [{ username: recovered }]);
       assert.deepEqual((await db.query('SELECT value FROM verification WHERE id=$1',
         [`public-username:${booking.username}`])).rows, [{ value: DEMO_HOST_ID }]);
+      const unclaimed = `unclaimed-${randomUUID().slice(0, 8)}`;
+      await db.query('UPDATE "user" SET username=$1 WHERE id=$2', [unclaimed, conflictingOwner]);
+      assert.equal((await anonymous.request.get(`${origin.origin}/api/public/availability?username=${unclaimed}&eventSlug=${booking.eventSlug}&date=${date}&tz=UTC`)).status(), 404);
     } finally {
       await recovery.close();
     }
