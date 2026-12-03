@@ -39,8 +39,20 @@ def main():
         require(data.get('permissions') == {'contents': 'read'}, f'{file.name}: workflow permissions must be read-only')
         require('pull_request_target' not in data.get('on', {}), 'Never execute app code through pull_request_target')
         require('secrets.' not in raw, f'{file.name}: public checks must not require repository/cloud secrets')
-        for job in data['jobs'].values():
-            require('permissions' not in job, f'{file.name}: unexpected elevated job permissions')
+        for job_id, job in data['jobs'].items():
+            if (file.name, job_id) == ('codex-review-gate.yml', 'verify'):
+                require(job.get('permissions') == {'contents': 'read', 'pull-requests': 'read', 'statuses': 'write'},
+                        'The Codex gate may only read pull requests and publish a commit status')
+                require(set(data['on']) == {'workflow_run', 'workflow_dispatch'} and
+                        data['on']['workflow_run'] == {'workflows': ['Project checks'], 'types': ['completed']},
+                        'The Codex gate must be triggered from the default branch')
+                checkout, verify = job['steps']
+                require(checkout.get('uses', '').startswith('actions/checkout@') and
+                        checkout['with']['ref'] == '${{ github.sha }}' and
+                        verify.get('run') == 'python3 .github/codex-review/gate.py',
+                        'The Codex gate must only run the trusted verifier from the default branch')
+            else:
+                require('permissions' not in job, f'{file.name}: unexpected elevated job permissions')
             for step in job.get('steps', []):
                 action = step.get('uses', '')
                 if action:

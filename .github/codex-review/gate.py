@@ -79,12 +79,9 @@ def set_status(head, state, description):
     })
 
 
-def main():
-    if os.environ.get("GITHUB_REPOSITORY") != REPO or os.environ.get("GITHUB_REF") != "refs/heads/main":
-        raise ValueError("The gate must run from protected Daymark main.")
-    number = int(os.environ["PR_NUMBER"])
+def verify(pr, open_pulls):
+    number = pr["number"]
     endpoint = f"repos/{REPO}/pulls/{number}"
-    pr = api(endpoint)
     if pr["state"] != "open" or pr["base"]["ref"] != "main":
         return
     base, head = pr["base"]["sha"], pr["head"]["sha"]
@@ -92,7 +89,6 @@ def main():
         raise ValueError("GitHub did not return exact commit identifiers.")
     if not is_repair(pr):
         # A GitHub commit status is shared by any PRs with the same head SHA.
-        open_pulls = pages(f"repos/{REPO}/pulls?state=open&base=main")
         if any(is_repair(row) and row["head"]["sha"] == head for row in open_pulls):
             return
         subject = api(f"repos/{REPO}/commits/{head}")["commit"]["message"].split("\n", 1)[0]
@@ -123,6 +119,21 @@ def main():
             set_status(head, "pending", "Waiting for a signed Codex review of this commit.")
             pending = True
         time.sleep(20)
+
+
+def main():
+    if os.environ.get("GITHUB_REPOSITORY") != REPO or os.environ.get("GITHUB_REF") != "refs/heads/main":
+        raise ValueError("The gate must run from protected Daymark main.")
+    number, head = os.environ.get("PR_NUMBER", ""), os.environ.get("PR_HEAD", "")
+    open_pulls = list(pages(f"repos/{REPO}/pulls?state=open&base=main"))
+    if re.fullmatch(r"[1-9][0-9]{0,9}", number):
+        verify(api(f"repos/{REPO}/pulls/{number}"), open_pulls)
+    elif not number and SHA.fullmatch(head):
+        matches = [pr for pr in open_pulls if pr["head"]["sha"] == head]
+        if matches:
+            verify(next((pr for pr in matches if is_repair(pr)), matches[0]), open_pulls)
+    else:
+        raise ValueError("The gate requires a pull request or its exact head.")
 
 
 if __name__ == "__main__":
