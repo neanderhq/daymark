@@ -3,7 +3,6 @@ import { applicationDefault, getApps, initializeApp } from "firebase-admin/app";
 import { getAuth as firebaseAuth } from "firebase-admin/auth";
 import { and, eq, gt } from "drizzle-orm";
 import { getDb } from "./db";
-import { normalizeEmail } from "./profile-validation";
 import { session, user } from "./schema";
 
 export function authConfiguration() {
@@ -58,19 +57,12 @@ async function getSession({ headers }: { headers: Headers }) {
     const identity = await tenantAuth().getUser(lease.userId);
     if (identity.disabled || lease.createdAt.getTime() < Date.parse(identity.tokensValidAfterTime ?? "")) return null;
     const [profile] = await getDb().select().from(user).where(eq(user.id, identity.uid)).limit(1);
-    const verifiedEmail = identity.emailVerified ? normalizeEmail(identity.email) : null;
-    return profile ? { user: profile, session: lease, verifiedEmail } : null;
+    return profile ? { user: profile, session: lease } : null;
   } catch (error) {
     const code = (error as { code?: string }).code;
     if (code === "auth/user-not-found") return null;
     throw error;
   }
-}
-
-export async function verifiedEmailForBooking(headers: Headers) {
-  const appUrl = process.env.DAYMARK_APP_URL;
-  if (!appUrl || headers.get("origin") !== new URL(appUrl).origin) return null;
-  return (await getSession({ headers }))?.verifiedEmail ?? null;
 }
 
 // Existing pages and domain routes share this authoritative native session reader.

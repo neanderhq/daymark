@@ -5,27 +5,10 @@ import { availabilityDates, availabilityPayload } from '../server/calendar-avail
 import { getDateInTimezone, isIanaTimezone, zonedWallTimeToUtc } from '../server/timezone.ts';
 import { futureWeekday, seed } from '../.neander/seed.mjs';
 
-test('booking contacts preserve existing details and recipient proof matches the invitee', async () => {
-  const { bookingReceiptPattern, issueBookingReceipt, verifiedBookingReceiptPattern } =
-    await import('../server/booking-receipt.ts');
-  const invitee = 'guest@example.invalid';
-  const verified = issueBookingReceipt(invitee, invitee);
-  assert.match(verified, bookingReceiptPattern);
-  assert.match(verified, verifiedBookingReceiptPattern);
-
-  for (const token of [issueBookingReceipt(invitee), issueBookingReceipt(invitee, 'other@example.invalid'), 'a'.repeat(48)]) {
-    assert.match(token, bookingReceiptPattern);
-    assert.doesNotMatch(token, verifiedBookingReceiptPattern);
-  }
-
-  const [contacts, bookings, email, reminders] = await Promise.all(
-    ['contacts', 'bookings', 'booking-email', 'booking-reminders'].map(name =>
-      readFile(new URL(`../server/${name}.ts`, import.meta.url), 'utf8')),
-  );
-  assert.match(contacts, /\.onConflictDoNothing\(\{\s*target: \[contact\.hostId, contact\.email\]/);
-  assert.match(bookings, /if \(verifiedBookingReceiptPattern\.test\(confirmationToken\)\) \{\s*await upsertBookingContact/);
-  assert.match(email, /if \(!record \|\| !verifiedBookingReceiptPattern\.test\(record\.token\)\) return;/);
-  assert.match(reminders, /if \(!verified \|\| record\.status === "cancelled"/);
+test('booking contacts preserve an existing contact for the host and email', async () => {
+  const source = await readFile(new URL('../server/contacts.ts', import.meta.url), 'utf8');
+  const upsert = source.split('export async function upsertBookingContact(', 2)[1];
+  assert.match(upsert, /\.onConflictDoNothing\(\{\s*target: \[contact\.hostId, contact\.email\]/);
 });
 
 test('credential forms require client readiness and use POST', async () => {

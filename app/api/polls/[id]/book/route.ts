@@ -52,7 +52,7 @@ export async function POST(request: Request, context: RouteContext) {
       pollId: id,
       startUtc,
       extraAttendees,
-    }, session.verifiedEmail);
+    });
     return Response.json(created, { status: 201 });
   } catch (error) {
     const calendarUnavailable = calendarErrorResponse(error);

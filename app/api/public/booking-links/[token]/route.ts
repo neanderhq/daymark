@@ -1,5 +1,4 @@
 import { calendarErrorResponse } from "../../../../../server/google-calendar";
-import { verifiedEmailForBooking } from "../../../../../server/auth";
 import {
   BookingLinkAlreadyUsedError,
   BookingLinkNotFoundError,
@@ -95,7 +94,7 @@ export async function POST(request: Request, context: RouteContext) {
       inviteeEmail: validated.value.inviteeEmail,
       inviteeTimezone: validated.value.inviteeTimezone,
       answers: validated.value.answers,
-    }, await verifiedEmailForBooking(request.headers));
+    });
     return Response.json(created, { status: 201 });
   } catch (error) {
     const calendarUnavailable = calendarErrorResponse(error);

@@ -1,13 +1,14 @@
 import { rescheduleBookingByConfirmationToken } from "../../../../../../server/bookings";
-import { bookingReceiptPattern } from "../../../../../../server/booking-receipt";
 import { hasOnlyKeys, readJsonBody } from "../../../../../../server/scheduling";
 import { bookingActionErrorResponse, parseUtcStart } from "../../../../bookings/action-utils";
 
 type RouteContext = { params: Promise<{ token: string }> };
 
+const confirmationTokenPattern = /^(?:[A-Za-z0-9_-]{32}|[a-f0-9]{48})$/;
+
 export async function POST(request: Request, context: RouteContext) {
   const { token } = await context.params;
-  if (!bookingReceiptPattern.test(token)) {
+  if (!confirmationTokenPattern.test(token)) {
     return Response.json({ error: "Booking not found." }, { status: 404 });
   }
 
