@@ -159,9 +159,24 @@ async function historicalMigration() {
       ['fixture-owner', 'Fixture owner', 'fixture-owner@example.invalid', 'retired-legacy']), { code: '23505' });
     assert.deepEqual((await historical.query('SELECT value FROM verification WHERE id = $1',
       ['public-username:retired-legacy'])).rows, [{ value: 'retired-host' }]);
+    const originalDemoLink = await historical.query(`SELECT v.value AS owner_id, u.id AS active_owner
+      FROM verification v LEFT JOIN "user" u ON u.id=v.value AND u.username='maya-chen'
+      WHERE v.id='public-username:maya-chen'`);
+    assert.deepEqual(originalDemoLink.rows, [{ owner_id: DEMO_HOST_ID, active_owner: null }]);
+    await assert.rejects(historical.query('UPDATE "user" SET username=$1 WHERE id=$2',
+      ['maya-chen', 'legacy-host']), { code: '23505' });
     await historical.query('DELETE FROM "user" WHERE id=$1', [DEMO_HOST_ID]);
     assert.deepEqual(await seed({ databaseUrl: url.href }), { created: false });
     assert.equal((await historical.query('SELECT id FROM "user" WHERE id=$1', [DEMO_HOST_ID])).rowCount, 0);
+    // A workspace fixture restored after migration can have a profile without its seed marker.
+    await historical.query("DELETE FROM verification WHERE id='daymark-seed:workspace'");
+    await historical.query('INSERT INTO "user" (id,name,email,username) VALUES ($1,$2,$3,$4)',
+      [DEMO_HOST_ID, 'Restored fixture', 'restored@example.invalid', 'restored-demo']);
+    assert.deepEqual(await seed({ databaseUrl: url.href }), { created: false });
+    assert.deepEqual((await historical.query('SELECT username FROM "user" WHERE id=$1', [DEMO_HOST_ID])).rows,
+      [{ username: 'restored-demo' }]);
+    assert.deepEqual((await historical.query("SELECT value FROM verification WHERE id='daymark-seed:workspace'")).rows,
+      [{ value: DEMO_HOST_ID }]);
     await historical.query("INSERT INTO event_type (id,user_id,name,slug,duration_minutes) VALUES ('another','legacy-host','Another','second-link',15)");
     await assert.rejects(historical.query("UPDATE event_type SET is_default=true WHERE id='another'"), { code: '23505' });
   } finally {

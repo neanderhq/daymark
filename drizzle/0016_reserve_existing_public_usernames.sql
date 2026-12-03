@@ -25,6 +25,13 @@ CREATE TRIGGER "reserve_daymark_public_username"
 BEFORE INSERT OR UPDATE OF "username" ON "user"
 FOR EACH ROW EXECUTE FUNCTION "reserve_daymark_public_username"();
 --> statement-breakpoint
+-- The original demo link was published before a seeded workspace could be renamed.
+INSERT INTO "verification" ("id", "identifier", "value", "expires_at")
+SELECT 'public-username:maya-chen', 'public-username', "id", 'infinity'::timestamp
+FROM "user"
+WHERE "id" = 'template-calendly-maya'
+ON CONFLICT ("id") DO NOTHING;
+--> statement-breakpoint
 INSERT INTO "verification" ("id", "identifier", "value", "expires_at")
 SELECT 'public-username:' || "username", 'public-username', "id", 'infinity'::timestamp
 FROM "user"
