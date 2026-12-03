@@ -2,12 +2,19 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { authClient } from "../auth-client";
 import { Button, ErrorField, Input } from "../ui";
 
+function useClientReady() {
+  const [ready, setReady] = useState(false);
+  useEffect(() => setReady(true), []);
+  return ready;
+}
+
 export function SignupForm() {
   const router = useRouter();
+  const ready = useClientReady();
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
 
@@ -43,12 +50,12 @@ export function SignupForm() {
   }
 
   return (
-    <form className="form-stack" onSubmit={submit}>
+    <form className="form-stack" method="post" onSubmit={submit}>
       <Input name="name" label="Your name" autoComplete="name" maxLength={80} required />
       <Input name="email" label="Email address" type="email" autoComplete="email" maxLength={254} required />
       <Input name="password" label="Password" type="password" autoComplete="new-password" minLength={8} required hint="Use at least 8 characters." />
       {error && <ErrorField>{error}</ErrorField>}
-      <Button type="submit" disabled={pending}>{pending ? "Creating your account…" : "Create account"}</Button>
+      <Button type="submit" disabled={!ready || pending}>{pending ? "Creating your account…" : "Create account"}</Button>
       <p className="form-switch">Already have an account? <Link href="/login">Log in</Link></p>
     </form>
   );
@@ -56,6 +63,7 @@ export function SignupForm() {
 
 export function LoginForm() {
   const router = useRouter();
+  const ready = useClientReady();
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
 
@@ -83,11 +91,11 @@ export function LoginForm() {
   }
 
   return (
-    <form className="form-stack" onSubmit={submit}>
+    <form className="form-stack" method="post" onSubmit={submit}>
       <Input name="email" label="Email address" type="email" autoComplete="email" maxLength={254} required />
       <Input name="password" label="Password" type="password" autoComplete="current-password" required />
       {error && <ErrorField>{error}</ErrorField>}
-      <Button type="submit" disabled={pending}>{pending ? "Signing in…" : "Log in"}</Button>
+      <Button type="submit" disabled={!ready || pending}>{pending ? "Signing in…" : "Log in"}</Button>
       <p className="form-switch">New to Daymark? <Link href="/signup">Create an account</Link></p>
     </form>
   );

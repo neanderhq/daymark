@@ -1,8 +1,21 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { availabilityDates, availabilityPayload } from '../server/calendar-availability.ts';
 import { getDateInTimezone, isIanaTimezone, zonedWallTimeToUtc } from '../server/timezone.ts';
 import { futureWeekday, seed } from '../.neander/seed.mjs';
+
+test('credential forms require client readiness and use POST', async () => {
+  const source = await readFile(new URL('../app/components/forms/auth-forms.tsx', import.meta.url), 'utf8');
+  const [readiness, signup, login] = source.split(/export function (?:SignupForm|LoginForm)\(\)/);
+  assert.match(readiness, /const \[ready, setReady\] = useState\(false\)/);
+  assert.match(readiness, /useEffect\(\(\) => setReady\(true\), \[\]\)/);
+  for (const form of [signup, login]) {
+    assert.match(form, /const ready = useClientReady\(\)/);
+    assert.match(form, /<form\b[^>]*\bmethod="post"[^>]*\bonSubmit=\{submit\}/);
+    assert.match(form, /<Button\b[^>]*\btype="submit"[^>]*\bdisabled=\{!ready \|\| pending\}/);
+  }
+});
 
 test('seed rejects missing configuration before contacting a database', async () => {
   await assert.rejects(seed({}), /DATABASE_URL/);
