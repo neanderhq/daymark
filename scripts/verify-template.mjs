@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { chromium, expect } from '@playwright/test';
 import { Client } from 'pg';
 import { DEMO_EMAIL, DEMO_HOST_ID, futureWeekday, seed } from '../.neander/seed.mjs';
@@ -105,6 +105,36 @@ try {
   const availability = await json(await anonymous.request.get(`${origin.origin}/api/public/availability?username=maya-chen&eventSlug=discovery-call&date=${date}&tz=UTC`));
   assert.ok(availability.slots.length > 0, 'Seeded hours must offer real bookable slots');
   const booking = { username: 'maya-chen', eventSlug: 'discovery-call', startUtc: availability.slots[0], timezone: 'UTC', name: 'Casey Morgan', email: 'casey.morgan@example.invalid', answers: [] };
+  const retiredHost = `retired-${randomUUID()}`;
+  const signupHost = `signup-${randomUUID()}`;
+  const signupEmail = `${signupHost}@example.invalid`;
+  const retiredName = 'host-' + createHash('sha256').update(signupHost).digest('hex').slice(0, 12);
+  const claimId = `public-username:${retiredName}`;
+  await db.query('INSERT INTO "user" (id,name,email,username) VALUES ($1,$2,$3,$4)',
+    [retiredHost, 'Retired fixture', `${retiredHost}@example.invalid`, retiredName]);
+  await db.query("INSERT INTO verification (id,identifier,value,expires_at) VALUES ($1,'public-username',$2,'infinity')", [claimId, retiredHost]);
+  await db.query('DELETE FROM "user" WHERE id=$1', [retiredHost]);
+  await publicPage.goto(`${origin.origin}/${retiredName}/discovery-call`);
+  await expect(publicPage.getByText(/This booking link has been retired/)).toBeVisible();
+  assert.equal((await anonymous.request.get(`${origin.origin}/api/public/availability?username=${retiredName}&eventSlug=discovery-call&date=${date}&tz=UTC`)).status(), 410);
+  assert.equal((await anonymous.request.post(`${origin.origin}/api/public/bookings`, { data: { ...booking, username: retiredName } })).status(), 410);
+  assert.equal((await context.request.patch(`${origin.origin}/api/event-type`, { data: {
+    name: 'Discovery call', description: '', durationMinutes: 30, location: 'Video',
+    slug: 'discovery-call', active: true, username: retiredName,
+  } })).status(), 409);
+  await authFixture.auth.createUser({ uid: signupHost, email: signupEmail, password, emailVerified: true });
+  const signup = await browser.newContext();
+  try {
+    await nativeLogin(signup.request, origin.origin, { email: signupEmail, password, name: 'Signup fixture' });
+    const [created] = (await db.query('SELECT username FROM "user" WHERE id=$1', [signupHost])).rows;
+    assert.match(created.username, /^host-[a-f0-9]{12}$/);
+    assert.notEqual(created.username, retiredName);
+    assert.deepEqual((await db.query('SELECT value FROM verification WHERE id=$1', [claimId])).rows, [{ value: retiredHost }]);
+  } finally {
+    await signup.close();
+    await db.query('DELETE FROM "user" WHERE id=$1', [signupHost]);
+    await db.query('DELETE FROM verification WHERE id=$1 OR (identifier=$2 AND value=$3)', [claimId, 'public-username', signupHost]);
+  }
   await json(await anonymous.request.post(`${origin.origin}/api/public/bookings`, { data: booking }), 201);
   assert.equal((await anonymous.request.post(`${origin.origin}/api/public/bookings`, { data: booking })).status(), 409, 'Booking a taken slot must be rejected');
   await json(await context.request.patch(`${origin.origin}/api/profile`, { data: { name: 'Maya Updated', email: DEMO_EMAIL, timezone: 'UTC' } }));

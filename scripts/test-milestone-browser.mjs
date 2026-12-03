@@ -140,7 +140,9 @@ async function historicalMigration() {
   try {
     await historical.connect();
     await migrate(drizzle(historical), { migrationsFolder: schemaDir });
-    await historical.query(`INSERT INTO "user" (id,name,email,username,timezone) VALUES ('legacy-host','Legacy Host','legacy@example.invalid','legacy','UTC');
+    await historical.query(`INSERT INTO "user" (id,name,email,username,timezone) VALUES
+      ('legacy-host','Legacy Host','legacy@example.invalid','legacy','UTC'),
+      ('retired-host','Retired Host','retired@example.invalid','retired-legacy','UTC');
       INSERT INTO event_type (id,user_id,name,slug,duration_minutes) VALUES ('legacy-page','legacy-host','Legacy meeting','existing-link',30);
       INSERT INTO booking (id,host_id,event_type_id,invitee_name,invitee_email,invitee_timezone,start_utc,end_utc,confirmation_token)
       VALUES ('legacy-booking','legacy-host','legacy-page','Legacy guest','legacy-guest@example.invalid','UTC','2030-01-01 10:00','2030-01-01 10:30','legacy-token');`);
@@ -149,6 +151,9 @@ async function historicalMigration() {
       FROM "user" u JOIN event_type e ON e.user_id=u.id JOIN booking b ON b.event_type_id=e.id
       WHERE u.id='legacy-host'`);
     assert.deepEqual(result.rows, [{ username: 'legacy', slug: 'existing-link', is_default: true, id: 'legacy-booking', confirmation_token: 'legacy-token' }]);
+    await historical.query('DELETE FROM "user" WHERE id = $1', ['retired-host']);
+    assert.deepEqual((await historical.query('SELECT value FROM verification WHERE id = $1',
+      ['public-username:retired-legacy'])).rows, [{ value: 'retired-host' }]);
     await historical.query("INSERT INTO event_type (id,user_id,name,slug,duration_minutes) VALUES ('another','legacy-host','Another','second-link',15)");
     await assert.rejects(historical.query("UPDATE event_type SET is_default=true WHERE id='another'"), { code: '23505' });
   } finally {

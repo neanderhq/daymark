@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { and, eq, isNull, ne, or, sql } from "drizzle-orm";
 
 import { getDb, type DbTransaction } from "./db";
@@ -32,6 +33,20 @@ export async function claimUsername(transaction: DbTransaction, username: string
   const [claim] = await transaction.select({ ownerId: verification.value }).from(verification)
     .where(usernameClaim(username));
   if (claim?.ownerId !== ownerId) throw new UsernameTakenError();
+}
+
+export async function claimAvailableUsername(transaction: DbTransaction, ownerId: string) {
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const input = attempt === 0 ? ownerId : JSON.stringify([ownerId, attempt]);
+    const username = "host-" + createHash("sha256").update(input).digest("hex").slice(0, 12);
+    try {
+      await claimUsername(transaction, username, ownerId);
+      return username;
+    } catch (error) {
+      if (!(error instanceof UsernameTakenError)) throw error;
+    }
+  }
+  throw new UsernameTakenError();
 }
 
 export async function getPublicEvent(username: string, eventSlug: string) {

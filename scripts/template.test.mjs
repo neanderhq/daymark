@@ -39,7 +39,7 @@ test('public usernames retain their claim and use one booking lookup', async () 
   assert.match(claims, /or\(isNull\(verification.id\), eq\(user.id, verification.value\)\)/);
   assert.match(claims, /if \(result.claimedBy && !result.host\) return \{ kind: "retired" \}/);
   assert.match(rename, /transaction\(async \(transaction\)[\s\S]*claimUsername\(transaction, owner.username, hostId\)[\s\S]*claimUsername\(transaction, username, hostId\)[\s\S]*transaction.update\(user\)/);
-  assert.match(signup, /transaction\(async \(transaction\)[\s\S]*claimUsername\(transaction, username, identity.uid\)[\s\S]*transaction.insert\(user\)/);
+  assert.match(signup, /transaction\(async \(transaction\)[\s\S]*claimAvailableUsername\(transaction, identity.uid\)[\s\S]*transaction.insert\(user\)/);
   assert.match(page, /await getPublicEvent\(publicUsername, publicEventSlug\)/);
   assert.match(page, /result\?\.kind === "retired"/);
   for (const route of [availability, bookings]) {

@@ -1,11 +1,11 @@
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { NextResponse } from "next/server";
 import { eq } from "drizzle-orm";
 import { authConfiguration, sessionCookie, sessionCookieName, sessionId, tenantAuth } from "../../../../server/auth";
 import { getDb } from "../../../../server/db";
 import { session as sessions, user } from "../../../../server/schema";
 import { normalizeUserName } from "../../../../server/profile-validation";
-import { claimUsername } from "../../../../server/public-usernames";
+import { claimAvailableUsername } from "../../../../server/public-usernames";
 import { isIanaTimezone } from "../../../../server/timezone";
 
 const expiresIn = 5 * 24 * 60 * 60 * 1000;
@@ -32,8 +32,7 @@ export async function POST(request: Request) {
     await getDb().transaction(async (transaction) => {
       const [profile] = await transaction.select({ id: user.id }).from(user).where(eq(user.id, identity.uid));
       if (profile) return;
-      const username = "host-" + createHash("sha256").update(identity.uid).digest("hex").slice(0, 12);
-      await claimUsername(transaction, username, identity.uid);
+      const username = await claimAvailableUsername(transaction, identity.uid);
       await transaction.insert(user).values({
         id: identity.uid, name, email, emailVerified: Boolean(identity.email_verified), timezone: input.timezone, username,
       }).onConflictDoNothing({ target: user.id });

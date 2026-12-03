@@ -113,6 +113,13 @@
       "when": 1796117488767,
       "tag": "0015_booking_email_html_snapshot",
       "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1796280987389,
+      "tag": "0016_reserve_existing_public_usernames",
+      "breakpoints": true
     }
   ]
 }
