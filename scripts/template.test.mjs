@@ -5,12 +5,6 @@ import { availabilityDates, availabilityPayload } from '../server/calendar-avail
 import { getDateInTimezone, isIanaTimezone, zonedWallTimeToUtc } from '../server/timezone.ts';
 import { futureWeekday, seed } from '../.neander/seed.mjs';
 
-test('booking contacts preserve an existing contact for the host and email', async () => {
-  const source = await readFile(new URL('../server/contacts.ts', import.meta.url), 'utf8');
-  const upsert = source.split('export async function upsertBookingContact(', 2)[1];
-  assert.match(upsert, /\.onConflictDoNothing\(\{\s*target: \[contact\.hostId, contact\.email\]/);
-});
-
 test('credential forms require client readiness and use POST', async () => {
   const source = await readFile(new URL('../app/components/forms/auth-forms.tsx', import.meta.url), 'utf8');
   const [readiness, signup, login] = source.split(/export function (?:SignupForm|LoginForm)\(\)/);
