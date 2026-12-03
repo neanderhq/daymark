@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { registerHooks } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -150,40 +149,11 @@ async function historicalMigration() {
       FROM "user" u JOIN event_type e ON e.user_id=u.id JOIN booking b ON b.event_type_id=e.id
       WHERE u.id='legacy-host'`);
     assert.deepEqual(result.rows, [{ username: 'legacy', slug: 'existing-link', is_default: true, id: 'legacy-booking', confirmation_token: 'legacy-token' }]);
-    await verifyBookingContact(historical);
     await historical.query("INSERT INTO event_type (id,user_id,name,slug,duration_minutes) VALUES ('another','legacy-host','Another','second-link',15)");
     await assert.rejects(historical.query("UPDATE event_type SET is_default=true WHERE id='another'"), { code: '23505' });
   } finally {
     await historical.end();
     await db.query(`DROP DATABASE "${isolated}"`);
-  }
-}
-
-async function verifyBookingContact(database) {
-  const server = new URL('../server/', import.meta.url);
-  // Next resolves extensionless TypeScript imports in the app. Scope the same resolution to this test.
-  const hook = registerHooks({
-    resolve(specifier, context, nextResolve) {
-      const local = context.parentURL?.startsWith(server.href) && /^\.\.?\/[\w/-]+$/.test(specifier);
-      return nextResolve(local ? `${specifier}.ts` : specifier, context);
-    },
-  });
-  try {
-    const { upsertBookingContact } = await import(new URL('contacts.ts', server).href);
-    const host = 'legacy-host';
-    const email = 'repeat-guest@example.invalid';
-    const executor = drizzle(database);
-    const read = async () => (await database.query(
-      'SELECT id, name, updated_at::text FROM contact WHERE host_id=$1 AND email=$2', [host, email],
-    )).rows;
-    await upsertBookingContact(executor, host, 'Morgan Ellis', email);
-    const created = await read();
-    assert.equal(created.length, 1);
-    assert.equal(created[0].name, 'Morgan Ellis');
-    await upsertBookingContact(executor, host, 'Morgan E.', email);
-    assert.deepEqual(await read(), created);
-  } finally {
-    hook.deregister();
   }
 }
 
@@ -353,7 +323,18 @@ try {
     assert.deepEqual([first.status(), second.status()].sort(), [201, 409]);
     assert.equal((await db.query('SELECT count(*)::int AS count FROM booking WHERE host_id=$1 AND start_utc=$2', [host.id, at(0, 9)])).rows[0].count, 1);
     assert.ok((await data(await availability(long.slug))).slots.includes(at(0, 11)));
+    const savedContactEmail = email('long');
+    const savedContact = await data(await owner.post('/api/contacts', {
+      data: { name: 'Morgan Ellis (Studio)', email: savedContactEmail },
+    }), 201);
+    const contactSnapshot = async () => (await db.query(
+      'SELECT id, name, updated_at::text FROM contact WHERE host_id=$1 AND email=$2', [host.id, savedContactEmail],
+    )).rows;
+    const beforeBooking = await contactSnapshot();
+    assert.equal(beforeBooking.length, 1);
+    assert.equal(beforeBooking[0].id, savedContact.id);
     const longer = await data(await book(long.slug, at(0, 11), 'long'), 201);
+    assert.deepEqual(await contactSnapshot(), beforeBooking);
     let duration = (await db.query('SELECT extract(epoch from end_utc-start_utc)::int/60 AS duration FROM booking WHERE id=$1', [longer.id])).rows[0].duration;
     assert.equal(duration, 45);
     await data(await owner.patch('/api/event-type', { data: { ...longEvent, id: long.id, active: false, durationMinutes: 60 } }));
