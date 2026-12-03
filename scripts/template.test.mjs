@@ -4,7 +4,7 @@ import test from 'node:test';
 import { availabilityDates, availabilityPayload } from '../server/calendar-availability.ts';
 import { getDateInTimezone, isIanaTimezone, zonedWallTimeToUtc } from '../server/timezone.ts';
 import { futureWeekday, seed } from '../.neander/seed.mjs';
-import { requireCurrentPublicBooking, RetiredPublicBookingLinkError, StalePublicBookingDetailsError } from '../server/public-booking-identity.ts';
+import { requireCurrentPublicBooking, RetiredPublicBookingLinkError, runLockedBookingWrite, StalePublicBookingDetailsError } from '../server/public-booking-identity.ts';
 
 test('credential forms require client readiness and use POST', async () => {
   const source = await readFile(new URL('../app/components/forms/auth-forms.tsx', import.meta.url), 'utf8');
@@ -57,17 +57,36 @@ test('sample meetings use UTC workdays across weekends and year boundaries', () 
 test('a booking write requires the original public owner and event', () => {
   const current = { kind: 'event', host: { id: 'fixture-host' }, event: { id: 'fixture-event', active: true } };
   assert.doesNotThrow(() => requireCurrentPublicBooking(current, 'fixture-host', 'fixture-event'));
-  let bookingWriteStarted = false;
-  assert.throws(() => {
-    requireCurrentPublicBooking({ kind: 'retired' }, current.host.id, current.event.id);
-    bookingWriteStarted = true;
-  }, RetiredPublicBookingLinkError);
-  assert.equal(bookingWriteStarted, false);
   for (const result of [{ kind: 'missing' }, { ...current, host: { id: 'another-host' } },
     { ...current, event: { id: 'another-event', active: true } },
     { ...current, event: { ...current.event, active: false } }]) {
     assert.throws(() => requireCurrentPublicBooking(result, 'fixture-host', 'fixture-event'), StalePublicBookingDetailsError);
   }
+});
+
+test('the booking transaction stops before writes when its locked lookup reports retirement', async () => {
+  const calls = [];
+  await assert.rejects(runLockedBookingWrite(
+    async () => { calls.push('lock'); },
+    {
+      hostId: 'fixture-host', eventId: 'fixture-event',
+      load: async () => { calls.push('lookup'); return { kind: 'retired' }; },
+    },
+    async () => { calls.push('write'); },
+  ), RetiredPublicBookingLinkError);
+  assert.deepEqual(calls, ['lock', 'lookup']);
+
+  const service = await readFile(new URL('../server/bookings.ts', import.meta.url), 'utf8');
+  const transaction = service.indexOf('transaction((transaction) => runLockedBookingWrite(');
+  assert.ok(transaction >= 0);
+  const flow = service.slice(transaction).split('await deliverBookingEmail', 1)[0];
+  const lock = flow.indexOf('await lockBookingHost(transaction, input.hostId)');
+  const lookup = flow.indexOf('load: () => getPublicEvent(publicLink.username, publicLink.eventSlug, transaction)');
+  const writeCallback = flow.indexOf('} : null, async () => {');
+  const insert = flow.indexOf('await transaction.insert(booking)');
+  assert.ok(lock > 0 && lookup > lock && writeCallback > lookup && insert > writeCallback);
+  const route = await readFile(new URL('../app/api/public/bookings/route.ts', import.meta.url), 'utf8');
+  assert.match(route, /error instanceof RetiredPublicBookingLinkError\) \{\s*return Response.json\(\{ error: retiredUsernameMessage \}, \{ status: 410 \}\)/);
 });
 
 

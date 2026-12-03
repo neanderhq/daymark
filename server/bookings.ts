@@ -7,7 +7,7 @@ import { and, eq, gt, lt } from "drizzle-orm";
 
 import { upsertBookingContact } from "./contacts";
 import { getDb } from "./db";
-import { requireCurrentPublicBooking, RetiredPublicBookingLinkError } from "./public-booking-identity";
+import { RetiredPublicBookingLinkError, runLockedBookingWrite } from "./public-booking-identity";
 import { getPublicEvent } from "./public-usernames";
 import {
   invalidEmailMessage,
@@ -219,18 +219,20 @@ export async function createBooking(input: {
   }
   if (!input.bookingLinkId && !input.eventTypeId) throw new Error(invalidBookingDetailsMessage);
 
+  const publicLink = input.publicLink;
   try {
-    const result = await getDb().transaction(async (transaction) => {
+    const result = await getDb().transaction((transaction) => runLockedBookingWrite(async () => {
       try {
         await lockBookingHost(transaction, input.hostId);
       } catch (error) {
-        if (input.publicLink && error instanceof BookingNotFoundError) throw new RetiredPublicBookingLinkError();
+        if (publicLink && error instanceof BookingNotFoundError) throw new RetiredPublicBookingLinkError();
         throw error;
       }
-      if (input.publicLink) {
-        const current = await getPublicEvent(input.publicLink.username, input.publicLink.eventSlug, transaction);
-        requireCurrentPublicBooking(current, input.hostId, input.eventTypeId);
-      }
+    }, publicLink ? {
+      load: () => getPublicEvent(publicLink.username, publicLink.eventSlug, transaction),
+      hostId: input.hostId,
+      eventId: input.eventTypeId,
+    } : null, async () => {
       let resolvedEventTypeId = input.eventTypeId ?? null;
       let meetingDuration: number;
       let link: typeof bookingLink.$inferSelect | null = null;
@@ -438,7 +440,7 @@ export async function createBooking(input: {
 
     const deliveryId = await queueBookingEmail(transaction, id, "confirmed");
     return { id, confirmationToken, deliveryId };
-    });
+    }));
     await deliverBookingEmail(result.deliveryId);
     await reconcileBookingReminder(result.id);
     return { id: result.id, confirmationToken: result.confirmationToken };

@@ -30,3 +30,9 @@ SELECT 'public-username:' || "username", 'public-username', "id", 'infinity'::ti
 FROM "user"
 WHERE "username" IS NOT NULL
 ON CONFLICT ("id") DO NOTHING;
+--> statement-breakpoint
+INSERT INTO "verification" ("id", "identifier", "value", "expires_at")
+SELECT 'daymark-seed:workspace', 'daymark-seed', "id", 'infinity'::timestamp
+FROM "user"
+WHERE "id" = 'template-calendly-maya'
+ON CONFLICT ("id") DO NOTHING;
