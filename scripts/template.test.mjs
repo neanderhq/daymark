@@ -21,6 +21,33 @@ test('seed rejects missing configuration before contacting a database', async ()
   await assert.rejects(seed({}), /DATABASE_URL/);
 });
 
+test('public usernames retain their claim and use one booking lookup', async () => {
+  const files = [
+    'server/public-usernames.ts',
+    'app/api/event-type/route.ts',
+    'app/api/auth/managed/route.ts',
+    'app/[username]/[eventSlug]/page.tsx',
+    'app/api/public/availability/route.ts',
+    'app/api/public/bookings/route.ts',
+  ];
+  const [claims, rename, signup, page, availability, bookings] = await Promise.all(
+    files.map(file => readFile(new URL(`../${file}`, import.meta.url), 'utf8')),
+  );
+  assert.match(claims, /'infinity'::timestamp/);
+  assert.match(claims, /onConflictDoNothing\(\{ target: verification.id \}\)/);
+  assert.match(claims, /if \(claim\?\.ownerId !== ownerId\) throw new UsernameTakenError/);
+  assert.match(claims, /or\(isNull\(verification.id\), eq\(user.id, verification.value\)\)/);
+  assert.match(claims, /if \(result.claimedBy && !result.host\) return \{ kind: "retired" \}/);
+  assert.match(rename, /transaction\(async \(transaction\)[\s\S]*claimUsername\(transaction, owner.username, hostId\)[\s\S]*claimUsername\(transaction, username, hostId\)[\s\S]*transaction.update\(user\)/);
+  assert.match(signup, /transaction\(async \(transaction\)[\s\S]*claimUsername\(transaction, username, identity.uid\)[\s\S]*transaction.insert\(user\)/);
+  assert.match(page, /await getPublicEvent\(publicUsername, publicEventSlug\)/);
+  assert.match(page, /result\?\.kind === "retired"/);
+  for (const route of [availability, bookings]) {
+    assert.match(route, /await getPublicEvent\(username, eventSlug\)/);
+    assert.match(route, /if \(result.kind === "retired"\).*status: 410/);
+  }
+});
+
 test('sample meetings use UTC workdays across weekends and year boundaries', () => {
   assert.equal(futureWeekday(2, new Date('2026-12-31T23:59:00-08:00')).toISOString(), '2027-01-04T10:00:00.000Z');
   assert.equal(futureWeekday(2, new Date('2026-11-06T23:00:00Z')).toISOString(), '2026-11-09T10:00:00.000Z');

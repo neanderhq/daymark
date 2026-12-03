@@ -3,6 +3,7 @@ import { and, eq } from "drizzle-orm";
 import { getAuth } from "../../../server/auth";
 import { getDb } from "../../../server/db";
 import { invalidSlugMessage, isReservedUsername, normalizeSlug, reservedUsernameMessage } from "../../../server/profile-validation";
+import { claimUsername, UsernameTakenError } from "../../../server/public-usernames";
 import { ensureSchedulingDefaults, hasOnlyKeys, invalidEventDetailsMessage, isUniqueViolation, readJsonBody, validateEventInput } from "../../../server/scheduling";
 import { eventType, user } from "../../../server/schema";
 
@@ -59,6 +60,8 @@ async function save(request: Request, create: boolean) {
         return Response.json({ error: "Edit the public username on the default page." }, { status: 400 });
       }
       if (username !== undefined && username !== owner.username) {
+        if (owner.username) await claimUsername(transaction, owner.username, hostId);
+        await claimUsername(transaction, username, hostId);
         await transaction.update(user).set({ username, updatedAt: new Date() }).where(eq(user.id, hostId));
       }
       const [page] = await transaction.update(eventType).set(validated.value).where(condition).returning();
@@ -68,7 +71,7 @@ async function save(request: Request, create: boolean) {
     if (isUniqueViolation(error, "event_type_userId_slug_unique")) {
       return Response.json({ error: "Choose a unique event URL.", field: "slug" }, { status: 409 });
     }
-    if (isUniqueViolation(error, "user_username_unique")) {
+    if (error instanceof UsernameTakenError || isUniqueViolation(error, "user_username_unique")) {
       return Response.json({ error: "That username is already taken." }, { status: 409 });
     }
     throw error;

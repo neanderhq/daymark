@@ -5,6 +5,7 @@ import { authConfiguration, sessionCookie, sessionCookieName, sessionId, tenantA
 import { getDb } from "../../../../server/db";
 import { session as sessions, user } from "../../../../server/schema";
 import { normalizeUserName } from "../../../../server/profile-validation";
+import { claimUsername } from "../../../../server/public-usernames";
 import { isIanaTimezone } from "../../../../server/timezone";
 
 const expiresIn = 5 * 24 * 60 * 60 * 1000;
@@ -27,11 +28,16 @@ export async function POST(request: Request) {
     const name = normalizeUserName(input.name ?? identity.name ?? identity.email.split("@")[0]);
     if (!name || !isIanaTimezone(input.timezone)) return Response.json({ error: "Enter a valid name and time zone." }, { status: 400 });
     // Never link a native UID to a different existing host based on email alone.
-    await getDb().insert(user).values({
-      id: identity.uid, name, email: identity.email.toLowerCase(),
-      emailVerified: Boolean(identity.email_verified), timezone: input.timezone,
-      username: "host-" + createHash("sha256").update(identity.uid).digest("hex").slice(0, 12),
-    }).onConflictDoNothing({ target: user.id });
+    const email = identity.email.toLowerCase();
+    await getDb().transaction(async (transaction) => {
+      const [profile] = await transaction.select({ id: user.id }).from(user).where(eq(user.id, identity.uid));
+      if (profile) return;
+      const username = "host-" + createHash("sha256").update(identity.uid).digest("hex").slice(0, 12);
+      await claimUsername(transaction, username, identity.uid);
+      await transaction.insert(user).values({
+        id: identity.uid, name, email, emailVerified: Boolean(identity.email_verified), timezone: input.timezone, username,
+      }).onConflictDoNothing({ target: user.id });
+    });
     const session = randomBytes(32).toString("base64url");
     const id = sessionId(session);
     // Firebase verifies sign-in; the existing server lease stores only a cookie hash.
