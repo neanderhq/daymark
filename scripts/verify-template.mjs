@@ -112,15 +112,19 @@ try {
   const signupHost = `signup-${randomUUID()}`;
   const signupEmail = `${signupHost}@example.invalid`;
   const retiredOwner = `retired-${randomUUID()}`;
+  const conflictingOwner = `conflicting-${randomUUID()}`;
   const collisionName = 'host-' + createHash('sha256').update(signupHost).digest('hex').slice(0, 12);
   const collisionId = `public-username:${collisionName}`;
   const signup = await browser.newContext({ extraHTTPHeaders: { origin: origin.origin } });
-  try {
-    await json(await context.request.patch(`${origin.origin}/api/event-type`, { data: { ...event, username: replacement } }));
+  async function assertRetiredLink() {
     await publicPage.goto(`${origin.origin}/${booking.username}/${booking.eventSlug}`);
     await expect(publicPage.getByText(/This booking link has been retired/)).toBeVisible();
     assert.equal((await anonymous.request.get(`${origin.origin}/api/public/availability?username=${booking.username}&eventSlug=${booking.eventSlug}&date=${date}&tz=UTC`)).status(), 410);
     assert.equal((await anonymous.request.post(`${origin.origin}/api/public/bookings`, { data: booking })).status(), 410);
+  }
+  try {
+    await json(await context.request.patch(`${origin.origin}/api/event-type`, { data: { ...event, username: replacement } }));
+    await assertRetiredLink();
     const replacementAvailability = await json(await anonymous.request.get(`${origin.origin}/api/public/availability?username=${replacement}&eventSlug=${booking.eventSlug}&date=${date}&tz=UTC`));
     assert.ok(replacementAvailability.slots.length > 0, 'The new booking link remains bookable');
 
@@ -134,6 +138,12 @@ try {
     assert.equal((await signup.request.patch(`${origin.origin}/api/event-type`, {
       data: { ...event, username: booking.username },
     })).status(), 409, 'A different host cannot take a retired booking name');
+    await db.query('INSERT INTO "user" (id,name,email,username) VALUES ($1,$2,$3,$4)',
+      [conflictingOwner, 'Conflicting fixture', `${conflictingOwner}@example.invalid`, booking.username]);
+    await db.query('INSERT INTO event_type (id,user_id,name,slug,duration_minutes,active) VALUES ($1,$2,$3,$4,30,true)',
+      [`${conflictingOwner}-page`, conflictingOwner, 'Fixture event', booking.eventSlug]);
+    await assertRetiredLink();
+    assert.equal((await db.query('SELECT id FROM booking WHERE host_id=$1', [conflictingOwner])).rowCount, 0);
 
     const fallbackClaim = `public-username:${created.username}`;
     assert.deepEqual((await db.query('SELECT value FROM verification WHERE id=$1', [fallbackClaim])).rows, [{ value: signupHost }]);
@@ -141,6 +151,7 @@ try {
     assert.deepEqual((await db.query('SELECT value FROM verification WHERE id=$1', [fallbackClaim])).rows, [{ value: signupHost }]);
   } finally {
     await signup.close();
+    await db.query('DELETE FROM "user" WHERE id=$1', [conflictingOwner]);
     await json(await context.request.patch(`${origin.origin}/api/event-type`, { data: { ...event, username: booking.username } }));
     await db.query('DELETE FROM "user" WHERE id=$1', [signupHost]);
     await db.query('DELETE FROM verification WHERE id=$1 OR (identifier=$2 AND value=$3) OR (id=$4 AND value=$5)',
