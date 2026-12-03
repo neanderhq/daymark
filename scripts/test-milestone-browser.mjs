@@ -10,6 +10,7 @@ import { chromium, expect, request } from '@playwright/test';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import { Client } from 'pg';
+import { DEMO_HOST_ID, seed } from '../.neander/seed.mjs';
 import { controlledProviders } from './test-milestone-providers.mjs';
 import { startAuthEmulator, nativeLogin } from './test-native-auth.mjs';
 import { firstUseJourney } from './test-first-use-browser.mjs';
@@ -154,6 +155,10 @@ async function historicalMigration() {
     await historical.query('DELETE FROM "user" WHERE id = $1', ['retired-host']);
     assert.deepEqual((await historical.query('SELECT value FROM verification WHERE id = $1',
       ['public-username:retired-legacy'])).rows, [{ value: 'retired-host' }]);
+    assert.deepEqual(await seed({ databaseUrl: url.href }), { created: true });
+    await historical.query('DELETE FROM "user" WHERE id=$1', [DEMO_HOST_ID]);
+    assert.deepEqual(await seed({ databaseUrl: url.href }), { created: false });
+    assert.equal((await historical.query('SELECT id FROM "user" WHERE id=$1', [DEMO_HOST_ID])).rowCount, 0);
     await historical.query("INSERT INTO event_type (id,user_id,name,slug,duration_minutes) VALUES ('another','legacy-host','Another','second-link',15)");
     await assert.rejects(historical.query("UPDATE event_type SET is_default=true WHERE id='another'"), { code: '23505' });
   } finally {

@@ -138,8 +138,19 @@ try {
     assert.equal((await signup.request.patch(`${origin.origin}/api/event-type`, {
       data: { ...event, username: booking.username },
     })).status(), 409, 'A different host cannot take a retired booking name');
-    await db.query('INSERT INTO "user" (id,name,email,username) VALUES ($1,$2,$3,$4)',
-      [conflictingOwner, 'Conflicting fixture', `${conflictingOwner}@example.invalid`, booking.username]);
+    // Load an inconsistent legacy record in this disposable fixture without exposing it between transactions.
+    await db.query('BEGIN');
+    try {
+      const id = `public-username:${booking.username}`;
+      await db.query('DELETE FROM verification WHERE id=$1 AND value=$2', [id, DEMO_HOST_ID]);
+      await db.query('INSERT INTO "user" (id,name,email,username) VALUES ($1,$2,$3,$4)',
+        [conflictingOwner, 'Conflicting fixture', `${conflictingOwner}@example.invalid`, booking.username]);
+      await db.query('UPDATE verification SET value=$1 WHERE id=$2', [DEMO_HOST_ID, id]);
+      await db.query('COMMIT');
+    } catch (error) {
+      await db.query('ROLLBACK');
+      throw error;
+    }
     await db.query('INSERT INTO event_type (id,user_id,name,slug,duration_minutes,active,is_default) VALUES ($1,$2,$3,$4,30,true,true)',
       [`${conflictingOwner}-page`, conflictingOwner, 'Fixture event', booking.eventSlug]);
     await assertRetiredLink();
@@ -157,6 +168,7 @@ try {
         [`public-username:${booking.username}`])).rows, [{ value: DEMO_HOST_ID }]);
       const unclaimed = `unclaimed-${randomUUID().slice(0, 8)}`;
       await db.query('UPDATE "user" SET username=$1 WHERE id=$2', [unclaimed, conflictingOwner]);
+      await db.query('DELETE FROM verification WHERE id=$1 AND value=$2', [`public-username:${unclaimed}`, conflictingOwner]);
       assert.equal((await anonymous.request.get(`${origin.origin}/api/public/availability?username=${unclaimed}&eventSlug=${booking.eventSlug}&date=${date}&tz=UTC`)).status(), 404);
     } finally {
       await recovery.close();

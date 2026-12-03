@@ -20,14 +20,15 @@ export async function seed({ databaseUrl }) {
   try {
     await client.query('BEGIN');
     await client.query("SELECT pg_advisory_xact_lock(hashtext('template-calendly-seed-v1'))");
-    if ((await client.query('SELECT id FROM "user" WHERE id=$1', [DEMO_HOST_ID])).rowCount) {
+    const { rows: [{ already_seeded: alreadySeeded }] } = await client.query(`SELECT EXISTS (SELECT 1 FROM "user" WHERE id=$1)
+      OR EXISTS (SELECT 1 FROM verification WHERE id='public-username:maya-chen' AND identifier='public-username' AND value=$1) AS already_seeded`, [DEMO_HOST_ID]);
+    if (alreadySeeded) {
       // The first successful seed owns initialization. Never reset edited records,
       // passwords, dates or deleted children on a retry.
       await client.query('COMMIT');
       return { created: false };
     }
     await client.query('INSERT INTO "user" (id,name,email,email_verified,timezone,username) VALUES ($1,$2,$3,true,$4,$5)', [DEMO_HOST_ID, 'Maya Chen', DEMO_EMAIL, 'UTC', 'maya-chen']);
-    await client.query("INSERT INTO verification (id,identifier,value,expires_at) VALUES ($1,'public-username',$2,'infinity')", ['public-username:maya-chen', DEMO_HOST_ID]);
     await client.query('INSERT INTO event_type (id,user_id,name,description,duration_minutes,location,slug,is_default) VALUES ($1,$2,$3,$4,30,$5,$6,true)', ['template-calendly-event', DEMO_HOST_ID, 'Discovery call', 'A friendly introduction to your project and what we can build together.', 'Video call — details shared after booking', 'discovery-call']);
     await client.query('INSERT INTO booking_question (id,user_id,label,question_type,required,position) VALUES ($1,$2,$3,$4,false,0)', ['template-calendly-question', DEMO_HOST_ID, 'What would you like to discuss?', 'long_text']);
     for (let weekday = 1; weekday <= 5; weekday++) {
