@@ -1,18 +1,17 @@
-// Run against a private Neander staging candidate with native service bindings.
+// Run against a Neander staging publication with native service bindings.
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const origin = new URL(process.env.NEANDER_CERTIFICATION_ORIGIN);
-assert.match(origin.origin, /^https:\/\/[a-z0-9-]+\.[a-z0-9-]+\.run\.app$/);
+assert.equal(origin.protocol, 'https:');
 assert.equal(origin.href, origin.origin + '/');
-const cloudToken = process.env.NEANDER_CERTIFICATION_ID_TOKEN;
 const gmailToken = process.env.NEANDER_CERTIFICATION_MAIL_TOKEN;
 const mailbox = process.env.NEANDER_CERTIFICATION_INBOX;
 const email = process.env.NEANDER_CERTIFICATION_HOST_EMAIL;
 const password = process.env.NEANDER_CERTIFICATION_HOST_PASSWORD;
-assert.ok(cloudToken && gmailToken && mailbox && email && password);
+assert.ok(gmailToken && mailbox && email && password);
 assert.notEqual(email, mailbox, 'Use a dedicated app host and a separate test inbox');
 
 async function web(url, options = {}) {
@@ -26,7 +25,7 @@ async function data(response, expected, operation) {
 
 let cookie;
 async function app(path, method = 'GET', body, authenticated = false) {
-  const headers = { Origin: origin.origin, 'X-Serverless-Authorization': 'Bearer ' + cloudToken };
+  const headers = { Origin: origin.origin };
   if (authenticated) {
     assert.ok(cookie, 'Missing test app session');
     headers.Cookie = cookie;
@@ -99,7 +98,7 @@ async function chooseBooking(username, slug) {
 const check = (reference) => ({ status: 'passed', reference });
 const { emailAddress } = await gmail('profile');
 assert.equal(emailAddress.toLowerCase(), mailbox.toLowerCase(), 'Unexpected destination inbox');
-await data(await app('/api/health'), 200, 'Reach the private app with its workload credential');
+await data(await app('/api/health'), 200, 'Reach the published staging app');
 const seed = new URLSearchParams({ username: 'maya-chen', eventSlug: 'discovery-call', tz: 'UTC',
                                   date: new Date().toISOString().slice(0, 10) });
 await data(await app('/api/public/availability?' + seed), 200, 'Read the seeded scheduling page');
