@@ -38,7 +38,8 @@ def message(number, base, head, verdict):
 
 
 def verified_verdict(reviews, number, base, head):
-    for review in reversed(reviews):
+    accepted = False
+    for review in reviews:
         if review.get("commit_id") != head or review.get("state") != "COMMENTED":
             continue
         match = MARKER.search(review.get("body") or "")
@@ -58,8 +59,10 @@ def verified_verdict(reviews, number, base, head):
                 stderr=subprocess.DEVNULL, check=False,
             )
             if result.returncode == 0:
-                return verdict
-    return None
+                if verdict == "block":
+                    return "block"
+                accepted = True
+    return "pass" if accepted else None
 
 
 def pages(path):
@@ -79,18 +82,26 @@ def set_status(head, state, description):
     })
 
 
-def verify(pr, open_pulls):
+def pulls_at(head):
+    return [pr for pr in pages(f"repos/{REPO}/pulls?state=open&base=main") if pr["head"]["sha"] == head]
+
+
+def require_unambiguous(head, matches):
+    if len(matches) > 1 and any(is_repair(pr) for pr in matches):
+        set_status(head, "failure", "Clone repairs require a pull request with a unique head commit.")
+        raise SystemExit("More than one open pull request points to the repair commit.")
+
+
+def verify(pr, head):
     number = pr["number"]
     endpoint = f"repos/{REPO}/pulls/{number}"
     if pr["state"] != "open" or pr["base"]["ref"] != "main":
         return
-    base, head = pr["base"]["sha"], pr["head"]["sha"]
-    if not SHA.fullmatch(base) or not SHA.fullmatch(head):
+    base = pr["base"]["sha"]
+    if not SHA.fullmatch(base) or pr["head"]["sha"] != head:
         raise ValueError("GitHub did not return exact commit identifiers.")
+    require_unambiguous(head, pulls_at(head))
     if not is_repair(pr):
-        # A GitHub commit status is shared by any PRs with the same head SHA.
-        if any(is_repair(row) and row["head"]["sha"] == head for row in open_pulls):
-            return
         subject = api(f"repos/{REPO}/commits/{head}")["commit"]["message"].split("\n", 1)[0]
         if subject == GENERATED_SUBJECT:
             set_status(head, "failure", "Open generated fixes from their Daymark repair branch.")
@@ -99,15 +110,17 @@ def verify(pr, open_pulls):
         return
 
     deadline = time.monotonic() + 2700
-    pending = False
+    set_status(head, "pending", "Waiting for a signed Codex review of this commit.")
     while True:
         reviews = pages(f"repos/{REPO}/pulls/{number}/reviews")
         verdict = verified_verdict(list(reviews), number, base, head)
+        current = api(endpoint)
+        if (current["state"], current["base"]["ref"], current["base"]["sha"], current["head"]["sha"]) != (
+                "open", "main", base, head) or not is_repair(current):
+            set_status(head, "failure", "The repair changed and requires a fresh review.")
+            raise SystemExit("The reviewed pull request no longer matches the original commits.")
+        require_unambiguous(head, pulls_at(head))
         if verdict or time.monotonic() >= deadline:
-            current = api(endpoint)
-            if (current["state"], current["base"]["ref"], current["base"]["sha"], current["head"]["sha"]) != (
-                    "open", "main", base, head):
-                return
             if verdict == "pass":
                 set_status(head, "success", "Codex reviewed this Daymark repair commit.")
                 return
@@ -115,9 +128,6 @@ def verify(pr, open_pulls):
                            if verdict == "block" else "A signed Codex review was unavailable. Retry the check.")
             set_status(head, "failure", description)
             raise SystemExit(description)
-        if not pending:
-            set_status(head, "pending", "Waiting for a signed Codex review of this commit.")
-            pending = True
         time.sleep(20)
 
 
@@ -125,13 +135,15 @@ def main():
     if os.environ.get("GITHUB_REPOSITORY") != REPO or os.environ.get("GITHUB_REF") != "refs/heads/main":
         raise ValueError("The gate must run from protected Daymark main.")
     number, head = os.environ.get("PR_NUMBER", ""), os.environ.get("PR_HEAD", "")
-    open_pulls = list(pages(f"repos/{REPO}/pulls?state=open&base=main"))
+    if not SHA.fullmatch(head):
+        raise ValueError("The gate requires an exact pull request head.")
     if re.fullmatch(r"[1-9][0-9]{0,9}", number):
-        verify(api(f"repos/{REPO}/pulls/{number}"), open_pulls)
-    elif not number and SHA.fullmatch(head):
-        matches = [pr for pr in open_pulls if pr["head"]["sha"] == head]
+        verify(api(f"repos/{REPO}/pulls/{number}"), head)
+    elif not number:
+        matches = pulls_at(head)
+        require_unambiguous(head, matches)
         if matches:
-            verify(next((pr for pr in matches if is_repair(pr)), matches[0]), open_pulls)
+            verify(next((pr for pr in matches if is_repair(pr)), matches[0]), head)
     else:
         raise ValueError("The gate requires a pull request or its exact head.")
 

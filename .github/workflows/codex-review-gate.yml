@@ -3,7 +3,7 @@ name: Daymark Codex review gate
 on:
   workflow_run:
     workflows: [Project checks]
-    types: [completed]
+    types: [requested, completed]
   workflow_dispatch:
     inputs:
       pr_number:
@@ -14,18 +14,38 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: daymark-codex-gate-${{ github.event.workflow_run.head_sha || inputs.pr_number }}
-  cancel-in-progress: true
-
 jobs:
-  verify:
-    name: Verify Codex review
+  pin:
     if: >-
       github.repository == 'neanderhq/daymark' && github.ref == 'refs/heads/main' &&
       (github.event_name == 'workflow_dispatch' || github.event.workflow_run.event == 'pull_request')
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      head: ${{ steps.commit.outputs.head }}
+    steps:
+      - name: Pin the commit that will receive the status
+        id: commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+          PR_HEAD: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          if [[ -n "$PR_NUMBER" ]]; then
+            [[ "$PR_NUMBER" =~ ^[1-9][0-9]{0,9}$ ]]
+            PR_HEAD=$(gh api "repos/neanderhq/daymark/pulls/$PR_NUMBER" --jq '.head.sha')
+          fi
+          [[ "$PR_HEAD" =~ ^[a-f0-9]{40}$ ]]
+          printf 'head=%s\n' "$PR_HEAD" >> "$GITHUB_OUTPUT"
+
+  verify:
+    name: Verify Codex review
+    needs: pin
+    runs-on: ubuntu-24.04
     timeout-minutes: 50
+    concurrency:
+      group: daymark-codex-gate-${{ needs.pin.outputs.head }}
+      cancel-in-progress: false
     permissions:
       contents: read
       pull-requests: read
@@ -40,4 +60,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ inputs.pr_number }}
-          PR_HEAD: ${{ github.event.workflow_run.head_sha }}
+          PR_HEAD: ${{ needs.pin.outputs.head }}
