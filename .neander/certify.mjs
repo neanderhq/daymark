@@ -7,11 +7,11 @@ import { setTimeout as delay } from 'node:timers/promises';
 const origin = new URL(process.env.NEANDER_CERTIFICATION_ORIGIN);
 assert.equal(origin.protocol, 'https:');
 assert.equal(origin.href, origin.origin + '/');
-const gmailToken = process.env.NEANDER_CERTIFICATION_MAIL_TOKEN;
+const mailboxToken = process.env.NEANDER_CERTIFICATION_MAIL_TOKEN;
 const mailbox = process.env.NEANDER_CERTIFICATION_INBOX;
 const email = process.env.NEANDER_CERTIFICATION_HOST_EMAIL;
 const password = process.env.NEANDER_CERTIFICATION_HOST_PASSWORD;
-assert.ok(gmailToken && mailbox && email && password);
+assert.ok(mailboxToken && mailbox && email && password);
 assert.notEqual(email, mailbox, 'Use a dedicated app host and a separate test inbox');
 
 async function web(url, options = {}) {
@@ -63,21 +63,18 @@ async function signIn() {
   return profile.id;
 }
 
-async function gmail(path) {
-  return data(await web('https://gmail.googleapis.com/gmail/v1/users/me/' + path,
-                        { headers: { Authorization: 'Bearer ' + gmailToken } }),
+async function inbox(path) {
+  return data(await web('https://api.mail.tm/' + path,
+                        { headers: { Authorization: 'Bearer ' + mailboxToken } }),
     200, 'Read the approved staging inbox');
 }
 
 async function received(subject, deadline) {
-  const query = new URLSearchParams({ q: 'subject:"' + subject + '"', labelIds: 'INBOX', maxResults: '10' });
   while (Date.now() < deadline) {
-    const { messages = [] } = await gmail('messages?' + query);
-    for (const { id } of messages) {
-      const detail = await gmail('messages/' + encodeURIComponent(id) + '?format=metadata&metadataHeaders=Subject&metadataHeaders=To');
-      const header = (name) => detail.payload.headers.find(item => item.name.toLowerCase() === name)?.value;
-      if (header('subject') === subject && header('to')?.toLowerCase().includes(mailbox.toLowerCase())) return id;
-    }
+    const page = await inbox('messages?page=1');
+    const match = page['hydra:member'].find(message => message.subject === subject
+      && message.to.some(recipient => recipient.address.toLowerCase() === mailbox.toLowerCase()));
+    if (match) return match.id;
     await delay(10_000);
   }
   throw new Error('Expected live email did not arrive in the approved inbox');
@@ -96,8 +93,8 @@ async function chooseBooking(username, slug) {
 }
 
 const check = (reference) => ({ status: 'passed', reference });
-const { emailAddress } = await gmail('profile');
-assert.equal(emailAddress.toLowerCase(), mailbox.toLowerCase(), 'Unexpected destination inbox');
+const { address } = await inbox('me');
+assert.equal(address.toLowerCase(), mailbox.toLowerCase(), 'Unexpected destination inbox');
 await data(await app('/api/health'), 200, 'Reach the published staging app');
 const seed = new URLSearchParams({ username: 'maya-chen', eventSlug: 'discovery-call', tz: 'UTC',
                                   date: new Date().toISOString().slice(0, 10) });
