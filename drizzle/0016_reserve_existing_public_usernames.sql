@@ -36,7 +36,13 @@ FROM "user"
 WHERE "username" IS NOT NULL
 ON CONFLICT ("id") DO NOTHING;
 --> statement-breakpoint
+-- Both Neander and the local runner apply pending Drizzle files in one transaction.
+-- The first history row has this transaction's ID only on a fresh install.
+-- An existing workspace may be empty because its demo profile was deleted.
 INSERT INTO "verification" ("id", "identifier", "value", "expires_at")
 SELECT 'daymark-seed:workspace', 'daymark-seed', 'template-calendly-maya', 'infinity'::timestamp
-WHERE current_setting('daymark.fresh_workspace', true) IS DISTINCT FROM 'on'
+WHERE NOT EXISTS (
+  SELECT 1 FROM "drizzle"."__drizzle_migrations"
+  WHERE "created_at" = 1791947604182 AND xmin::text::bigint = mod(txid_current(), 4294967296)
+)
 ON CONFLICT ("id") DO NOTHING;

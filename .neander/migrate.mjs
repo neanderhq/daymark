@@ -7,8 +7,5 @@ await client.connect();
 try {
   const lock = await client.query("SELECT pg_try_advisory_lock(hashtext('neander_schema_migrations')) AS locked");
   if (!lock.rows[0].locked) throw new Error("Another schema migration is running");
-  // An existing workspace can be empty because its demo profile was deleted.
-  const { rows: [schema] } = await client.query("SELECT to_regclass('public.\"user\"') IS NULL AS fresh");
-  await client.query("SELECT set_config('daymark.fresh_workspace', $1, false)", [schema.fresh ? 'on' : 'off']);
   await migrate(drizzle(client), { migrationsFolder: "drizzle" });
 } finally { await client.end(); } // Closing the connection releases the session lock.
