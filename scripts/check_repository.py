@@ -44,7 +44,7 @@ def main():
                 require(job.get('permissions') == {'contents': 'read', 'pull-requests': 'read', 'statuses': 'write'},
                         'The Codex gate may only read pull requests and publish a commit status')
                 require(set(data['on']) == {'workflow_run', 'workflow_dispatch'} and
-                        data['on']['workflow_run'] == {'workflows': ['Project checks'], 'types': ['requested', 'completed']},
+                        data['on']['workflow_run'] == {'workflows': ['Project checks', 'Daymark review signal'], 'types': ['requested', 'completed']},
                         'The Codex gate must be triggered from the default branch')
                 checkout, verify = job['steps']
                 require(checkout.get('uses', '').startswith('actions/checkout@') and

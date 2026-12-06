@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import gate
 
-BASE, HEAD = "a" * 40, "b" * 40
+BASE, HEAD, GROUP = "a" * 40, "b" * 40, "c" * 40
 
 
 class ReviewGateTest(unittest.TestCase):
@@ -55,3 +55,27 @@ class ReviewGateTest(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 gate.verify(pr, HEAD)
         self.assertEqual([call.args[:2] for call in status.call_args_list], [(HEAD, "pending"), (HEAD, "failure")])
+
+    def queue_response(self):
+        entry = {"baseCommit": {"oid": BASE}, "headCommit": {"oid": GROUP}}
+        return {"data": {"repository": {"pullRequest": {"mergeQueueEntry": entry}}}}
+
+    def test_later_block_revokes_the_merge_queue_status(self):
+        pr = self.fixture()
+        with patch.object(gate, "api", side_effect=[self.queue_response(), pr] * 2), patch.object(
+                gate, "pulls_at", return_value=[pr]), patch.object(gate, "pages", return_value=[]), patch.object(
+                gate, "verified_verdict", side_effect=["pass", "block"]), patch.object(gate, "set_status") as status:
+            gate.verify_queue(pr["number"], GROUP)
+            with self.assertRaises(SystemExit):
+                gate.verify_queue(pr["number"])
+        self.assertEqual([call.args[:2] for call in status.call_args_list], [(GROUP, "success"), (GROUP, "failure")])
+
+    def test_queue_rechecks_the_base_and_unique_pr_after_head_check_passed(self):
+        pr = self.fixture()
+        for current, related in ((pr | {"base": {"sha": "d" * 40, "ref": "main"}}, [pr]),
+                                 (pr, [pr, self.fixture(23, "ordinary")])):
+            with patch.object(gate, "api", side_effect=[self.queue_response(), current]), patch.object(
+                    gate, "pulls_at", return_value=related), patch.object(gate, "set_status") as status:
+                with self.assertRaises(SystemExit):
+                    gate.verify_queue(pr["number"], GROUP)
+                self.assertEqual(status.call_args.args[:2], (GROUP, "failure"))
