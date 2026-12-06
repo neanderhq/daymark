@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { availabilityDates, availabilityPayload } from '../server/calendar-availability.ts';
 import { getDateInTimezone, isIanaTimezone, zonedWallTimeToUtc } from '../server/timezone.ts';
-import { futureWeekday, seed } from '../.neander/seed.mjs';
+import { futureWeekday, samplePollDates, seed } from '../.neander/seed.mjs';
 
 test('credential forms require client readiness and use POST', async () => {
   const source = await readFile(new URL('../app/components/forms/auth-forms.tsx', import.meta.url), 'utf8');
@@ -24,6 +24,14 @@ test('seed rejects missing configuration before contacting a database', async ()
 test('sample meetings use UTC workdays across weekends and year boundaries', () => {
   assert.equal(futureWeekday(2, new Date('2026-12-31T23:59:00-08:00')).toISOString(), '2027-01-04T10:00:00.000Z');
   assert.equal(futureWeekday(2, new Date('2026-11-06T23:00:00Z')).toISOString(), '2026-11-09T10:00:00.000Z');
+});
+
+test('sample poll options stay distinct when the first option rolls past a weekend', () => {
+  const dates = samplePollDates(new Date('2026-12-04T12:00:00Z'));
+  assert.deepEqual(dates.map(date => date.toISOString()), [
+    '2026-12-14T10:00:00.000Z',
+    '2026-12-16T10:00:00.000Z',
+  ]);
 });
 
 
