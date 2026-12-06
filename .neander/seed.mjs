@@ -18,16 +18,22 @@ export function samplePollDates(now) {
   return [first, futureWeekday(2, first)];
 }
 
-export async function seed({ databaseUrl }) {
+export async function seed({ databaseUrl, initialize = false }) {
   if (!databaseUrl) throw new Error('DATABASE_URL is required');
   const client = new Client({ connectionString: databaseUrl, options: '-c timezone=UTC', connectionTimeoutMillis: 10000, statement_timeout: 30000 });
   await client.connect();
   try {
     await client.query('BEGIN');
     await client.query("SELECT pg_advisory_xact_lock(hashtext('template-calendly-seed-v1'))");
+    const existingHost = await client.query('SELECT id FROM "user" WHERE id=$1', [DEMO_HOST_ID]);
+    if (!initialize && !existingHost.rowCount) {
+      // A legacy database can lack both the profile and the seed marker.
+      // Only Neander's explicit first-seed command or a fresh test can initialize it.
+      await client.query('COMMIT');
+      return { created: false };
+    }
     const marker = await client.query(`INSERT INTO verification (id,identifier,value,expires_at)
       VALUES ('daymark-seed:workspace','daymark-seed',$1,'infinity') ON CONFLICT (id) DO NOTHING RETURNING id`, [DEMO_HOST_ID]);
-    const existingHost = await client.query('SELECT id FROM "user" WHERE id=$1', [DEMO_HOST_ID]);
     if (!marker.rowCount || existingHost.rowCount) {
       // The first successful seed owns initialization. Never reset edited records,
       // passwords, dates or deleted children on a retry.
@@ -69,6 +75,7 @@ export async function seed({ databaseUrl }) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const result = await seed({ databaseUrl: process.env.DATABASE_URL });
-  console.log(result.created ? 'Fictional scheduling workspace initialized.' : 'Scheduling workspace already initialized; existing data preserved.');
+  const initialize = process.argv.includes('--initialize');
+  const result = await seed({ databaseUrl: process.env.DATABASE_URL, initialize });
+  console.log(result.created ? 'Fictional scheduling workspace initialized.' : 'Scheduling workspace data preserved.');
 }

@@ -149,7 +149,6 @@ async function historicalMigration() {
       VALUES ('legacy-booking','legacy-host','legacy-page','Legacy guest','legacy-guest@example.invalid','UTC','2030-01-01 10:00','2030-01-01 10:30','legacy-token');`);
     await historical.query('INSERT INTO "user" (id,name,email,username,timezone) VALUES ($1,$2,$3,$4,$5)',
       [DEMO_HOST_ID, 'Renamed fixture', 'renamed@example.invalid', 'renamed-demo', 'UTC']);
-    await historical.query("INSERT INTO verification (id,identifier,value,expires_at) VALUES ('daymark-seed:workspace','daymark-seed',$1,'infinity')", [DEMO_HOST_ID]);
     await historical.query('DELETE FROM "user" WHERE id=$1', [DEMO_HOST_ID]);
     await historical.query('INSERT INTO "user" (id,name,email,username) VALUES ($1,$2,$3,$4)',
       ['other-legacy-owner', 'Unrelated fixture', 'unrelated@example.invalid', 'maya-chen']);
@@ -175,7 +174,6 @@ async function historicalMigration() {
     assert.deepEqual(await seed({ databaseUrl: url.href }), { created: false });
     assert.equal((await historical.query('SELECT id FROM "user" WHERE id=$1', [DEMO_HOST_ID])).rowCount, 0);
     // A workspace fixture restored after migration can have a profile without its seed marker.
-    await historical.query("DELETE FROM verification WHERE id='daymark-seed:workspace'");
     await historical.query('INSERT INTO "user" (id,name,email,username) VALUES ($1,$2,$3,$4)',
       [DEMO_HOST_ID, 'Restored fixture', 'restored@example.invalid', 'restored-demo']);
     assert.deepEqual(await seed({ databaseUrl: url.href }), { created: false });
@@ -198,9 +196,12 @@ async function historicalMigration() {
     await older.connect();
     await migrate(drizzle(older), { migrationsFolder: schemaDir });
     await migrate(drizzle(older), { migrationsFolder: 'drizzle' });
-    assert.deepEqual(await seed({ databaseUrl: url.href }), { created: true });
+    assert.deepEqual(await seed({ databaseUrl: url.href }), { created: false });
+    assert.deepEqual(await seed({ databaseUrl: url.href, initialize: true }), { created: true });
     assert.deepEqual((await older.query('SELECT username FROM "user" WHERE id=$1', [DEMO_HOST_ID])).rows,
       [{ username: 'maya-chen' }]);
+    await older.query('DELETE FROM "user" WHERE id=$1', [DEMO_HOST_ID]);
+    assert.deepEqual(await seed({ databaseUrl: url.href, initialize: true }), { created: false });
   } finally {
     await older.end();
     await db.query(`DROP DATABASE "${unseeded}"`);
