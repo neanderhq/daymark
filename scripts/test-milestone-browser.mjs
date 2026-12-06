@@ -149,6 +149,9 @@ async function historicalMigration() {
       VALUES ('legacy-booking','legacy-host','legacy-page','Legacy guest','legacy-guest@example.invalid','UTC','2030-01-01 10:00','2030-01-01 10:30','legacy-token');`);
     await historical.query('INSERT INTO "user" (id,name,email,username,timezone) VALUES ($1,$2,$3,$4,$5)',
       [DEMO_HOST_ID, 'Renamed fixture', 'renamed@example.invalid', 'renamed-demo', 'UTC']);
+    await historical.query('DELETE FROM "user" WHERE id=$1', [DEMO_HOST_ID]);
+    await historical.query('INSERT INTO "user" (id,name,email,username) VALUES ($1,$2,$3,$4)',
+      ['other-legacy-owner', 'Unrelated fixture', 'unrelated@example.invalid', 'maya-chen']);
     await migrate(drizzle(historical), { migrationsFolder: 'drizzle' });
     const result = await historical.query(`SELECT u.username, e.slug, e.is_default, b.id, b.confirmation_token
       FROM "user" u JOIN event_type e ON e.user_id=u.id JOIN booking b ON b.event_type_id=e.id
@@ -163,9 +166,11 @@ async function historicalMigration() {
       FROM verification v LEFT JOIN "user" u ON u.id=v.value AND u.username='maya-chen'
       WHERE v.id='public-username:maya-chen'`);
     assert.deepEqual(originalDemoLink.rows, [{ owner_id: DEMO_HOST_ID, active_owner: null }]);
+    assert.deepEqual((await historical.query('SELECT username FROM "user" WHERE id=$1', ['other-legacy-owner'])).rows,
+      [{ username: 'maya-chen' }]);
+    await historical.query('DELETE FROM "user" WHERE id=$1', ['other-legacy-owner']);
     await assert.rejects(historical.query('UPDATE "user" SET username=$1 WHERE id=$2',
       ['maya-chen', 'legacy-host']), { code: '23505' });
-    await historical.query('DELETE FROM "user" WHERE id=$1', [DEMO_HOST_ID]);
     assert.deepEqual(await seed({ databaseUrl: url.href }), { created: false });
     assert.equal((await historical.query('SELECT id FROM "user" WHERE id=$1', [DEMO_HOST_ID])).rowCount, 0);
     // A workspace fixture restored after migration can have a profile without its seed marker.
@@ -351,7 +356,18 @@ try {
     assert.deepEqual([first.status(), second.status()].sort(), [201, 409]);
     assert.equal((await db.query('SELECT count(*)::int AS count FROM booking WHERE host_id=$1 AND start_utc=$2', [host.id, at(0, 9)])).rows[0].count, 1);
     assert.ok((await data(await availability(long.slug))).slots.includes(at(0, 11)));
+    const savedContactEmail = email('long');
+    const savedContact = await data(await owner.post('/api/contacts', {
+      data: { name: 'Morgan Ellis (Studio)', email: savedContactEmail },
+    }), 201);
+    const contactSnapshot = async () => (await db.query(
+      'SELECT id, name, updated_at::text FROM contact WHERE host_id=$1 AND email=$2', [host.id, savedContactEmail],
+    )).rows;
+    const beforeBooking = await contactSnapshot();
+    assert.equal(beforeBooking.length, 1);
+    assert.equal(beforeBooking[0].id, savedContact.id);
     const longer = await data(await book(long.slug, at(0, 11), 'long'), 201);
+    assert.deepEqual(await contactSnapshot(), beforeBooking);
     let duration = (await db.query('SELECT extract(epoch from end_utc-start_utc)::int/60 AS duration FROM booking WHERE id=$1', [longer.id])).rows[0].duration;
     assert.equal(duration, 45);
     await data(await owner.patch('/api/event-type', { data: { ...longEvent, id: long.id, active: false, durationMinutes: 60 } }));

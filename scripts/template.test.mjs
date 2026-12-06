@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { availabilityDates, availabilityPayload } from '../server/calendar-availability.ts';
 import { getDateInTimezone, isIanaTimezone, zonedWallTimeToUtc } from '../server/timezone.ts';
-import { futureWeekday, seed } from '../.neander/seed.mjs';
+import { futureWeekday, samplePollDates, seed } from '../.neander/seed.mjs';
 import { requireCurrentPublicBooking, RetiredPublicBookingLinkError, runLockedBookingWrite, StalePublicBookingDetailsError } from '../server/public-booking-identity.ts';
 
 test('credential forms require client readiness and use POST', async () => {
@@ -64,7 +64,7 @@ test('a booking write requires the original public owner and event', () => {
   }
 });
 
-test('the booking transaction stops before writes when its locked lookup reports retirement', async () => {
+test('the booking write stops when its locked lookup reports retirement', async () => {
   const calls = [];
   await assert.rejects(runLockedBookingWrite(
     async () => { calls.push('lock'); },
@@ -75,18 +75,14 @@ test('the booking transaction stops before writes when its locked lookup reports
     async () => { calls.push('write'); },
   ), RetiredPublicBookingLinkError);
   assert.deepEqual(calls, ['lock', 'lookup']);
+});
 
-  const service = await readFile(new URL('../server/bookings.ts', import.meta.url), 'utf8');
-  const transaction = service.indexOf('transaction((transaction) => runLockedBookingWrite(');
-  assert.ok(transaction >= 0);
-  const flow = service.slice(transaction).split('await deliverBookingEmail', 1)[0];
-  const lock = flow.indexOf('await lockBookingHost(transaction, input.hostId)');
-  const lookup = flow.indexOf('load: () => getPublicEvent(publicLink.username, publicLink.eventSlug, transaction)');
-  const writeCallback = flow.indexOf('} : null, async () => {');
-  const insert = flow.indexOf('await transaction.insert(booking)');
-  assert.ok(lock > 0 && lookup > lock && writeCallback > lookup && insert > writeCallback);
-  const route = await readFile(new URL('../app/api/public/bookings/route.ts', import.meta.url), 'utf8');
-  assert.match(route, /error instanceof RetiredPublicBookingLinkError\) \{\s*return Response.json\(\{ error: retiredUsernameMessage \}, \{ status: 410 \}\)/);
+test('sample poll options stay distinct when the first option rolls past a weekend', () => {
+  const dates = samplePollDates(new Date('2026-12-04T12:00:00Z'));
+  assert.deepEqual(dates.map(date => date.toISOString()), [
+    '2026-12-14T10:00:00.000Z',
+    '2026-12-16T10:00:00.000Z',
+  ]);
 });
 
 

@@ -50,6 +50,44 @@ async function json(response, status = 200) {
   return response.json();
 }
 
+async function checkBookingDuringRename(visitor, booking, replacement) {
+  const counts = () => db.query(`SELECT
+    (SELECT count(*) FROM booking WHERE host_id=$1) AS bookings,
+    (SELECT count(*) FROM contact WHERE host_id=$1) AS contacts,
+    (SELECT count(*) FROM booking_email JOIN booking ON booking.id=booking_email.booking_id
+      WHERE booking.host_id=$1) AS outbox`, [DEMO_HOST_ID]);
+  const before = (await counts()).rows;
+  let response;
+  await db.query('BEGIN');
+  try {
+    await db.query('UPDATE "user" SET username=$1 WHERE id=$2', [replacement, DEMO_HOST_ID]);
+    // The anonymous lookup sees the old committed name. The booking writer must
+    // wait behind this transaction's host-row lock before it can recheck the link.
+    response = visitor.post(`${origin.origin}/api/public/bookings`, { data: booking, timeout: 20_000 });
+    const remaining = Date.now() + 10_000;
+    let waiting = false;
+    while (Date.now() < remaining) {
+      await db.query('SELECT pg_stat_clear_snapshot()');
+      const result = await db.query(`SELECT true FROM pg_stat_activity
+        WHERE datname=current_database() AND $1::int = ANY(pg_blocking_pids(pid))
+          AND query ILIKE '%for no key update%'`, [db.processID]);
+      if (result.rowCount) {
+        waiting = true;
+        break;
+      }
+      await delay(50);
+    }
+    assert.ok(waiting, 'The booking resolved its old URL and reached the locked write');
+    await db.query('COMMIT');
+  } catch (error) {
+    await db.query('ROLLBACK');
+    await response?.catch(() => {});
+    throw error;
+  }
+  await json(await response, 410);
+  assert.deepEqual((await counts()).rows, before);
+}
+
 try {
   authFixture = await startAuthEmulator();
   Object.assign(environment, authFixture.runtimeEnvironment);
@@ -123,6 +161,8 @@ try {
     assert.equal((await anonymous.request.post(`${origin.origin}/api/public/bookings`, { data: booking })).status(), 410);
   }
   try {
+    await checkBookingDuringRename(anonymous.request, booking, replacement);
+    await json(await context.request.patch(`${origin.origin}/api/event-type`, { data: { ...event, username: booking.username } }));
     await json(await context.request.patch(`${origin.origin}/api/event-type`, { data: { ...event, username: replacement } }));
     await assertRetiredLink();
     const replacementAvailability = await json(await anonymous.request.get(`${origin.origin}/api/public/availability?username=${replacement}&eventSlug=${booking.eventSlug}&date=${date}&tz=UTC`));

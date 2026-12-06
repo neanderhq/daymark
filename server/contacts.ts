@@ -175,8 +175,7 @@ export async function upsertBookingContact(
   await executor
     .insert(contact)
     .values({ id: crypto.randomUUID(), hostId, name, email })
-    .onConflictDoUpdate({
+    .onConflictDoNothing({
       target: [contact.hostId, contact.email],
-      set: { name, updatedAt: new Date() },
     });
 }

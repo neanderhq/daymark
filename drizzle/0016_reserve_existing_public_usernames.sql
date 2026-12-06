@@ -27,9 +27,7 @@ FOR EACH ROW EXECUTE FUNCTION "reserve_daymark_public_username"();
 --> statement-breakpoint
 -- The original demo link was published before a seeded workspace could be renamed.
 INSERT INTO "verification" ("id", "identifier", "value", "expires_at")
-SELECT 'public-username:maya-chen', 'public-username', "id", 'infinity'::timestamp
-FROM "user"
-WHERE "id" = 'template-calendly-maya'
+VALUES ('public-username:maya-chen', 'public-username', 'template-calendly-maya', 'infinity'::timestamp)
 ON CONFLICT ("id") DO NOTHING;
 --> statement-breakpoint
 INSERT INTO "verification" ("id", "identifier", "value", "expires_at")
@@ -39,7 +37,6 @@ WHERE "username" IS NOT NULL
 ON CONFLICT ("id") DO NOTHING;
 --> statement-breakpoint
 INSERT INTO "verification" ("id", "identifier", "value", "expires_at")
-SELECT 'daymark-seed:workspace', 'daymark-seed', "id", 'infinity'::timestamp
-FROM "user"
-WHERE "id" = 'template-calendly-maya'
+SELECT 'daymark-seed:workspace', 'daymark-seed', 'template-calendly-maya', 'infinity'::timestamp
+WHERE current_setting('daymark.fresh_workspace', true) IS DISTINCT FROM 'on'
 ON CONFLICT ("id") DO NOTHING;

@@ -13,6 +13,11 @@ export function futureWeekday(days = 2, now = new Date()) {
   return value;
 }
 
+export function samplePollDates(now) {
+  const first = futureWeekday(8, now);
+  return [first, futureWeekday(2, first)];
+}
+
 export async function seed({ databaseUrl }) {
   if (!databaseUrl) throw new Error('DATABASE_URL is required');
   const client = new Client({ connectionString: databaseUrl, options: '-c timezone=UTC', connectionTimeoutMillis: 10000, statement_timeout: 30000 });
@@ -37,7 +42,8 @@ export async function seed({ databaseUrl }) {
     }
     await client.query('INSERT INTO availability_rule (id,user_id,buffer_before_minutes,buffer_after_minutes,minimum_notice_hours,booking_horizon_days,start_time_increment_minutes) VALUES ($1,$2,15,15,2,60,30)', ['template-calendly-rules', DEMO_HOST_ID]);
     const people = [ ['Alex Rivera', 'alex.rivera@example.invalid'], ['Sam Taylor', 'sam.taylor@example.invalid'], ['Jordan Lee', 'jordan.lee@example.invalid'] ];
-    const dates = [futureWeekday(2), futureWeekday(5), futureWeekday(-7)];
+    const now = new Date();
+    const dates = [futureWeekday(2, now), futureWeekday(5, now), futureWeekday(-7, now)];
     for (const [index, [name, email]] of people.entries()) {
       await client.query('INSERT INTO contact (id,host_id,name,email) VALUES ($1,$2,$3,$4)', [`template-calendly-contact-${index}`, DEMO_HOST_ID, name, email]);
       // Explicit UTC strings avoid pg serializing Date in the operator's local
@@ -46,8 +52,8 @@ export async function seed({ databaseUrl }) {
     }
     await client.query('INSERT INTO booking_answer (id,booking_id,question_id,question_label,answer,position) VALUES ($1,$2,$3,$4,$5,0)', ['template-calendly-answer', 'template-calendly-booking-0', 'template-calendly-question', 'What would you like to discuss?', 'Planning a new website for our fictional design studio.']);
     await client.query('INSERT INTO poll (id,host_id,title,description,duration_minutes,token,show_votes) VALUES ($1,$2,$3,$4,45,$5,true)', ['template-calendly-poll', DEMO_HOST_ID, 'Studio planning session', 'Find a time for our next team conversation.', randomBytes(24).toString('hex')]);
-    for (let index = 0; index < 2; index++) {
-      await client.query('INSERT INTO poll_option (id,poll_id,start_utc) VALUES ($1,$2,$3)', [`template-calendly-poll-option-${index}`, 'template-calendly-poll', futureWeekday(8 + index * 2).toISOString()]);
+    for (const [index, date] of samplePollDates(now).entries()) {
+      await client.query('INSERT INTO poll_option (id,poll_id,start_utc) VALUES ($1,$2,$3)', [`template-calendly-poll-option-${index}`, 'template-calendly-poll', date.toISOString()]);
     }
     await client.query('INSERT INTO poll_vote (id,poll_id,name,email) VALUES ($1,$2,$3,$4)', ['template-calendly-vote', 'template-calendly-poll', people[0][0], people[0][1]]);
     await client.query('INSERT INTO poll_vote_option (vote_id,option_id) VALUES ($1,$2)', ['template-calendly-vote', 'template-calendly-poll-option-0']);
