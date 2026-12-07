@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { NextResponse } from "next/server";
-import { and, count, eq, lte, sql } from "drizzle-orm";
+import { and, count, eq, gt, inArray, like, lte, ne, sql } from "drizzle-orm";
 import { authConfiguration, sessionCookie, sessionCookieName, sessionId, tenantAuth } from "../../../../server/auth";
 import { getDb } from "../../../../server/db";
 import { session as sessions, user, verification } from "../../../../server/auth-schema";
@@ -10,6 +10,8 @@ import { isIanaTimezone } from "../../../../server/timezone";
 const expiresIn = 5 * 24 * 60 * 60 * 1000;
 const issuanceWindow = 5 * 60 * 1000;
 const issuanceLimit = 10;
+const issuancePrefix = "daymark.session-issuance:";
+const issuanceCleanupLimit = 100;
 const activeLeaseLimit = 5;
 function validOrigin(request: Request) {
   return request.headers.get("origin") === new URL(process.env.DAYMARK_APP_URL!).origin;
@@ -30,18 +32,32 @@ export async function POST(request: Request) {
     const name = normalizeUserName(input.name ?? identity.name ?? identity.email.split("@")[0]);
     if (!name || !isIanaTimezone(input.timezone)) return Response.json({ error: "Enter a valid name and time zone." }, { status: 400 });
     const tenantId = authConfiguration().tenantId;
-    const identifier = "daymark.session-issuance:" + JSON.stringify([tenantId, identity.uid]);
+    const identifier = issuancePrefix + JSON.stringify([tenantId, identity.uid]);
+    const previousCookie = sessionCookie(request.headers);
+    const previousSessionId = previousCookie ? sessionId(previousCookie) : null;
     const session = await getDb().transaction(async transaction => {
       // Serialize exchanges before checking either limit, including first sign-in.
       await transaction.execute(sql`select pg_advisory_xact_lock(hashtextextended(${identifier}, 0))`);
       const now = new Date();
       const forUser = eq(sessions.userId, identity.uid);
-      const forIdentity = eq(verification.identifier, identifier);
       await transaction.delete(sessions).where(and(forUser, lte(sessions.expiresAt, now)));
-      await transaction.delete(verification).where(and(forIdentity, lte(verification.expiresAt, now)));
-      const [leases] = await transaction.select({ total: count() }).from(sessions).where(forUser);
-      const [issued] = await transaction.select({ total: count() }).from(verification).where(forIdentity);
+      const otherLeases = previousSessionId ? and(forUser, ne(sessions.id, previousSessionId)) : forUser;
+      const [leases] = await transaction.select({ total: count() }).from(sessions).where(otherLeases);
+      const [issued] = await transaction.select({ total: count() }).from(verification)
+        .where(and(eq(verification.identifier, identifier), gt(verification.expiresAt, now)));
       if (leases.total >= activeLeaseLimit || issued.total >= issuanceLimit) return null;
+
+      if (previousSessionId) {
+        await transaction.delete(sessions).where(and(forUser, eq(sessions.id, previousSessionId)));
+      }
+
+      // Reclaim expired issuance records across identities without waiting on another cleanup.
+      const expiredIssuances = transaction.select({ id: verification.id }).from(verification)
+        .where(and(like(verification.identifier, issuancePrefix + "%"), lte(verification.expiresAt, now)))
+        .orderBy(verification.expiresAt, verification.id)
+        .limit(issuanceCleanupLimit)
+        .for("update", { skipLocked: true });
+      await transaction.delete(verification).where(inArray(verification.id, expiredIssuances));
 
       // Never link a native UID to a different existing host based on email alone.
       await transaction.insert(user).values({

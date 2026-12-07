@@ -32,6 +32,8 @@ test('concurrent managed sign-ins respect both per-identity limits', async () =>
   `);
 
   // Model PostgreSQL's transaction lock locally while executing the generated lease queries.
+  // SQLite uses one connection, so assert the bound lock keys separately.
+  const lockKeys = [];
   let previous = Promise.resolve();
   database = {
     async transaction(run, options) {
@@ -40,6 +42,7 @@ test('concurrent managed sign-ins respect both per-identity limits', async () =>
         const text = typeof query === 'string' ? query : query.text;
         if (text === 'begin isolation level read committed') return { rows: [] };
         if (text.startsWith('select pg_advisory_xact_lock(')) {
+          lockKeys.push(params);
           const waiting = previous;
           previous = new Promise(resolve => { unlock = resolve; });
           await waiting;
@@ -52,7 +55,8 @@ test('concurrent managed sign-ins respect both per-identity limits', async () =>
           unlock();
           return { rows: [] };
         }
-        const statement = sqlite.prepare(text.replace(/\$\d+/g, '?').replace(/\bdefault\b/g, 'null'));
+        const statement = sqlite.prepare(text.replace(/\$\d+/g, '?').replace(/\bdefault\b/g, 'null')
+          .replace(' for update skip locked', ''));
         statement.setReturnArrays(query.rowMode === 'array');
         return { rows: statement.all(...params.map(value => typeof value === 'boolean' ? Number(value) : value)) };
       } } });
@@ -77,12 +81,19 @@ test('concurrent managed sign-ins respect both per-identity limits', async () =>
 
   try {
     const { POST } = await import(routeUrl);
-    const exchange = id => POST(new Request(origin, {
-      method: 'POST', headers: { origin }, body: JSON.stringify({ idToken: id, timezone: 'UTC' }),
+    const exchange = (id, cookie) => POST(new Request(origin, {
+      method: 'POST', headers: cookie ? { origin, cookie } : { origin },
+      body: JSON.stringify({ idToken: id, timezone: 'UTC' }),
     }));
+    const issuanceKey = id => 'daymark.session-issuance:' + JSON.stringify([tenantId, id]);
     const active = id => sqlite.prepare('select count(*) as total from session where user_id = ?').get(id).total;
-    const batch = async (id, attempts, accepted) => {
-      const results = await Promise.all(Array.from({ length: attempts }, () => exchange(id)));
+    const issued = id => sqlite.prepare('select count(*) as total from verification where identifier = ?').get(issuanceKey(id)).total;
+    const responseCookie = response => response.headers.get('set-cookie').split(';')[0];
+    const leaseOwner = cookie => sqlite.prepare('select user_id from session where id = ?')
+      .get(sessionId(cookie.split('=')[1]))?.user_id;
+    const batch = async (id, attempts, accepted, cookie) => {
+      const results = await Promise.all(Array.from({ length: attempts }, () => exchange(id, cookie)));
+      assert.deepEqual(lockKeys.splice(0), Array.from({ length: attempts }, () => [issuanceKey(id)]));
       assert.equal(results.filter(result => result.status === 200).length, accepted);
       for (const result of results) {
         if (result.status === 200) assert.ok(result.headers.has('set-cookie'));
@@ -91,9 +102,14 @@ test('concurrent managed sign-ins respect both per-identity limits', async () =>
           assert.equal(result.headers.get('set-cookie'), null);
         }
       }
+      return results.filter(result => result.status === 200).map(responseCookie);
     };
 
-    await batch('host-one', 7, 5);
+    const [oldCookie] = await batch('host-one', 7, 5);
+    assert.equal(active('host-one'), 5);
+    const [newCookie] = await batch('host-one', 2, 1, oldCookie);
+    assert.equal(leaseOwner(oldCookie), undefined);
+    assert.equal(leaseOwner(newCookie), 'host-one');
     assert.equal(active('host-one'), 5);
     sqlite.exec("update session set expires_at = '2000-01-01' where id = (select min(id) from session)");
     await batch('host-one', 2, 1);
@@ -101,14 +117,37 @@ test('concurrent managed sign-ins respect both per-identity limits', async () =>
 
     // Ending every lease restores device capacity while the issuance window is still open.
     sqlite.prepare('delete from session where user_id = ?').run('host-one');
-    await batch('host-one', 6, 4);
-    assert.equal(active('host-one'), 4);
-    await batch('host-two', 1, 1);
+    const [currentCookie] = await batch('host-one', 6, 3);
+    await batch('host-one', 1, 0, currentCookie);
+    assert.equal(active('host-one'), 3);
+    assert.equal(issued('host-one'), 10);
+    assert.equal(leaseOwner(currentCookie), 'host-one');
+    const [otherCookie] = await batch('host-two', 1, 1, currentCookie);
+    assert.equal(leaseOwner(currentCookie), 'host-one');
+    assert.equal(leaseOwner(otherCookie), 'host-two');
     assert.equal(active('host-two'), 1);
 
-    sqlite.exec("update verification set expires_at = '2000-01-01'");
+    const expired = '2000-01-01';
+    const insertVerification = sqlite.prepare(
+      'insert into verification (id, identifier, value, expires_at, updated_at) values (?, ?, ?, ?, ?)',
+    );
+    for (let index = 0; index < 101; index++) {
+      insertVerification.run('abandoned-' + index, issuanceKey('former-host'), 'session-issued', expired, expired);
+    }
+    insertVerification.run('other-purpose', 'other-purpose', 'session-issued', expired, expired);
+    sqlite.prepare('update verification set expires_at = ? where identifier = ?')
+      .run('2001-01-01', issuanceKey('host-one'));
+
     await batch('host-one', 1, 1);
+    assert.equal(active('host-one'), 4);
+    assert.equal(issued('former-host'), 1);
+    await batch('host-one', 1, 1);
+    await batch('host-one', 1, 0, otherCookie);
     assert.equal(active('host-one'), 5);
+    assert.equal(issued('former-host'), 0);
+    assert.equal(issued('host-one'), 2);
+    assert.equal(issued('host-two'), 1);
+    assert.equal(sqlite.prepare('select count(*) as total from verification where id = ?').get('other-purpose').total, 1);
   } finally {
     hooks.deregister();
     if (priorOrigin === undefined) delete process.env.DAYMARK_APP_URL;
