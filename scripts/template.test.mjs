@@ -4,6 +4,7 @@ import test from 'node:test';
 import { availabilityDates, availabilityPayload } from '../server/calendar-availability.ts';
 import { getDateInTimezone, isIanaTimezone, zonedWallTimeToUtc } from '../server/timezone.ts';
 import { futureWeekday, samplePollDates, seed } from '../.neander/seed.mjs';
+import '../tests/managed-session.test.mjs';
 
 test('credential forms require client readiness and use POST', async () => {
   const source = await readFile(new URL('../app/components/forms/auth-forms.tsx', import.meta.url), 'utf8');

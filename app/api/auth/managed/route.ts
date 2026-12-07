@@ -1,13 +1,16 @@
 import { createHash, randomBytes } from "node:crypto";
 import { NextResponse } from "next/server";
-import { eq } from "drizzle-orm";
+import { and, count, eq, lte, sql } from "drizzle-orm";
 import { authConfiguration, sessionCookie, sessionCookieName, sessionId, tenantAuth } from "../../../../server/auth";
 import { getDb } from "../../../../server/db";
-import { session as sessions, user } from "../../../../server/schema";
+import { session as sessions, user, verification } from "../../../../server/auth-schema";
 import { normalizeUserName } from "../../../../server/profile-validation";
 import { isIanaTimezone } from "../../../../server/timezone";
 
 const expiresIn = 5 * 24 * 60 * 60 * 1000;
+const issuanceWindow = 5 * 60 * 1000;
+const issuanceLimit = 10;
+const activeLeaseLimit = 5;
 function validOrigin(request: Request) {
   return request.headers.get("origin") === new URL(process.env.DAYMARK_APP_URL!).origin;
 }
@@ -26,16 +29,41 @@ export async function POST(request: Request) {
     if (!identity.email || Date.now() / 1000 - identity.auth_time > 300) return Response.json({ error: "Sign in again." }, { status: 401 });
     const name = normalizeUserName(input.name ?? identity.name ?? identity.email.split("@")[0]);
     if (!name || !isIanaTimezone(input.timezone)) return Response.json({ error: "Enter a valid name and time zone." }, { status: 400 });
-    // Never link a native UID to a different existing host based on email alone.
-    await getDb().insert(user).values({
-      id: identity.uid, name, email: identity.email.toLowerCase(),
-      emailVerified: Boolean(identity.email_verified), timezone: input.timezone,
-      username: "host-" + createHash("sha256").update(identity.uid).digest("hex").slice(0, 12),
-    }).onConflictDoNothing({ target: user.id });
-    const session = randomBytes(32).toString("base64url");
-    const id = sessionId(session);
-    // Firebase verifies sign-in; the existing server lease stores only a cookie hash.
-    await getDb().insert(sessions).values({ id, token: id, userId: identity.uid, createdAt: new Date(identity.auth_time * 1000), expiresAt: new Date(Date.now() + expiresIn), updatedAt: new Date() }).onConflictDoNothing({ target: sessions.id });
+    const tenantId = authConfiguration().tenantId;
+    const identifier = "daymark.session-issuance:" + JSON.stringify([tenantId, identity.uid]);
+    const session = await getDb().transaction(async transaction => {
+      // Serialize exchanges before checking either limit, including first sign-in.
+      await transaction.execute(sql`select pg_advisory_xact_lock(hashtextextended(${identifier}, 0))`);
+      const now = new Date();
+      const forUser = eq(sessions.userId, identity.uid);
+      const forIdentity = eq(verification.identifier, identifier);
+      await transaction.delete(sessions).where(and(forUser, lte(sessions.expiresAt, now)));
+      await transaction.delete(verification).where(and(forIdentity, lte(verification.expiresAt, now)));
+      const [leases] = await transaction.select({ total: count() }).from(sessions).where(forUser);
+      const [issued] = await transaction.select({ total: count() }).from(verification).where(forIdentity);
+      if (leases.total >= activeLeaseLimit || issued.total >= issuanceLimit) return null;
+
+      // Never link a native UID to a different existing host based on email alone.
+      await transaction.insert(user).values({
+        id: identity.uid, name, email: identity.email.toLowerCase(),
+        emailVerified: Boolean(identity.email_verified), timezone: input.timezone,
+        username: "host-" + createHash("sha256").update(identity.uid).digest("hex").slice(0, 12),
+      }).onConflictDoNothing({ target: user.id });
+      const cookie = randomBytes(32).toString("base64url");
+      const id = sessionId(cookie);
+      // Preserve the native authentication time used by session revocation checks.
+      await transaction.insert(sessions).values({
+        id, token: id, userId: identity.uid, createdAt: new Date(identity.auth_time * 1000),
+        expiresAt: new Date(now.getTime() + expiresIn), updatedAt: now,
+      });
+      // Issuance is tracked even after a device signs out and its lease is deleted.
+      await transaction.insert(verification).values({
+        id, identifier, value: "session-issued", expiresAt: new Date(now.getTime() + issuanceWindow),
+        createdAt: now, updatedAt: now,
+      });
+      return cookie;
+    }, { isolationLevel: "read committed" });
+    if (!session) return Response.json({ error: "Too many sessions or recent sign-ins. Sign out on another device or try again later." }, { status: 429 });
     const response = NextResponse.json({ ok: true });
     response.cookies.set(sessionCookieName(), session, {
       httpOnly: true, sameSite: "lax", secure: new URL(process.env.DAYMARK_APP_URL!).protocol === "https:",
