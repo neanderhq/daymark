@@ -161,14 +161,17 @@ export async function getAvailableSlots(query: {
     overridesByDate.set(override.date, existing);
   }
 
-  const blockedByDate = new Map<string, typeof blockedTimes>();
-  for (const blocked of blockedTimes) {
-    const existing = blockedByDate.get(blocked.date) ?? [];
-    existing.push(blocked);
-    blockedByDate.set(blocked.date, existing);
-  }
+  const blockedIntervals = blockedTimes.flatMap(({ date, startMinute, endMinute }) => {
+    // Cover both occurrences when a blocked boundary repeats.
+    const start = zonedWallTimeToUtc(date, startMinute, query.hostTimezone, "earliest");
+    const end = endMinute === 1440
+      ? zonedWallTimeToUtc(addDaysToDateString(date, 1), 0, query.hostTimezone, "latest")
+      : zonedWallTimeToUtc(date, endMinute, query.hostTimezone, "latest");
+    return start && end && start < end ? [{ start, end }] : [];
+  });
 
   const candidates = new Map<number, Date>();
+  const durationMs = query.durationMinutes * 60_000;
   for (const hostDate of hostDates) {
     const dateOverrides = overridesByDate.get(hostDate) ?? [];
     let effectiveRanges: { startMinute: number; endMinute: number }[];
@@ -190,19 +193,22 @@ export async function getAvailableSlots(query: {
       }
     }
 
-    const blockedForDate = blockedByDate.get(hostDate) ?? [];
     for (const range of effectiveRanges) {
+      // Use the first occurrence of repeated availability boundaries, as for starts.
+      const opens = zonedWallTimeToUtc(hostDate, range.startMinute, query.hostTimezone, "earliest");
+      const closes = range.endMinute === 1440
+        ? zonedWallTimeToUtc(addDaysToDateString(hostDate, 1), 0, query.hostTimezone, "earliest")
+        : zonedWallTimeToUtc(hostDate, range.endMinute, query.hostTimezone, "earliest");
+      if (!opens || !closes) continue;
       const increment = applySchedulingLimits
         ? rules.startTimeIncrementMinutes ?? query.durationMinutes
         : query.durationMinutes;
       for (let minute = range.startMinute; minute + query.durationMinutes <= range.endMinute; minute += increment) {
-        const isBlocked = blockedForDate.some(
-          (blocked) => minute < blocked.endMinute && minute + query.durationMinutes > blocked.startMinute,
-        );
-        if (isBlocked) continue;
         const start = zonedWallTimeToUtc(hostDate, minute, query.hostTimezone);
         if (!start) continue;
         if (getDateInTimezone(start, query.timezone) !== query.date) continue;
+        const end = new Date(start.getTime() + durationMs);
+        if (start < opens || end > closes || blockedIntervals.some((blocked) => intervalsOverlap({ start, end }, blocked))) continue;
         candidates.set(start.getTime(), start);
       }
     }

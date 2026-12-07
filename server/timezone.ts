@@ -123,7 +123,14 @@ export function addDaysToDateString(date: string, days: number): string {
   return formatDateParts(parsed.getUTCFullYear(), parsed.getUTCMonth() + 1, parsed.getUTCDate());
 }
 
-export function zonedWallTimeToUtc(date: string, minuteOfDay: number, timezone: string): Date | null {
+// Starts skip gaps and use the first occurrence of a repeated time. Range
+// boundaries in a gap snap to the transition, so skipped minutes have no extent.
+export function zonedWallTimeToUtc(
+  date: string,
+  minuteOfDay: number,
+  timezone: string,
+  boundary?: "earliest" | "latest",
+): Date | null {
   if (!isIanaTimezone(timezone) || !Number.isInteger(minuteOfDay) || minuteOfDay < 0 || minuteOfDay > 1439) {
     return null;
   }
@@ -155,10 +162,28 @@ export function zonedWallTimeToUtc(date: string, minuteOfDay: number, timezone: 
     secondCandidate,
     ...adjacentOffsets.map((offset) => new Date(wallTimeAsUtc - offset)),
   ];
-  const validCandidates = candidates.filter((candidate) => wallTimeMatches(candidate, timezone, expected));
-  if (validCandidates.length === 0) return null;
+  const validCandidates = candidates
+    .filter((candidate) => wallTimeMatches(candidate, timezone, expected))
+    .map((candidate) => candidate.getTime());
+  if (validCandidates.length > 0) {
+    return new Date(boundary === "latest" ? Math.max(...validCandidates) : Math.min(...validCandidates));
+  }
+  if (!boundary) return null;
 
-  return new Date(Math.min(...validCandidates.map((candidate) => candidate.getTime())));
+  const candidateMinutes = candidates.map((candidate) => candidate.getTime() / 60_000);
+  let before = Math.min(...candidateMinutes);
+  let after = Math.max(...candidateMinutes);
+  const wallTimeAt = (minute: number) => {
+    const instant = new Date(minute * 60_000);
+    return instant.getTime() + getTimezoneOffsetMs(instant, timezone);
+  };
+  if (wallTimeAt(before) >= wallTimeAsUtc || wallTimeAt(after) <= wallTimeAsUtc) return null;
+  while (after - before > 1) {
+    const middle = Math.floor((before + after) / 2);
+    if (wallTimeAt(middle) < wallTimeAsUtc) before = middle;
+    else after = middle;
+  }
+  return new Date(after * 60_000);
 }
 
 export function formatInstant(instant: Date, timezone: string): string {

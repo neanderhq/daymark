@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { registerHooks } from 'node:module';
 import test from 'node:test';
 import { availabilityDates, availabilityPayload } from '../server/calendar-availability.ts';
 import { getDateInTimezone, isIanaTimezone, zonedWallTimeToUtc } from '../server/timezone.ts';
@@ -68,7 +69,86 @@ test('repeated time-zone lookups preserve local dates and daylight-saving rules'
     assert.equal(getDateInTimezone(instant, 'Asia/Kolkata'), '2026-12-14');
     assert.equal(zonedWallTimeToUtc('2026-03-08', 150, 'America/New_York'), null);
     assert.equal(zonedWallTimeToUtc('2026-11-01', 90, 'America/New_York').toISOString(), '2026-11-01T05:30:00.000Z');
+    assert.equal(zonedWallTimeToUtc('2026-03-08', 150, 'America/New_York', 'earliest').toISOString(), '2026-03-08T07:00:00.000Z');
+    assert.equal(zonedWallTimeToUtc('2026-11-01', 90, 'America/New_York', 'latest').toISOString(), '2026-11-01T06:30:00.000Z');
   }
+});
+
+test('availability and booking writes honor elapsed meeting time across a clock change', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2030-03-01T00:00:00Z') });
+  const server = new URL('../server/', import.meta.url).href;
+  const moduleUrl = source => `data:text/javascript,${encodeURIComponent(source)}`;
+  const database = moduleUrl('export let database; export const setDb = value => { database = value; }; export const getDb = () => database;');
+  const fixtures = new Map([
+    ['./db', database],
+    ['./google-calendar', moduleUrl('export const googleBusyTimes = () => []; export const recordCalendarFailure = () => {};')],
+    ['./booking-email', moduleUrl('export const queueBookingEmail = () => null; export const deliverBookingEmail = () => {};')],
+    ['./booking-reminders', moduleUrl('export const reconcileBookingReminder = () => {};')],
+    ['./contacts', moduleUrl('export const upsertBookingContact = () => {};')],
+  ]);
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (context.parentURL?.startsWith(server) && /^\.\/[^.]+$/.test(specifier)) {
+        return nextResolve(fixtures.get(specifier) ?? `${specifier}.ts`, context);
+      }
+      return nextResolve(specifier, context);
+    },
+  });
+  t.after(() => hooks.deregister());
+
+  const { availabilityRange, availabilityOverride, availabilityRule, blockedTime, booking, eventType, user } = await import('../server/schema.ts');
+  const { getAvailableSlots } = await import('../server/slots.ts');
+  const { createBooking, rescheduleBookingAsHost, StaleBookingDetailsError } = await import('../server/bookings.ts');
+  const { setDb } = await import(database);
+  const hostId = 'fixture-host';
+  const eventTypeId = 'fixture-event';
+  const bookingId = 'fixture-booking';
+  const hostTimezone = 'America/New_York';
+  const date = '2030-03-10';
+  const durationMinutes = 60;
+  const blocked = [];
+  const existing = {
+    hostId, eventTypeId, status: 'active', inviteeTimezone: 'UTC',
+    startUtc: new Date('2030-03-11T12:00:00Z'), endUtc: new Date('2030-03-11T13:00:00Z'),
+  };
+  const rows = new Map([
+    [user, [{ id: hostId, timezone: hostTimezone }]],
+    [eventType, [{ id: eventTypeId, userId: hostId, active: true, durationMinutes }]],
+    [availabilityRange, [{ weekday: 0, startMinute: 0, endMinute: 210 }]],
+    [availabilityOverride, []],
+    [availabilityRule, [{ startTimeIncrementMinutes: 15 }]],
+    [blockedTime, blocked],
+  ]);
+  const inserted = [];
+  const executor = {
+    select: fields => ({ from: table => ({ where: () => {
+      const result = table === booking ? (fields?.startUtc ? [] : [existing]) : rows.get(table);
+      assert.ok(result, 'Expected a scheduling fixture for the selected table');
+      return Object.assign(Promise.resolve(result), { limit: () => result, for: () => result });
+    } }) }),
+    insert: table => ({ values: row => { assert.equal(table, booking); inserted.push(row); } }),
+    transaction: run => run(executor),
+  };
+  setDb(executor);
+  const list = () => getAvailableSlots({ hostId, hostTimezone, durationMinutes, date, timezone: 'UTC' });
+  const create = startUtc => createBooking({
+    hostId, eventTypeId, startUtc,
+    endUtc: new Date(startUtc.getTime() + durationMinutes * 60_000),
+    inviteeName: 'Casey Example', inviteeEmail: 'casey@example.invalid', inviteeTimezone: 'UTC', answers: [],
+  });
+  const assertUnavailable = async start => {
+    assert.ok(!(await list()).some(slot => slot.getTime() === start.getTime()));
+    await assert.rejects(create(start), StaleBookingDetailsError);
+    await assert.rejects(rescheduleBookingAsHost({ hostId, bookingId, startUtc: start }), StaleBookingDetailsError);
+  };
+  await assertUnavailable(new Date(`${date}T06:45:00Z`));
+  blocked.push({ date, startMinute: 170, endMinute: 190 });
+  await assertUnavailable(new Date(`${date}T06:15:00Z`));
+
+  const inside = new Date(`${date}T06:00:00Z`);
+  assert.ok((await list()).some(slot => slot.getTime() === inside.getTime()));
+  const created = await create(inside);
+  assert.deepEqual(inserted.map(row => [row.id, row.startUtc]), [[created.id, inside]]);
 });
 
 test('calendar snapshots escape event fields and fold UTF-8 lines', async () => {
