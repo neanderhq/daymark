@@ -32,7 +32,7 @@ export default async function PollDetailPage({ params }: { params: Promise<{ id:
   return (
     <main className="app-shell">
       <header className="app-header">
-        <Link className="brand" href="/" aria-label="Daymark home"><span className="brand-mark" aria-hidden="true">d</span><span>daymark</span></Link>
+        <Link className="brand" href="/"><span className="brand-mark" aria-hidden="true">d</span><span>daymark</span></Link>
         <Link className="text-link" href="/dashboard/polls">← Back to your polls</Link>
         <nav className="account-nav" aria-label="Account navigation">
           <span className="account-greeting">{session.user.name}</span>

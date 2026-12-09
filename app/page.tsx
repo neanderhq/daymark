@@ -10,7 +10,7 @@ export default async function Home() {
   return (
     <main className="landing-shell">
       <header className="site-header">
-        <Link className="brand" href="/" aria-label="Daymark home">
+        <Link className="brand" href="/">
           <span className="brand-mark" aria-hidden="true">d</span>
           <span>daymark</span>
         </Link>
@@ -27,7 +27,7 @@ export default async function Home() {
       </header>
 
       <section className="hero">
-        <p className="eyebrow"><span className="eyebrow-dot" /> Your time, thoughtfully arranged</p>
+        <p className="eyebrow">Your time, thoughtfully arranged</p>
         <h1>Make room for<br /><span>good conversations.</span></h1>
         <p className="hero-copy">A calmer place to keep your scheduling work together. Start with a simple, personal home for what’s ahead.</p>
         <div className="hero-actions">
