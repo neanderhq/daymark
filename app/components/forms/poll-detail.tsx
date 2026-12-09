@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState, type FormEvent } from "react";
 
 import { CopyButton } from "../copy-button";
+import { Badge } from "../../../components/ui/badge";
 import { Button, Card, ErrorField, Input } from "../ui";
 
 type PollOptionRecord = {
@@ -222,9 +223,9 @@ export function PollDetail({
         <Card className="poll-summary-card">
           <div className="poll-summary-heading">
             <div>
-              <span className={`poll-badge ${poll.status === "closed" ? "poll-badge-closed" : ""}`}>
+              <Badge className="poll-badge" variant={poll.status === "closed" ? "outline" : "secondary"}>
                 {poll.status === "open" ? "Open" : "Closed"}
-              </span>
+              </Badge>
               <h2>{poll.title}</h2>
             </div>
             <span className="poll-duration">{poll.durationMinutes} minutes</span>
@@ -267,9 +268,9 @@ export function PollDetail({
                     <div className="result-row-main">
                       <time dateTime={result.startUtc}>{formatWithZone(result.startUtc, timezone)}</time>
                       <div className="result-row-labels">
-                        {isTop && <span className="poll-label poll-label-top">Most votes</span>}
+                        {isTop && <Badge className="poll-label" variant="secondary">Most votes</Badge>}
                         {result.conflictsWithBooking && (
-                          <span className="poll-label poll-label-warning">Conflicts with an existing booking</span>
+                          <Badge className="poll-label" variant="outline">Conflicts with an existing booking</Badge>
                         )}
                       </div>
                     </div>
@@ -328,7 +329,7 @@ export function PollDetail({
                           onChange={() => setSelectedOptionId(option.id)}
                         />
                         <span>{formatWithZone(option.startUtc, timezone)}</span>
-                        {result?.conflictsWithBooking && <span className="poll-label poll-label-warning">Conflict</span>}
+                        {result?.conflictsWithBooking && <Badge className="poll-label" variant="outline">Conflict</Badge>}
                       </label>
                     );
                   })}

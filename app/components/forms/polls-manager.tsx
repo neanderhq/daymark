@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 
 import { formatInstant } from "../../../server/timezone";
+import { Badge } from "../../../components/ui/badge";
 import { Button, Card, EmptyState, ErrorField, Input } from "../ui";
 
 type PollRecord = {
@@ -277,9 +278,9 @@ export function PollsManager({ initialPolls, timezone }: { initialPolls: PollRec
                   <p>{poll.optionCount} proposed {poll.optionCount === 1 ? "time" : "times"}</p>
                 </div>
                 <div className="poll-row-meta">
-                  <span className={`poll-badge ${poll.status === "closed" ? "poll-badge-closed" : ""}`}>
+                  <Badge className="poll-badge" variant={poll.status === "closed" ? "outline" : "secondary"}>
                     {poll.status === "open" ? "Open" : "Closed"}
-                  </span>
+                  </Badge>
                   <time dateTime={poll.createdAt}>Created {formatInstant(new Date(poll.createdAt), timezone)}</time>
                 </div>
               </Card>
