@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import gate
 
-BASE, HEAD, GROUP = "a" * 40, "b" * 40, "c" * 40
+BASE, HEAD = "a" * 40, "b" * 40
 
 
 class ReviewGateTest(unittest.TestCase):
@@ -56,26 +56,37 @@ class ReviewGateTest(unittest.TestCase):
                 gate.verify(pr, HEAD)
         self.assertEqual([call.args[:2] for call in status.call_args_list], [(HEAD, "pending"), (HEAD, "failure")])
 
-    def queue_response(self):
-        entry = {"baseCommit": {"oid": BASE}, "headCommit": {"oid": GROUP}}
-        return {"data": {"repository": {"pullRequest": {"mergeQueueEntry": entry}}}}
-
-    def test_later_block_revokes_the_merge_queue_status(self):
+    def test_refresh_revokes_a_previous_pass_on_the_exact_head(self):
         pr = self.fixture()
-        with patch.object(gate, "api", side_effect=[self.queue_response(), pr] * 2), patch.object(
-                gate, "pulls_at", return_value=[pr]), patch.object(gate, "pages", return_value=[]), patch.object(
-                gate, "verified_verdict", side_effect=["pass", "block"]), patch.object(gate, "set_status") as status:
-            gate.verify_queue(pr["number"], GROUP)
+        environment = {
+            "GITHUB_REPOSITORY": gate.REPO, "GITHUB_REF": "refs/heads/main",
+            "PR_NUMBER": str(pr["number"]), "PR_HEAD": HEAD,
+        }
+        with patch.dict(gate.os.environ, environment), patch.object(
+                gate, "api", return_value=pr), patch.object(
+                gate, "pulls_at", return_value=[pr]), patch.object(
+                gate, "pages", return_value=[]), patch.object(
+                gate, "verified_verdict", return_value="block"), patch.object(gate, "set_status") as status:
             with self.assertRaises(SystemExit):
-                gate.verify_queue(pr["number"])
-        self.assertEqual([call.args[:2] for call in status.call_args_list], [(GROUP, "success"), (GROUP, "failure")])
+                gate.main()
+        self.assertEqual([call.args[:2] for call in status.call_args_list], [(HEAD, "pending"), (HEAD, "failure")])
 
-    def test_queue_rechecks_the_base_and_unique_pr_after_head_check_passed(self):
+    def test_refresh_marks_the_exact_head_pending_before_waiting(self):
         pr = self.fixture()
-        for current, related in ((pr | {"base": {"sha": "d" * 40, "ref": "main"}}, [pr]),
-                                 (pr, [pr, self.fixture(23, "ordinary")])):
-            with patch.object(gate, "api", side_effect=[self.queue_response(), current]), patch.object(
-                    gate, "pulls_at", return_value=related), patch.object(gate, "set_status") as status:
-                with self.assertRaises(SystemExit):
-                    gate.verify_queue(pr["number"], GROUP)
-                self.assertEqual(status.call_args.args[:2], (GROUP, "failure"))
+        environment = {
+            "GITHUB_REPOSITORY": gate.REPO, "GITHUB_REF": "refs/heads/main",
+            "PR_NUMBER": str(pr["number"]), "PR_HEAD": HEAD,
+        }
+
+        class WaitingForReview(Exception):
+            pass
+
+        with patch.dict(gate.os.environ, environment), patch.object(
+                gate, "api", return_value=pr), patch.object(
+                gate, "pulls_at", return_value=[pr]), patch.object(
+                gate, "pages", return_value=[]), patch.object(
+                gate, "set_status") as status, patch.object(
+                gate.time, "sleep", side_effect=WaitingForReview):
+            with self.assertRaises(WaitingForReview):
+                gate.main()
+        self.assertEqual([call.args[:2] for call in status.call_args_list], [(HEAD, "pending")])

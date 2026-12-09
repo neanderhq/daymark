@@ -17,15 +17,7 @@ REPAIR = re.compile(r"codex/daymark-fix-[0-9a-f]{16}")
 GENERATED_SUBJECT = "Apply a Daymark maintenance fix"
 SHA = re.compile(r"[0-9a-f]{40}")
 PR_NUMBER = re.compile(r"[1-9][0-9]{0,9}")
-QUEUE_REF = re.compile(r"(?:refs/heads/)?gh-readonly-queue/main/pr-([1-9][0-9]{0,9})-[0-9a-f]{40}")
 SIGNERS = Path(__file__).with_name("allowed_signers")
-QUEUE_QUERY = """query($number: Int!) {
-  repository(owner: "neanderhq", name: "daymark") {
-    pullRequest(number: $number) {
-      mergeQueueEntry { baseCommit { oid } headCommit { oid } }
-    }
-  }
-}"""
 
 
 def api(path, payload=None):
@@ -101,34 +93,6 @@ def require_unambiguous(head, matches):
         raise SystemExit("More than one open pull request points to the repair commit.")
 
 
-def verify_queue(number, event_head=None):
-    entry = api("graphql", {"query": QUEUE_QUERY, "variables": {"number": number}})["data"]["repository"]["pullRequest"]["mergeQueueEntry"]
-    if not entry and event_head is None:
-        return
-    group = event_head or entry["headCommit"]["oid"]
-    if not SHA.fullmatch(group):
-        raise ValueError("GitHub did not return the merge queue commit.")
-
-    def require(condition):
-        if not condition:
-            set_status(group, "failure", "The merge queue entry no longer matches its signed review.")
-            raise SystemExit("A current signed review and a unique pull request are required in the queue.")
-
-    require(entry is not None and entry["headCommit"]["oid"] == group)
-    endpoint = f"repos/{REPO}/pulls/{number}"
-    pr = api(endpoint)
-    base, head = pr["base"]["sha"], pr["head"]["sha"]
-    require(pr["state"] == "open" and pr["base"]["ref"] == "main" and base == entry["baseCommit"]["oid"])
-    related = pulls_at(head)
-    if is_repair(pr):
-        require([row["number"] for row in related] == [number])
-        require(verified_verdict(list(pages(f"{endpoint}/reviews")), number, base, head) == "pass")
-    else:
-        subject = api(f"repos/{REPO}/commits/{head}")["commit"]["message"].split("\n", 1)[0]
-        require(subject != GENERATED_SUBJECT and not any(is_repair(row) for row in related))
-    set_status(group, "success", "The current Daymark pull request passed its merge queue review.")
-
-
 def verify(pr, head):
     number = pr["number"]
     endpoint = f"repos/{REPO}/pulls/{number}"
@@ -172,23 +136,6 @@ def main():
     if os.environ.get("GITHUB_REPOSITORY") != REPO or os.environ.get("GITHUB_REF") != "refs/heads/main":
         raise ValueError("The gate must run from protected Daymark main.")
     number, head = os.environ.get("PR_NUMBER", ""), os.environ.get("PR_HEAD", "")
-    origin = os.environ.get("RUN_EVENT", "")
-    if origin == "merge_group":
-        queued = QUEUE_REF.fullmatch(os.environ.get("RUN_REF", ""))
-        if not queued or not SHA.fullmatch(head):
-            raise ValueError("The merge queue run must identify a single Daymark pull request and commit.")
-        verify_queue(int(queued.group(1)), head)
-        return
-    if origin == "pull_request_review":
-        if not PR_NUMBER.fullmatch(number):
-            raise ValueError("The review event did not identify its pull request.")
-        pr = api(f"repos/{REPO}/pulls/{number}")
-        # A new signed block also invalidates any check already posted to the queue.
-        try:
-            verify(pr, pr["head"]["sha"])
-        finally:
-            verify_queue(int(number))
-        return
     if not SHA.fullmatch(head):
         raise ValueError("The gate requires an exact pull request head.")
     if PR_NUMBER.fullmatch(number):

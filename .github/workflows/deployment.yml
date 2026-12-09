@@ -1,8 +1,6 @@
 name: Deployment contract examples
 on:
   pull_request:
-  merge_group:
-    types: [checks_requested]
   push:
     branches: [main]
 permissions:
