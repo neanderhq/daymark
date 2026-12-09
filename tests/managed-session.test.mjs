@@ -12,9 +12,10 @@ let database;
 export function getDb() { return database; }
 export function authConfiguration() { return { tenantId }; }
 export function tenantAuth() {
-  return { verifyIdToken: async uid => ({
-    uid, email: uid + '@example.invalid', auth_time: Math.floor(Date.now() / 1000),
-  }) };
+  return { verifyIdToken: async token => {
+    const { uid } = JSON.parse(token);
+    return { uid, email: uid + '@example.invalid', auth_time: Math.floor(Date.now() / 1000) };
+  } };
 }
 export function sessionId(cookie) { return createHash('sha256').update(cookie).digest('hex'); }
 export function sessionCookieName() { return 'daymark.' + tenantId + '.session'; }
@@ -35,7 +36,18 @@ test('concurrent managed sign-ins respect both per-identity limits', async () =>
   // SQLite uses one connection, so assert the bound lock keys separately.
   const lockKeys = [];
   let previous = Promise.resolve();
+  function querySqlite(query, params) {
+    const text = typeof query === 'string' ? query : query.text;
+    const statement = sqlite.prepare(text.replace(/\$\d+/g, '?').replace(/\bdefault\b/g, 'null')
+      .replace(' for update skip locked', ''));
+    statement.setReturnArrays(query.rowMode === 'array');
+    return { rows: statement.all(...params.map(value => typeof value === 'boolean' ? Number(value) : value)) };
+  }
+  const direct = drizzle({ client: { async query(query, params = []) {
+    return querySqlite(query, params);
+  } } });
   database = {
+    delete(table) { return direct.delete(table); },
     async transaction(run, options) {
       let unlock;
       const tx = drizzle({ client: { async query(query, params = []) {
@@ -55,10 +67,7 @@ test('concurrent managed sign-ins respect both per-identity limits', async () =>
           unlock();
           return { rows: [] };
         }
-        const statement = sqlite.prepare(text.replace(/\$\d+/g, '?').replace(/\bdefault\b/g, 'null')
-          .replace(' for update skip locked', ''));
-        statement.setReturnArrays(query.rowMode === 'array');
-        return { rows: statement.all(...params.map(value => typeof value === 'boolean' ? Number(value) : value)) };
+        return querySqlite(query, params);
       } } });
       return tx.transaction(run, options);
     },
@@ -80,10 +89,11 @@ test('concurrent managed sign-ins respect both per-identity limits', async () =>
   });
 
   try {
-    const { POST } = await import(routeUrl);
+    const { DELETE, POST } = await import(routeUrl);
+    let tokenSequence = 0;
     const exchange = (id, cookie) => POST(new Request(origin, {
       method: 'POST', headers: cookie ? { origin, cookie } : { origin },
-      body: JSON.stringify({ idToken: id, timezone: 'UTC' }),
+      body: JSON.stringify({ idToken: JSON.stringify({ uid: id, sequence: ++tokenSequence }), timezone: 'UTC' }),
     }));
     const issuanceKey = id => 'daymark.session-issuance:' + JSON.stringify([tenantId, id]);
     const active = id => sqlite.prepare('select count(*) as total from session where user_id = ?').get(id).total;
@@ -105,18 +115,42 @@ test('concurrent managed sign-ins respect both per-identity limits', async () =>
       return results.filter(result => result.status === 200).map(responseCookie);
     };
 
-    const [oldCookie] = await batch('host-one', 7, 5);
+    const [oldCookie, expiringCookie, ...otherCookies] = await batch('host-one', 7, 5);
     assert.equal(active('host-one'), 5);
-    const [newCookie] = await batch('host-one', 2, 1, oldCookie);
+    const [newCookie, duplicateCookie] = await batch('host-one', 2, 2, oldCookie);
+    assert.equal(duplicateCookie, newCookie);
     assert.equal(leaseOwner(oldCookie), undefined);
     assert.equal(leaseOwner(newCookie), 'host-one');
     assert.equal(active('host-one'), 5);
-    sqlite.exec("update session set expires_at = '2000-01-01' where id = (select min(id) from session)");
-    await batch('host-one', 2, 1);
+    assert.equal(issued('host-one'), 6);
+
+    // The browser still sends the old cookie when the replacement response is lost.
+    const [recoveredCookie] = await batch('host-one', 1, 1, oldCookie);
+    assert.equal(recoveredCookie, newCookie);
+    assert.equal(leaseOwner(oldCookie), undefined);
+    assert.equal(leaseOwner(newCookie), 'host-one');
+    assert.equal(active('host-one'), 5);
+    assert.equal(issued('host-one'), 6);
+
+    sqlite.prepare('update session set expires_at = ? where id = ?')
+      .run('2000-01-01', sessionId(expiringCookie.split('=')[1]));
+    const [freshCookie] = await batch('host-one', 2, 1);
     assert.equal(active('host-one'), 5);
 
     // Ending every lease restores device capacity while the issuance window is still open.
-    sqlite.prepare('delete from session where user_id = ?').run('host-one');
+    let remaining = 5;
+    for (const cookie of [newCookie, freshCookie, ...otherCookies]) {
+      assert.equal(leaseOwner(cookie), 'host-one');
+      const response = await DELETE(new Request(origin, { method: 'DELETE', headers: { origin, cookie } }));
+      assert.equal(response.status, 200);
+      assert.equal(responseCookie(response), sessionCookieName() + '=');
+      const cookieAttributes = response.headers.get('set-cookie').split(';').map(attribute => attribute.trim());
+      assert.ok(cookieAttributes.includes('Max-Age=0'));
+      assert.ok(cookieAttributes.includes('Path=/'));
+      assert.equal(leaseOwner(cookie), undefined);
+      assert.equal(active('host-one'), --remaining);
+      assert.equal(issued('host-one'), 7);
+    }
     const [currentCookie] = await batch('host-one', 6, 3);
     await batch('host-one', 1, 0, currentCookie);
     assert.equal(active('host-one'), 3);

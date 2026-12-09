@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import { NextResponse } from "next/server";
 import { and, count, eq, gt, inArray, like, lte, ne, sql } from "drizzle-orm";
 import { authConfiguration, sessionCookie, sessionCookieName, sessionId, tenantAuth } from "../../../../server/auth";
@@ -11,8 +11,14 @@ const expiresIn = 5 * 24 * 60 * 60 * 1000;
 const issuanceWindow = 5 * 60 * 1000;
 const issuanceLimit = 10;
 const issuancePrefix = "daymark.session-issuance:";
+const recoveryPrefix = issuancePrefix + "recovery:";
 const issuanceCleanupLimit = 100;
 const activeLeaseLimit = 5;
+
+function replacementCookie(previousCookie: string, nonce: string) {
+  return createHmac("sha256", nonce).update(previousCookie).digest("base64url");
+}
+
 function validOrigin(request: Request) {
   return request.headers.get("origin") === new URL(process.env.DAYMARK_APP_URL!).origin;
 }
@@ -35,23 +41,41 @@ export async function POST(request: Request) {
     const identifier = issuancePrefix + JSON.stringify([tenantId, identity.uid]);
     const previousCookie = sessionCookie(request.headers);
     const previousSessionId = previousCookie ? sessionId(previousCookie) : null;
+    const recoveryIdentifier = previousSessionId
+      ? recoveryPrefix + JSON.stringify([tenantId, identity.uid, previousSessionId])
+      : null;
     const session = await getDb().transaction(async transaction => {
       // Serialize exchanges before checking either limit, including first sign-in.
       await transaction.execute(sql`select pg_advisory_xact_lock(hashtextextended(${identifier}, 0))`);
       const now = new Date();
       const forUser = eq(sessions.userId, identity.uid);
       await transaction.delete(sessions).where(and(forUser, lte(sessions.expiresAt, now)));
+
+      // A browser that missed the replacement response can retrieve the same live lease.
+      if (previousCookie && recoveryIdentifier) {
+        const [recovery] = await transaction.select({ nonce: verification.value }).from(verification)
+          .where(and(eq(verification.identifier, recoveryIdentifier), gt(verification.expiresAt, now)))
+          .limit(1);
+        if (recovery) {
+          const cookie = replacementCookie(previousCookie, recovery.nonce);
+          const [lease] = await transaction.select({ expiresAt: sessions.expiresAt }).from(sessions)
+            .where(and(forUser, eq(sessions.id, sessionId(cookie))));
+          if (lease) return { cookie, expiresAt: lease.expiresAt };
+        }
+      }
+
       const otherLeases = previousSessionId ? and(forUser, ne(sessions.id, previousSessionId)) : forUser;
       const [leases] = await transaction.select({ total: count() }).from(sessions).where(otherLeases);
       const [issued] = await transaction.select({ total: count() }).from(verification)
         .where(and(eq(verification.identifier, identifier), gt(verification.expiresAt, now)));
       if (leases.total >= activeLeaseLimit || issued.total >= issuanceLimit) return null;
 
-      if (previousSessionId) {
-        await transaction.delete(sessions).where(and(forUser, eq(sessions.id, previousSessionId)));
-      }
+      const [replaced] = previousSessionId
+        ? await transaction.delete(sessions).where(and(forUser, eq(sessions.id, previousSessionId)))
+          .returning({ id: sessions.id })
+        : [];
 
-      // Reclaim expired issuance records across identities without waiting on another cleanup.
+      // Reclaim expired issuance and recovery records without waiting on another cleanup.
       const expiredIssuances = transaction.select({ id: verification.id }).from(verification)
         .where(and(like(verification.identifier, issuancePrefix + "%"), lte(verification.expiresAt, now)))
         .orderBy(verification.expiresAt, verification.id)
@@ -65,25 +89,34 @@ export async function POST(request: Request) {
         emailVerified: Boolean(identity.email_verified), timezone: input.timezone,
         username: "host-" + createHash("sha256").update(identity.uid).digest("hex").slice(0, 12),
       }).onConflictDoNothing({ target: user.id });
-      const cookie = randomBytes(32).toString("base64url");
+      const nonce = randomBytes(32).toString("base64url");
+      const cookie = replaced && previousCookie ? replacementCookie(previousCookie, nonce) : nonce;
       const id = sessionId(cookie);
+      const expiresAt = new Date(now.getTime() + expiresIn);
       // Preserve the native authentication time used by session revocation checks.
       await transaction.insert(sessions).values({
         id, token: id, userId: identity.uid, createdAt: new Date(identity.auth_time * 1000),
-        expiresAt: new Date(now.getTime() + expiresIn), updatedAt: now,
+        expiresAt, updatedAt: now,
       });
+      if (replaced && recoveryIdentifier) {
+        // Recovery requires the old cookie as well as this nonce.
+        await transaction.insert(verification).values({
+          id: recoveryPrefix + id, identifier: recoveryIdentifier, value: nonce, expiresAt,
+          createdAt: now, updatedAt: now,
+        });
+      }
       // Issuance is tracked even after a device signs out and its lease is deleted.
       await transaction.insert(verification).values({
         id, identifier, value: "session-issued", expiresAt: new Date(now.getTime() + issuanceWindow),
         createdAt: now, updatedAt: now,
       });
-      return cookie;
+      return { cookie, expiresAt };
     }, { isolationLevel: "read committed" });
     if (!session) return Response.json({ error: "Too many sessions or recent sign-ins. Sign out on another device or try again later." }, { status: 429 });
     const response = NextResponse.json({ ok: true });
-    response.cookies.set(sessionCookieName(), session, {
+    response.cookies.set(sessionCookieName(), session.cookie, {
       httpOnly: true, sameSite: "lax", secure: new URL(process.env.DAYMARK_APP_URL!).protocol === "https:",
-      path: "/", maxAge: expiresIn / 1000,
+      path: "/", maxAge: Math.max(0, Math.ceil((session.expiresAt.getTime() - Date.now()) / 1000)),
     });
     return response;
   } catch (error) {
