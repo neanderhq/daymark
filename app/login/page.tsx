@@ -12,7 +12,7 @@ export default async function LoginPage() {
 
   return (
     <main className="auth-shell">
-      <Link className="brand" href="/" aria-label="Daymark home"><span className="brand-mark" aria-hidden="true">d</span><span>daymark</span></Link>
+      <Link className="brand" href="/"><span className="brand-mark" aria-hidden="true">d</span><span>daymark</span></Link>
       <section className="auth-panel">
         <p className="eyebrow page-eyebrow">Welcome back</p>
         <h1>Good to see you.</h1>
