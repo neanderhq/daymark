@@ -89,7 +89,7 @@ export default async function DashboardPage() {
   return (
     <main className="app-shell">
       <header className="app-header">
-        <Link className="brand" href="/" aria-label="Daymark home"><span className="brand-mark" aria-hidden="true">d</span><span>daymark</span></Link>
+        <Link className="brand" href="/"><span className="brand-mark" aria-hidden="true">d</span><span>daymark</span></Link>
         <nav className="account-nav" aria-label="Account navigation">
           <span className="account-greeting">{session.user.name}</span>
           <Link className="text-link" href="/settings">Settings</Link>
@@ -135,9 +135,9 @@ export default async function DashboardPage() {
           </section>
         )}
         <div className="section-grid">
-          {sections.map((section, index) => (
+          {sections.map((section) => (
             <Card className="dashboard-card" key={section.title}>
-              <div className="card-heading"><span className="section-number">0{index + 1}</span><h2>{section.title}</h2></div>
+              <div className="card-heading"><h2>{section.title}</h2></div>
               {section.title === "Event type" ? (
                 event ? (
                   <div className="dashboard-summary">

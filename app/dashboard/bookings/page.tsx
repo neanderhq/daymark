@@ -11,6 +11,7 @@ import { getDb } from "../../../server/db";
 import { booking, bookingLink, eventType, poll, user } from "../../../server/schema";
 import { getAvailabilityRules } from "../../../server/slots";
 import { formatInstant } from "../../../server/timezone";
+import { Badge } from "../../../components/ui/badge";
 
 export const dynamic = "force-dynamic";
 
@@ -90,7 +91,7 @@ export default async function BookingsPage({
   return (
     <main className="app-shell">
       <header className="app-header">
-        <a className="brand" href="/" aria-label="Daymark home"><span className="brand-mark" aria-hidden="true">d</span><span>daymark</span></a>
+        <a className="brand" href="/"><span className="brand-mark" aria-hidden="true">d</span><span>daymark</span></a>
         <Link className="text-link" href="/dashboard">← Back to your workspace</Link>
         <nav className="account-nav" aria-label="Account navigation">
           <span className="account-greeting">{session.user.name}</span>
@@ -128,7 +129,6 @@ export default async function BookingsPage({
                   <Link
                     className="booking-row-link"
                     href={`/dashboard/bookings/${item.id}?view=${view}`}
-                    aria-label={`View booking with ${item.inviteeName}`}
                   >
                     <Card className="booking-row">
                       <div className="booking-row-content">
@@ -137,7 +137,7 @@ export default async function BookingsPage({
                         <p>{item.inviteeEmail}</p>
                         {item.bookingLinkKind === "one_off" && item.meetingDescription && <p>{item.meetingDescription}</p>}
                         {item.bookingLinkKind === "one_off" && item.meetingLocation && <p>Location: {item.meetingLocation}</p>}
-                        <p className="booking-row-status">Status: {item.status === "cancelled" ? "Cancelled" : view === "past" ? "Past" : "Confirmed"}</p>
+                        <Badge className="booking-row-status" variant={item.status === "cancelled" ? "outline" : "secondary"}>Status: {item.status === "cancelled" ? "Cancelled" : view === "past" ? "Past" : "Confirmed"}</Badge>
                       </div>
                       <time dateTime={item.startUtc.toISOString()}>{formatInstant(item.startUtc, hostTimezone)}</time>
                     </Card>
