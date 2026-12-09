@@ -19,25 +19,48 @@ jobs:
     if: >-
       github.repository == 'neanderhq/daymark' && github.ref == 'refs/heads/main' &&
       (github.event_name == 'workflow_dispatch' || github.event.workflow_run.event == 'pull_request' ||
-      (github.event.workflow_run.event == 'pull_request_review' && github.event.action == 'completed'))
+      (github.event.workflow_run.event == 'pull_request_review' && github.event.action == 'completed' &&
+       github.event.workflow_run.head_repository.full_name == github.repository))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
     outputs:
       head: ${{ steps.commit.outputs.head }}
+      number: ${{ steps.commit.outputs.number }}
     steps:
       - name: Pin the commit that will receive the status
         id: commit
         env:
           GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ inputs.pr_number || (github.event.workflow_run.event == 'pull_request_review' && github.event.workflow_run.pull_requests[0].number) || '' }}
+          PR_NUMBER: ${{ inputs.pr_number }}
           PR_HEAD: ${{ github.event.workflow_run.head_sha }}
+          RUN_EVENT: ${{ github.event.workflow_run.event }}
+          REVIEW_PRS: ${{ toJSON(github.event.workflow_run.pull_requests) }}
+          REVIEW_BRANCH: ${{ github.event.workflow_run.head_branch }}
+        shell: bash
         run: |
+          if [[ "$RUN_EVENT" == pull_request_review ]]; then
+            PR_NUMBER=$(jq -er '(. // []) | if length < 2 then (.[0].number // "") else error("Ambiguous review") end' <<< "$REVIEW_PRS")
+            if [[ -z "$PR_NUMBER" ]]; then
+              [[ -n "$REVIEW_BRANCH" ]]
+              PR_NUMBER=$(gh api --method GET repos/neanderhq/daymark/pulls \
+                --raw-field "head=neanderhq:$REVIEW_BRANCH" --raw-field state=open --raw-field base=main \
+                --jq '.[] | select(.head.repo.full_name == "neanderhq/daymark") | .number')
+              [[ -n "$PR_NUMBER" ]]
+            fi
+          fi
           if [[ -n "$PR_NUMBER" ]]; then
-            [[ "$PR_NUMBER" =~ ^[1-9][0-9]{0,9}$ ]]
-            PR_HEAD=$(gh api "repos/neanderhq/daymark/pulls/$PR_NUMBER" --jq '.head.sha')
+            [[ "$PR_NUMBER" != *$'\n'* && "$PR_NUMBER" =~ ^[1-9][0-9]{0,9}$ ]]
+            pr=$(gh api "repos/neanderhq/daymark/pulls/$PR_NUMBER")
+            if [[ "$RUN_EVENT" == pull_request_review ]]; then
+              jq -e '.state == "open" and .base.ref == "main" and .head.repo.full_name == "neanderhq/daymark"' <<< "$pr" >/dev/null
+            fi
+            PR_HEAD=$(jq -er '.head.sha' <<< "$pr")
           fi
           [[ "$PR_HEAD" =~ ^[a-f0-9]{40}$ ]]
-          printf 'head=%s\n' "$PR_HEAD" >> "$GITHUB_OUTPUT"
+          printf 'head=%s\nnumber=%s\n' "$PR_HEAD" "$PR_NUMBER" >> "$GITHUB_OUTPUT"
 
   verify:
     name: Verify Codex review
@@ -60,5 +83,5 @@ jobs:
         run: python3 .github/codex-review/gate.py
         env:
           GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ inputs.pr_number || (github.event.workflow_run.event == 'pull_request_review' && github.event.workflow_run.pull_requests[0].number) || '' }}
+          PR_NUMBER: ${{ needs.pin.outputs.number }}
           PR_HEAD: ${{ needs.pin.outputs.head }}

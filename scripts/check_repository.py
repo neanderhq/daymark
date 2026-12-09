@@ -51,6 +51,9 @@ def main():
                         checkout['with']['ref'] == '${{ github.sha }}' and
                         verify.get('run') == 'python3 .github/codex-review/gate.py',
                         'The Codex gate must only run the trusted verifier from the default branch')
+            elif (file.name, job_id) == ('codex-review-gate.yml', 'pin'):
+                require(job.get('permissions') == {'contents': 'read', 'pull-requests': 'read'},
+                        'The Codex pin job may only read repository and pull request metadata')
             else:
                 require('permissions' not in job, f'{file.name}: unexpected elevated job permissions')
             for step in job.get('steps', []):

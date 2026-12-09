@@ -1,9 +1,13 @@
 import base64
+import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
+
+import yaml
 
 import gate
 
@@ -90,3 +94,30 @@ class ReviewGateTest(unittest.TestCase):
             with self.assertRaises(WaitingForReview):
                 gate.main()
         self.assertEqual([call.args[:2] for call in status.call_args_list], [(HEAD, "pending")])
+
+    def test_workflow_pins_manual_and_review_refreshes(self):
+        workflow = Path(__file__).resolve().parents[1] / "workflows" / "codex-review-gate.yml"
+        script = yaml.load(workflow.read_text(), Loader=yaml.BaseLoader)["jobs"]["pin"]["steps"][0]["run"]
+        reply = json.dumps(self.fixture())
+        script = (
+            'gh() { if [[ "$2" == "--method" ]]; then printf "%s\\n" "$MATCHES"; '
+            'else [[ "$2" == "repos/neanderhq/daymark/pulls/22" ]] && printf "%s\\n" "$PR_REPLY"; fi; }\n'
+            + script
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "output"
+            for event, number, reviews, matches, passed in (
+                ("", "22", "", "", True),
+                ("pull_request_review", "", '[{"number":22}]', "", True),
+                ("pull_request_review", "", "[]", "22", True),
+                ("pull_request_review", "", "[]", "22\n23", False),
+                ("pull_request_review", "", '[{"number":22},{"number":23}]', "", False),
+            ):
+                with self.subTest(event=event, reviews=reviews, matches=matches):
+                    output.write_text("")
+                    env = dict(os.environ, GITHUB_OUTPUT=str(output), PR_NUMBER=number, PR_HEAD=BASE,
+                               RUN_EVENT=event, REVIEW_PRS=reviews, REVIEW_BRANCH=self.fixture()["head"]["ref"],
+                               PR_REPLY=reply, MATCHES=matches)
+                    result = subprocess.run(["bash", "-euo", "pipefail", "-c", script], env=env, capture_output=True)
+                    self.assertEqual(result.returncode == 0, passed, result.stderr)
+                    self.assertEqual(output.read_text(), f"head={HEAD}\nnumber=22\n" if passed else "")
