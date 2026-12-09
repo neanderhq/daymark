@@ -1,6 +1,7 @@
 import { asc, eq } from "drizzle-orm";
 
 import { BookingConfirmationActions } from "../../components/booking-confirmation-actions";
+import { Badge } from "../../../components/ui/badge";
 import { Card, PageHeader } from "../../components/ui";
 import { bookingEmailStatus } from "../../../server/booking-email";
 import { getDb } from "../../../server/db";
@@ -97,7 +98,7 @@ export default async function BookingConfirmationPage({ params }: { params: Prom
       <div className="dashboard-content scheduling-content">
         <Card className="scheduling-card booking-receipt">
           <header className="receipt-heading">
-            <p className={`booking-status${confirmedBooking.status === "cancelled" ? " booking-status-cancelled" : ""}`}>Status: {statusLabel}</p>
+            <Badge className="booking-status" variant={confirmedBooking.status === "cancelled" ? "outline" : "secondary"}>Status: {statusLabel}</Badge>
             <h1>{isOneOffBooking ? confirmedBooking.meetingName ?? "One-off meeting" : confirmedBooking.pollTitle ?? confirmedBooking.eventName ?? "Meeting"}</h1>
             <p>With {confirmedBooking.hostName}</p>
           </header>
