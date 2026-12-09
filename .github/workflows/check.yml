@@ -1,6 +1,7 @@
 name: Project checks
 on:
   pull_request:
+    types: [opened, reopened, synchronize, edited]
   push:
     branches: [main]
   schedule:

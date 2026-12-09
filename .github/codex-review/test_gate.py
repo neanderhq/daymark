@@ -121,3 +121,15 @@ class ReviewGateTest(unittest.TestCase):
                     result = subprocess.run(["bash", "-euo", "pipefail", "-c", script], env=env, capture_output=True)
                     self.assertEqual(result.returncode == 0, passed, result.stderr)
                     self.assertEqual(output.read_text(), f"head={HEAD}\nnumber=22\n" if passed else "")
+
+    def test_retargeted_second_pull_request_revokes_a_shared_pr_head_status(self):
+        workflow = Path(__file__).resolve().parents[1] / "workflows" / "check.yml"
+        events = yaml.load(workflow.read_text(), Loader=yaml.BaseLoader)["on"]["pull_request"]["types"]
+        self.assertIn("edited", events)
+        repair, retargeted = self.fixture(), self.fixture(23, "ordinary")
+        environment = {"GITHUB_REPOSITORY": gate.REPO, "GITHUB_REF": "refs/heads/main", "PR_HEAD": HEAD}
+        with patch.dict(gate.os.environ, environment, clear=True), patch.object(
+                gate, "pulls_at", return_value=[repair, retargeted]), patch.object(gate, "set_status") as status:
+            with self.assertRaises(SystemExit):
+                gate.main()
+        self.assertEqual([call.args[:2] for call in status.call_args_list], [(HEAD, "failure")])
