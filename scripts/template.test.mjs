@@ -77,17 +77,23 @@ test('repeated time-zone lookups preserve local dates and daylight-saving rules'
 test('availability and booking writes honor elapsed meeting time across a clock change', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: new Date('2030-03-01T00:00:00Z') });
   const server = new URL('../server/', import.meta.url).href;
+  const publicRoute = new URL('../app/api/public/availability/route.ts', import.meta.url);
   const moduleUrl = source => `data:text/javascript,${encodeURIComponent(source)}`;
   const database = moduleUrl('export let database; export const setDb = value => { database = value; }; export const getDb = () => database;');
   const fixtures = new Map([
     ['./db', database],
-    ['./google-calendar', moduleUrl('export const googleBusyTimes = () => []; export const recordCalendarFailure = () => {};')],
+    ['./google-calendar', moduleUrl('export const googleBusyTimes = () => []; export const googleBusyForDates = () => []; export const calendarErrorResponse = () => null; export const recordCalendarFailure = () => {};')],
+    ['./auth', moduleUrl('export const getAuth = () => { throw new Error("Public availability does not need a session"); };')],
     ['./booking-email', moduleUrl('export const queueBookingEmail = () => null; export const deliverBookingEmail = () => {};')],
     ['./booking-reminders', moduleUrl('export const reconcileBookingReminder = () => {};')],
     ['./contacts', moduleUrl('export const upsertBookingContact = () => {};')],
   ]);
   const hooks = registerHooks({
     resolve(specifier, context, nextResolve) {
+      if (context.parentURL === publicRoute.href && specifier.startsWith('../../../../server/')) {
+        const module = specifier.split('/').at(-1);
+        return nextResolve(fixtures.get('./' + module) ?? new URL(module + '.ts', server).href, context);
+      }
       if (context.parentURL?.startsWith(server) && /^\.\/[^.]+$/.test(specifier)) {
         return nextResolve(fixtures.get(specifier) ?? `${specifier}.ts`, context);
       }
@@ -98,6 +104,7 @@ test('availability and booking writes honor elapsed meeting time across a clock 
 
   const { availabilityRange, availabilityOverride, availabilityRule, blockedTime, booking, eventType, user } = await import('../server/schema.ts');
   const { getAvailableSlots, getAvailableProposedStarts } = await import('../server/slots.ts');
+  const { GET: monthAvailability } = await import(publicRoute.href);
   const { createBooking, rescheduleBookingAsHost, StaleBookingDetailsError } = await import('../server/bookings.ts');
   const { setDb } = await import(database);
   const hostId = 'fixture-host';
@@ -113,7 +120,7 @@ test('availability and booking writes honor elapsed meeting time across a clock 
   };
   const rows = new Map([
     [user, [{ id: hostId, timezone: hostTimezone }]],
-    [eventType, [{ id: eventTypeId, userId: hostId, active: true, durationMinutes }]],
+    [eventType, [{ id: eventTypeId, userId: hostId, hostId, hostTimezone, active: true, durationMinutes }]],
     [availabilityRange, [{ weekday: 0, startMinute: 0, endMinute: 210 }]],
     [availabilityOverride, []],
     [availabilityRule, [{ startTimeIncrementMinutes: 15 }]],
@@ -121,11 +128,14 @@ test('availability and booking writes honor elapsed meeting time across a clock 
   ]);
   const inserted = [];
   const executor = {
-    select: fields => ({ from: table => ({ where: () => {
-      const result = table === booking ? (fields?.startUtc ? [] : [existing]) : rows.get(table);
-      assert.ok(result, 'Expected a scheduling fixture for the selected table');
-      return Object.assign(Promise.resolve(result), { limit: () => result, for: () => result });
-    } }) }),
+    select: fields => ({ from: table => {
+      const selection = { innerJoin: () => selection, where: () => {
+        const result = table === booking ? (fields?.startUtc ? [] : [existing]) : rows.get(table);
+        assert.ok(result, 'Expected a scheduling fixture for the selected table');
+        return Object.assign(Promise.resolve(result), { limit: () => result, for: () => result });
+      } };
+      return selection;
+    } }),
     insert: table => ({ values: row => { assert.equal(table, booking); inserted.push(row); } }),
     transaction: run => run(executor),
   };
@@ -167,6 +177,34 @@ test('availability and booking writes honor elapsed meeting time across a clock 
   assert.deepEqual(await getAvailableProposedStarts({
     hostId, hostTimezone, durationMinutes: 15, starts: [firstBlocked, betweenOccurrences, secondBlocked],
   }), [betweenOccurrences]);
+
+  blocked.length = 0;
+  rows.set(availabilityRange, [{ weekday: 0, startMinute: 75, endMinute: 135 }]);
+  existing.startUtc = new Date('2030-11-04T12:00:00Z');
+  existing.endUtc = new Date('2030-11-04T13:00:00Z');
+  const crossesClosedTime = new Date(fall + 'T05:45:00Z');
+  assert.ok(!(await getAvailableSlots({ ...fallQuery, durationMinutes })).some(slot => +slot === +crossesClosedTime));
+  await assert.rejects(create(crossesClosedTime), StaleBookingDetailsError);
+  await assert.rejects(rescheduleBookingAsHost({ hostId, bookingId, startUtc: crossesClosedTime }), StaleBookingDetailsError);
+
+  const formatToParts = Intl.DateTimeFormat.prototype.formatToParts;
+  const formatCalls = t.mock.method(Intl.DateTimeFormat.prototype, 'formatToParts', function (instant) {
+    return formatToParts.call(this, instant);
+  });
+  const monthRequest = () => monthAvailability(new Request(
+    'http://127.0.0.1:3000/api/public/availability?username=fixture&eventSlug=review&month=2030-11&tz=UTC',
+  ));
+  blocked.push({ date: fall, startMinute: 60, endMinute: 125 });
+  const merged = await monthRequest();
+  assert.equal(merged.status, 200);
+  const mergedConversions = formatCalls.mock.callCount();
+  blocked.splice(0, blocked.length, ...Array.from({ length: 30 }, (_, index) => ({
+    date: fall, startMinute: 60 + index, endMinute: 96 + index,
+  })));
+  const overlapping = await monthRequest();
+  assert.equal(overlapping.status, 200);
+  assert.deepEqual(await overlapping.json(), await merged.json());
+  assert.equal(formatCalls.mock.callCount() - mergedConversions, mergedConversions);
 });
 
 test('calendar snapshots escape event fields and fold UTF-8 lines', async () => {
