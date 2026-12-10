@@ -35,7 +35,7 @@ def api(path, payload=None):
         args += ["--method", "POST", "--input", "-"]
     result = subprocess.check_output(args, input=json.dumps(payload).encode() if payload else None,
                                      stderr=subprocess.DEVNULL, timeout=30)
-    return json.loads(result)
+    return json.loads(result) if result else None
 
 
 def is_repair(pr):
@@ -105,8 +105,19 @@ def trusted_status(status):
 def known_repair(head):
     if any(is_repair(pr) for pr in pulls_at(head, "closed")):
         return True
-    return any(trusted_status(status) and status.get("description") in REPAIR_DESCRIPTIONS
-               for status in pages(f"repos/{REPO}/commits/{head}/statuses"))
+    if any(trusted_status(status) and status.get("description") in REPAIR_DESCRIPTIONS
+           for status in pages(f"repos/{REPO}/commits/{head}/statuses")):
+        return True
+    # GitHub records the repair branch and exact SHA when it queues Project checks.
+    history = api(f"repos/{REPO}/actions/workflows/check.yml/runs?head_sha={head}&per_page=100")
+    for run in history["workflow_runs"]:
+        if (run.get("event") == "pull_request" and run.get("head_sha") == head
+                and (run.get("head_repository") or {}).get("full_name") == REPO
+                and REPAIR.fullmatch(run.get("head_branch") or "")):
+            return True
+    if history["total_count"] > len(history["workflow_runs"]):
+        raise ValueError("GitHub returned too much workflow history for the gate.")
+    return False
 
 
 def require_unambiguous(head, matches):
@@ -115,7 +126,7 @@ def require_unambiguous(head, matches):
         raise SystemExit("More than one open pull request points to the repair commit.")
 
 
-def verify(pr, head, wait=True):
+def verify(pr, head):
     number = pr["number"]
     endpoint = f"repos/{REPO}/pulls/{number}"
     if pr["state"] != "open" or pr["base"]["ref"] != "main":
@@ -133,8 +144,7 @@ def verify(pr, head, wait=True):
         return
 
     deadline = time.monotonic() + 2700
-    if wait:
-        set_status(head, "pending", WAITING)
+    set_status(head, "pending", WAITING)
     while True:
         reviews = pages(f"repos/{REPO}/pulls/{number}/reviews")
         verdict = verified_verdict(list(reviews), number, base, head)
@@ -144,18 +154,15 @@ def verify(pr, head, wait=True):
             set_status(head, "failure", STALE)
             raise SystemExit("The reviewed pull request no longer matches the original commits.")
         require_unambiguous(head, pulls_at(head))
-        if verdict or not wait or time.monotonic() >= deadline:
+        if verdict or time.monotonic() >= deadline:
             if verdict == "pass":
                 # Daymark's strict required checks require an update after main advances.
                 # The signed base and head are both checked again for the updated repair.
                 set_status(head, "success", APPROVED)
                 return
-            if verdict == "block" or wait:
-                description = BLOCKED if verdict == "block" else UNAVAILABLE
-                set_status(head, "failure", description)
-                if wait:
-                    raise SystemExit(description)
-            return
+            description = BLOCKED if verdict == "block" else UNAVAILABLE
+            set_status(head, "failure", description)
+            raise SystemExit(description)
         time.sleep(20)
 
 
@@ -170,7 +177,10 @@ def reconcile_shared_heads(trigger_head):
             continue
         statuses = api(f"repos/{REPO}/commits/{head}/status")["statuses"]
         if any(trusted_status(status) and status.get("description") == AMBIGUOUS for status in statuses):
-            verify(matches[0], head, wait=False)
+            # The dispatched verifier holds the concurrency group for the SHA it writes.
+            api(f"repos/{REPO}/actions/workflows/codex-review-gate.yml/dispatches", {
+                "ref": "main", "inputs": {"pr_number": str(matches[0]["number"]), "expected_head": head},
+            })
 
 
 def main():
@@ -181,6 +191,7 @@ def main():
         raise ValueError("The gate requires an exact pull request head.")
     if os.environ.get("RECONCILE_SHARED_HEADS") == "true":
         reconcile_shared_heads(head)
+        return
     if PR_NUMBER.fullmatch(number):
         verify(api(f"repos/{REPO}/pulls/{number}"), head)
     elif not number:

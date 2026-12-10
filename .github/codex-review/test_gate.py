@@ -5,7 +5,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 import yaml
 
@@ -67,34 +67,58 @@ class ReviewGateTest(unittest.TestCase):
         return {"context": gate.CONTEXT, "description": description, "creator": {"login": "github-actions[bot]"},
                 "target_url": f"https://github.com/{gate.REPO}/actions/runs/123"}
 
-    def test_synchronize_rechecks_surviving_repair_using_its_own_signature(self):
+    def test_github_workflow_history_keeps_a_former_repair_out_of_ordinary_success(self):
+        pr = self.fixture(23, "ordinary")
+        history_path = f"repos/{gate.REPO}/actions/workflows/check.yml/runs?head_sha={HEAD}&per_page=100"
+        repair_run = {
+            "event": "pull_request", "head_sha": HEAD, "head_branch": self.fixture()["head"]["ref"],
+            "head_repository": {"full_name": gate.REPO}, "conclusion": "cancelled",
+        }
+        environment = {"GITHUB_REPOSITORY": gate.REPO, "GITHUB_REF": "refs/heads/main", "PR_HEAD": HEAD}
+
+        def api(path):
+            if path == history_path:
+                return {"total_count": 1, "workflow_runs": [repair_run]}
+            self.assertEqual(path, f"repos/{gate.REPO}/commits/{HEAD}")
+            return {"commit": {"message": "Routine app change"}}
+
+        with patch.dict(gate.os.environ, environment, clear=True), patch.object(
+                gate, "pages", side_effect=lambda path: [pr] if "state=open" in path else []), patch.object(
+                gate, "api", side_effect=api), patch.object(gate, "set_status") as status:
+            with self.assertRaises(SystemExit):
+                gate.main()
+            status.assert_called_once_with(HEAD, "failure", gate.REPAIR_REQUIRED)
+
+    def test_reconciliation_dispatches_the_exact_head_without_overwriting_a_signed_block(self):
         repair = self.fixture()
         next_head = "c" * 40
         moved = self.fixture(23, "ordinary")
         moved["head"]["sha"] = next_head
         environment = {"GITHUB_REPOSITORY": gate.REPO, "GITHUB_REF": "refs/heads/main",
                        "PR_HEAD": next_head, "RECONCILE_SHARED_HEADS": "true"}
+        dispatch = f"repos/{gate.REPO}/actions/workflows/codex-review-gate.yml/dispatches"
 
-        def pages(path):
-            return [repair, moved] if "state=open" in path else []
-
-        def api(path):
+        def api(path, payload=None):
             if path.endswith(f"/commits/{HEAD}/status"):
                 return {"statuses": [self.trusted_status(gate.AMBIGUOUS)]}
-            if path.endswith(f"/pulls/{repair['number']}"):
-                return repair
-            self.assertTrue(path.endswith(f"/commits/{next_head}"), path)
-            return {"commit": {"message": "An ordinary update"}}
+            if path == dispatch:
+                return None
+            self.assertEqual(path, f"repos/{gate.REPO}/pulls/{repair['number']}")
+            return repair
 
-        for signature in ("pass", "block", None):
-            with self.subTest(signature=signature), patch.dict(gate.os.environ, environment, clear=True), patch.object(
-                    gate, "pages", side_effect=pages), patch.object(gate, "api", side_effect=api), patch.object(
-                    gate, "verified_verdict", return_value=signature) as verdict, patch.object(gate, "set_status") as status:
-                gate.main()
-            verdict.assert_called_once_with([], 22, BASE, HEAD)
-            statuses = [item.args[:2] for item in status.call_args_list]
-            expected = [] if signature is None else [(HEAD, "success" if signature == "pass" else "failure")]
-            self.assertEqual(statuses, expected + [(next_head, "success")])
+        with patch.dict(gate.os.environ, environment, clear=True), patch.object(
+                gate, "pages", side_effect=lambda path: [repair, moved] if "state=open" in path else []), patch.object(
+                gate, "api", side_effect=api) as request, patch.object(
+                gate, "verified_verdict", return_value="block") as verdict, patch.object(gate, "set_status") as status:
+            gate.main()
+            status.assert_not_called()
+            verdict.assert_not_called()
+            self.assertIn(call(dispatch, {"ref": "main", "inputs": {"pr_number": "22", "expected_head": HEAD}}),
+                          request.call_args_list)
+            with patch.dict(gate.os.environ, PR_HEAD=HEAD, PR_NUMBER="22", RECONCILE_SHARED_HEADS="false"):
+                with self.assertRaises(SystemExit):
+                    gate.main()
+            self.assertEqual(status.call_args_list, [call(HEAD, "pending", gate.WAITING), call(HEAD, "failure", gate.BLOCKED)])
 
     def test_approval_is_invalidated_when_the_base_changes(self):
         pr = self.fixture()
@@ -150,8 +174,10 @@ class ReviewGateTest(unittest.TestCase):
         signal = yaml.load(workflow.with_name("codex-review-signal.yml").read_text(), Loader=yaml.BaseLoader)
         self.assertEqual(signal["on"]["pull_request"], {"branches": ["main"], "types": ["closed"]})
         self.assertIn(signal["name"], definition["on"]["workflow_run"]["workflows"])
-        self.assertEqual(definition["jobs"]["verify"]["steps"][-1]["env"]["RECONCILE_SHARED_HEADS"],
-                         "${{ github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' }}")
+        self.assertEqual(definition["jobs"]["verify"]["concurrency"]["group"],
+                         "daymark-codex-gate-${{ needs.pin.outputs.head }}")
+        self.assertEqual(definition["jobs"]["reconcile"]["steps"][-1]["env"]["RECONCILE_SHARED_HEADS"], "true")
+        self.assertEqual(definition["jobs"]["reconcile"]["permissions"]["statuses"], "read")
         script = job["steps"][0]["run"]
         reply = json.dumps(self.fixture())
         script = (
@@ -169,6 +195,8 @@ class ReviewGateTest(unittest.TestCase):
             }
             for event, payload, matches, pinned_number in (
                 ("workflow_dispatch", {"inputs": {"pr_number": "22"}}, "", "22"),
+                ("workflow_dispatch", {"inputs": {"pr_number": "22", "expected_head": HEAD}}, "", "22"),
+                ("workflow_dispatch", {"inputs": {"pr_number": "22", "expected_head": "c" * 40}}, "", None),
                 ("workflow_run", {"action": "completed", "workflow_run": review_run | {"pull_requests": [{"number": 22}]}}, "", "22"),
                 ("workflow_run", {"action": "completed", "workflow_run": review_run | {"pull_requests": []}}, "22", "22"),
                 ("workflow_run", {"action": "completed", "workflow_run": review_run | {"pull_requests": []}}, "22\n23", None),

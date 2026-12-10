@@ -7,6 +7,8 @@ import { and, eq, gt, lt } from "drizzle-orm";
 
 import { upsertBookingContact } from "./contacts";
 import { getDb } from "./db";
+import { RetiredPublicBookingLinkError, runLockedBookingWrite } from "./public-booking-identity";
+import { getPublicEvent } from "./public-usernames";
 import {
   invalidEmailMessage,
   invalidTimezoneMessage,
@@ -195,6 +197,7 @@ export function validateBookingInput(
 export async function createBooking(input: {
   hostId: string;
   eventTypeId?: string;
+  publicLink?: { username: string; eventSlug: string };
   bookingLinkId?: string;
   startUtc: Date;
   endUtc: Date;
@@ -216,9 +219,20 @@ export async function createBooking(input: {
   }
   if (!input.bookingLinkId && !input.eventTypeId) throw new Error(invalidBookingDetailsMessage);
 
+  const publicLink = input.publicLink;
   try {
-    const result = await getDb().transaction(async (transaction) => {
-      await lockBookingHost(transaction, input.hostId);
+    const result = await getDb().transaction((transaction) => runLockedBookingWrite(async () => {
+      try {
+        await lockBookingHost(transaction, input.hostId);
+      } catch (error) {
+        if (publicLink && error instanceof BookingNotFoundError) throw new RetiredPublicBookingLinkError();
+        throw error;
+      }
+    }, publicLink ? {
+      load: () => getPublicEvent(publicLink.username, publicLink.eventSlug, transaction),
+      hostId: input.hostId,
+      eventId: input.eventTypeId,
+    } : null, async () => {
       let resolvedEventTypeId = input.eventTypeId ?? null;
       let meetingDuration: number;
       let link: typeof bookingLink.$inferSelect | null = null;
@@ -426,7 +440,7 @@ export async function createBooking(input: {
 
     const deliveryId = await queueBookingEmail(transaction, id, "confirmed");
     return { id, confirmationToken, deliveryId };
-    });
+    }));
     await deliverBookingEmail(result.deliveryId);
     await reconcileBookingReminder(result.id);
     return { id: result.id, confirmationToken: result.confirmationToken };

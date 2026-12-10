@@ -10,6 +10,10 @@ on:
         description: Open Daymark pull request to refresh
         required: true
         type: string
+      expected_head:
+        description: Exact commit for a reconciliation refresh
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -39,8 +43,10 @@ jobs:
           PR_NUMBER=
           PR_HEAD=
           RUN_EVENT=
+          EXPECTED_HEAD=
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             PR_NUMBER=$(jq -er '.inputs.pr_number' "$GITHUB_EVENT_PATH")
+            EXPECTED_HEAD=$(jq -er '.inputs.expected_head // ""' "$GITHUB_EVENT_PATH")
           else
             RUN_EVENT=$(jq -er '.workflow_run.event' "$GITHUB_EVENT_PATH")
             PR_HEAD=$(jq -er '.workflow_run.head_sha' "$GITHUB_EVENT_PATH")
@@ -68,6 +74,7 @@ jobs:
             PR_HEAD=$(jq -er '.head.sha' <<< "$pr")
           fi
           [[ "$PR_HEAD" =~ ^[a-f0-9]{40}$ ]]
+          if [[ -n "$EXPECTED_HEAD" && "$EXPECTED_HEAD" != "$PR_HEAD" ]]; then exit 1; fi
           printf 'head=%s\nnumber=%s\n' "$PR_HEAD" "$PR_NUMBER" >> "$GITHUB_OUTPUT"
 
   verify:
@@ -81,6 +88,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+      actions: read
       statuses: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -93,4 +101,26 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ needs.pin.outputs.number }}
           PR_HEAD: ${{ needs.pin.outputs.head }}
-          RECONCILE_SHARED_HEADS: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' }}
+
+  reconcile:
+    name: Refresh formerly shared repair commits
+    needs: pin
+    if: github.event_name == 'workflow_run' && github.event.action == 'completed' && github.event.workflow_run.event == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: read
+      statuses: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Dispatch exact review refreshes
+        run: python3 .github/codex-review/gate.py
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_HEAD: ${{ needs.pin.outputs.head }}
+          RECONCILE_SHARED_HEADS: "true"

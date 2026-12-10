@@ -97,7 +97,7 @@ jobs:
           --output "$RUNNER_TEMP/image-security.json" "$NEANDER_TEMPLATE_IMAGE"
       - run: python3 scripts/test_entrypoint.py
       - run: node .neander/migrate.mjs
-      - run: pnpm run db:seed
+      - run: pnpm run db:seed --initialize
       - name: Verify the built application and seeded data
         run: pnpm run test:production
       - name: Upload runtime security report

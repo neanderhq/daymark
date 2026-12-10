@@ -40,16 +40,26 @@ def main():
         require('pull_request_target' not in data.get('on', {}), 'Never execute app code through pull_request_target')
         require('secrets.' not in raw, f'{file.name}: public checks must not require repository/cloud secrets')
         for job_id, job in data['jobs'].items():
-            if (file.name, job_id) == ('codex-review-gate.yml', 'verify'):
-                require(job.get('permissions') == {'contents': 'read', 'pull-requests': 'read', 'statuses': 'write'},
-                        'The Codex gate may only read pull requests and publish a commit status')
+            if file.name == 'codex-review-gate.yml' and job_id in {'verify', 'reconcile'}:
+                permissions = {'contents': 'read', 'pull-requests': 'read'}
+                if job_id == 'verify':
+                    permissions.update({'actions': 'read', 'statuses': 'write'})
+                    require(job.get('concurrency', {}).get('group') == 'daymark-codex-gate-${{ needs.pin.outputs.head }}',
+                            'The verifier must serialize writes to the exact commit')
+                else:
+                    permissions.update({'actions': 'write', 'statuses': 'read'})
+                    require(job.get('if') == "github.event_name == 'workflow_run' && github.event.action == 'completed' && github.event.workflow_run.event == 'pull_request'",
+                            'Reconciliation must follow completion of a pull request workflow')
+                require(job.get('permissions') == permissions,
+                        'The verifier owns status writes and reconciliation owns workflow dispatches')
                 require(set(data['on']) == {'workflow_run', 'workflow_dispatch'} and
                         data['on']['workflow_run'] == {'workflows': ['Project checks', 'Daymark review signal'], 'types': ['requested', 'completed']},
                         'The Codex gate must be triggered from the default branch')
                 checkout, verify = job['steps']
                 require(checkout.get('uses', '').startswith('actions/checkout@') and
                         checkout['with']['ref'] == '${{ github.sha }}' and
-                        verify.get('run') == 'python3 .github/codex-review/gate.py',
+                        verify.get('run') == 'python3 .github/codex-review/gate.py' and
+                        (verify.get('env', {}).get('RECONCILE_SHARED_HEADS') == 'true') == (job_id == 'reconcile'),
                         'The Codex gate must only run the trusted verifier from the default branch')
             elif (file.name, job_id) == ('codex-review-gate.yml', 'pin'):
                 require(job.get('permissions') == {'contents': 'read', 'pull-requests': 'read'},
