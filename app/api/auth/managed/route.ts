@@ -16,6 +16,7 @@ const recoveryPrefix = issuancePrefix + "recovery:";
 const issuanceCleanupLimit = 100;
 const activeLeaseLimit = 5;
 const exchangeBusy = Symbol("exchange busy");
+const deviceLimit = Symbol("device limit");
 const exchangeDelays = [25, 50, 75, 100, 150, 200, 250];
 
 async function retryExchange<T>(attempt: () => Promise<T | typeof exchangeBusy>) {
@@ -45,6 +46,10 @@ export async function POST(request: Request) {
   if (!validOrigin(request)) return Response.json({ error: "Request origin rejected." }, { status: 403 });
   const input = await request.json().catch(() => null);
   if (!input || typeof input.idToken !== "string" || input.idToken.length > 20000) return Response.json({ error: "Sign in again." }, { status: 400 });
+  const deviceId = input.deviceRecoveryId;
+  if (deviceId !== undefined && (typeof deviceId !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(deviceId))) {
+    return Response.json({ error: "Start device recovery again." }, { status: 400 });
+  }
   try {
     const auth = tenantAuth();
     const identity = await auth.verifyIdToken(input.idToken, true);
@@ -61,8 +66,9 @@ export async function POST(request: Request) {
     const identifier = issuancePrefix + JSON.stringify([tenantId, identity.uid]);
     const previousCookie = sessionCookie(request.headers);
     const previousSessionId = previousCookie ? sessionId(previousCookie) : null;
-    const recoveryIdentifier = previousSessionId
-      ? recoveryPrefix + JSON.stringify([tenantId, identity.uid, previousSessionId])
+    const recoveryProof = deviceId ? `device:${deviceId}` : previousCookie;
+    const recoveryIdentifier = recoveryProof
+      ? recoveryPrefix + JSON.stringify([tenantId, identity.uid, sessionId(recoveryProof)])
       : null;
     const session = await retryExchange(() => getDb().transaction(async transaction => {
       const { rows: [lock] } = await transaction.execute<{ acquired: boolean }>(sql`select pg_try_advisory_xact_lock(hashtextextended(${identifier}, 0)) as acquired`);
@@ -76,12 +82,12 @@ export async function POST(request: Request) {
       await transaction.delete(sessions).where(and(forUser, unusable));
 
       // A browser that missed the replacement response can retrieve the same live lease.
-      if (previousCookie && recoveryIdentifier) {
+      if (recoveryProof && recoveryIdentifier) {
         const [recovery] = await transaction.select({ nonce: verification.value }).from(verification)
           .where(and(eq(verification.identifier, recoveryIdentifier), gt(verification.expiresAt, now)))
           .limit(1);
         if (recovery) {
-          const cookie = replacementCookie(previousCookie, recovery.nonce);
+          const cookie = replacementCookie(recoveryProof, recovery.nonce);
           const [lease] = await transaction.select({ expiresAt: sessions.expiresAt }).from(sessions)
             .where(and(forUser, eq(sessions.id, sessionId(cookie))));
           if (lease) return { cookie, expiresAt: lease.expiresAt };
@@ -93,10 +99,16 @@ export async function POST(request: Request) {
       const [issued] = await transaction.select({ total: count() }).from(verification)
         .where(and(eq(verification.identifier, identifier), gt(verification.expiresAt, now),
           revocationCutoff ? gte(verification.createdAt, revocationCutoff) : undefined));
-      if (leases.total >= activeLeaseLimit || issued.total >= issuanceLimit) return null;
+      if (issued.total >= issuanceLimit) return null;
+      if (leases.total >= activeLeaseLimit && !deviceId) return deviceLimit;
 
-      const [replaced] = previousSessionId
-        ? await transaction.delete(sessions).where(and(forUser, eq(sessions.id, previousSessionId)))
+      const [oldest] = leases.total >= activeLeaseLimit
+        ? await transaction.select({ id: sessions.id }).from(sessions).where(forUser)
+          .orderBy(sessions.updatedAt, sessions.id).limit(1)
+        : [];
+      const displacedId = oldest?.id ?? previousSessionId;
+      const [replaced] = displacedId
+        ? await transaction.delete(sessions).where(and(forUser, eq(sessions.id, displacedId)))
           .returning({ id: sessions.id })
         : [];
 
@@ -115,7 +127,8 @@ export async function POST(request: Request) {
         username: "host-" + createHash("sha256").update(identity.uid).digest("hex").slice(0, 12),
       }).onConflictDoNothing({ target: user.id });
       const nonce = randomBytes(32).toString("base64url");
-      const cookie = replaced && previousCookie ? replacementCookie(previousCookie, nonce) : nonce;
+      const recoverable = recoveryProof && (replaced || deviceId);
+      const cookie = recoverable ? replacementCookie(recoveryProof, nonce) : nonce;
       const id = sessionId(cookie);
       const expiresAt = new Date(now.getTime() + expiresIn);
       // Preserve the native authentication time used by session revocation checks.
@@ -123,8 +136,8 @@ export async function POST(request: Request) {
         id, token: id, userId: identity.uid, createdAt: authenticatedAt,
         expiresAt, updatedAt: now,
       });
-      if (replaced && recoveryIdentifier) {
-        // Recovery requires the old cookie as well as this nonce.
+      if (recoverable && recoveryIdentifier) {
+        // The original browser proof and a server-only nonce identify a replacement retry.
         await transaction.insert(verification).values({
           id: recoveryPrefix + id, identifier: recoveryIdentifier, value: nonce, expiresAt,
           createdAt: now, updatedAt: now,
@@ -138,7 +151,8 @@ export async function POST(request: Request) {
       return { cookie, expiresAt };
     }, { isolationLevel: "read committed" }));
     if (session === exchangeBusy) return Response.json({ error: "Sign-in is busy. Try again shortly." }, { status: 503 });
-    if (!session) return Response.json({ error: "Too many sessions or recent sign-ins. Sign out on another device or try again later." }, { status: 429 });
+    if (session === deviceLimit) return Response.json({ code: "DEVICE_LIMIT", error: "Five devices are signed in. Sign out on another device or replace the oldest session." }, { status: 429 });
+    if (!session) return Response.json({ error: "Too many recent sign-ins. Try again shortly." }, { status: 429 });
     const response = NextResponse.json({ ok: true });
     response.cookies.set(sessionCookieName(), session.cookie, {
       httpOnly: true, sameSite: "lax", secure: new URL(process.env.DAYMARK_APP_URL!).protocol === "https:",

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { authClient } from "../auth-client";
 import { Button, ErrorField, Input } from "../ui";
 
@@ -66,6 +66,13 @@ export function LoginForm() {
   const ready = useClientReady();
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
+  const [canReplaceDevice, setCanReplaceDevice] = useState(false);
+  const recoveryId = useRef<string>(null);
+
+  function clearRecovery() {
+    recoveryId.current = null;
+    setCanReplaceDevice(false);
+  }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -73,11 +80,15 @@ export function LoginForm() {
     setError("");
     try {
       const values = new FormData(event.currentTarget);
+      const replaceDevice = (event.nativeEvent as SubmitEvent).submitter?.getAttribute("name") === "replace-device";
+      if (replaceDevice) recoveryId.current ??= crypto.randomUUID();
       const result = await authClient.signIn.email({
         email: String(values.get("email")).trim().toLowerCase(),
         password: String(values.get("password")),
+        deviceRecoveryId: replaceDevice ? recoveryId.current ?? undefined : undefined,
       });
       if (result.error) {
+        setCanReplaceDevice(result.error.code === "DEVICE_LIMIT" || replaceDevice);
         setError(result.error.message || "We couldn’t sign you in. Please try again.");
         return;
       }
@@ -91,11 +102,12 @@ export function LoginForm() {
   }
 
   return (
-    <form className="form-stack" method="post" onSubmit={submit}>
+    <form className="form-stack" method="post" onSubmit={submit} onChange={clearRecovery}>
       <Input name="email" label="Email address" type="email" autoComplete="email" maxLength={254} required />
       <Input name="password" label="Password" type="password" autoComplete="current-password" required />
       {error && <ErrorField>{error}</ErrorField>}
       <Button type="submit" disabled={!ready || pending}>{pending ? "Signing in…" : "Log in"}</Button>
+      {canReplaceDevice && <Button type="submit" name="replace-device" variant="secondary" disabled={!ready || pending}>Replace oldest session</Button>}
       <p className="form-switch">New to Daymark? <Link href="/signup">Create an account</Link></p>
     </form>
   );

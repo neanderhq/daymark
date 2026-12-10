@@ -3,9 +3,10 @@
 import { getApps, initializeApp } from "firebase/app";
 import { createUserWithEmailAndPassword, getAuth, inMemoryPersistence, setPersistence, signInWithEmailAndPassword, signOut, updateProfile } from "firebase/auth";
 
-type Credentials = { email: string; password: string; name?: string; timezone?: string };
+type Credentials = { email: string; password: string; name?: string; timezone?: string; deviceRecoveryId?: string };
+type AuthResult = { error: { message: string; code?: string } | null };
 
-async function authenticate(input: Credentials, create: boolean) {
+async function authenticate(input: Credentials, create: boolean): Promise<AuthResult> {
   try {
     const response = await fetch("/api/auth/managed", { cache: "no-store" });
     if (!response.ok) return { error: { message: "Sign-in is still being prepared. Try again shortly." } };
@@ -22,11 +23,13 @@ async function authenticate(input: Credentials, create: boolean) {
       if (create && input.name) await updateProfile(signed.user, { displayName: input.name });
       const result = await fetch("/api/auth/managed", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ idToken: await signed.user.getIdToken(create), name: input.name,
+        body: JSON.stringify({ idToken: await signed.user.getIdToken(create), name: input.name, deviceRecoveryId: input.deviceRecoveryId,
           timezone: input.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? "UTC" }),
       });
       if (!result.ok && create) return recoveryAfterSignup();
-      return result.ok ? { error: null } : { error: { message: (await result.json()).error } };
+      if (result.ok) return { error: null };
+      const { error: message, code } = await result.json();
+      return { error: { message, code } };
     } catch (error) {
       if (create) return recoveryAfterSignup();
       throw error;

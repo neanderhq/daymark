@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { chromium, expect } from '@playwright/test';
 import { Client } from 'pg';
 import { DEMO_EMAIL, DEMO_HOST_ID, futureWeekday, seed } from '../.neander/seed.mjs';
@@ -126,6 +126,11 @@ try {
   const predecessorState = await context.storageState();
   await nativeLogin(context.request, origin.origin, {email:DEMO_EMAIL,password});
   const sessionCount = async () => (await db.query('SELECT count(*)::int AS count FROM session WHERE user_id=$1', [DEMO_HOST_ID])).rows[0].count;
+  const oldDevice = await browser.newContext();
+  await nativeLogin(oldDevice.request, origin.origin, {email:DEMO_EMAIL,password});
+  const oldCookie = (await oldDevice.cookies(origin.origin)).find(cookie => cookie.name.startsWith('daymark.')&&cookie.name.endsWith('.session'));
+  assert.ok(oldCookie);
+  await db.query("UPDATE session SET updated_at=now()-interval '1 day' WHERE id=$1",[createHash('sha256').update(oldCookie.value).digest('hex')]);
   for (let count = await sessionCount(); count < 5; count++) {
     const device = await browser.newContext();
     try { await nativeLogin(device.request, origin.origin, {email:DEMO_EMAIL,password}); }
@@ -134,6 +139,32 @@ try {
   assert.equal(await sessionCount(), 5, 'All lease slots are in use before native revocation');
   const issuanceIdentifier = 'daymark.session-issuance:' + JSON.stringify([authFixture.runtimeEnvironment.NEANDER_AUTH_TENANT_ID, DEMO_HOST_ID]);
   const issued = async () => (await db.query('SELECT count(*)::int AS count FROM verification WHERE identifier=$1', [issuanceIdentifier])).rows[0].count;
+  const replacementDevice = await browser.newContext();
+  const retryDevice = await browser.newContext();
+  try {
+    assert.equal((await nativeLogin(replacementDevice.request,origin.origin,{email:DEMO_EMAIL,password,expectedStatus:429})).code,'DEVICE_LIMIT');
+    const loginPage = await replacementDevice.newPage();
+    await loginPage.goto(origin.origin+'/login');
+    await loginPage.getByLabel('Email address').fill(DEMO_EMAIL);
+    await loginPage.getByLabel('Password').fill(password);
+    await loginPage.getByRole('button',{name:'Log in',exact:true}).click();
+    const replace = loginPage.getByRole('button',{name:'Replace oldest session'});
+    await expect(replace).toBeVisible();
+    const beforeRecovery = await issued();
+    const exchange = loginPage.waitForRequest(request=>request.method()==='POST'&&new URL(request.url()).pathname==='/api/auth/managed');
+    await replace.click();
+    const { deviceRecoveryId } = (await exchange).postDataJSON();
+    assert.ok(deviceRecoveryId);
+    await loginPage.waitForURL('**/dashboard');
+    assert.equal((await oldDevice.request.get(origin.origin+'/api/me')).status(),401);
+    assert.equal((await replacementDevice.request.get(origin.origin+'/api/me')).status(),200);
+    await nativeLogin(retryDevice.request,origin.origin,{email:DEMO_EMAIL,password,deviceRecoveryId});
+    assert.equal((await retryDevice.request.get(origin.origin+'/api/me')).status(),200);
+    assert.equal(await issued(),beforeRecovery+1,'Retrying an unseen recovery response reuses its lease');
+    assert.equal(await sessionCount(),5);
+  } finally {
+    await Promise.all([oldDevice.close(),replacementDevice.close(),retryDevice.close()]);
+  }
   for (let count = await issued(); count < 10; count++) {
     await nativeLogin(context.request, origin.origin, {email:DEMO_EMAIL,password});
   }
