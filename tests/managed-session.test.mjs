@@ -42,7 +42,7 @@ test('concurrent managed sign-ins respect both per-identity limits', async () =>
   let held = false;
   function querySqlite(query, params) {
     const text = typeof query === 'string' ? query : query.text;
-    const statement = sqlite.prepare(text.replace(/\$\d+/g, '?').replace(/\bdefault\b/g, 'null')
+    const statement = sqlite.prepare(text.replace(/\$\d+/g, '?').replace(/\bdefault\b/g, 'null').replace(/::text\b/g,'')
       .replace(' for update skip locked', '').replace(' for no key update', ''));
     statement.setReturnArrays(query.rowMode === 'array');
     return { rows: statement.all(...params.map(value => typeof value === 'boolean' ? Number(value) : value)) };
@@ -206,6 +206,19 @@ test('concurrent managed sign-ins respect both per-identity limits', async () =>
     assert.equal(delayed.headers.get('set-cookie'),null);
     assert.equal(active('successor-first'),0);
     assert.deepEqual(lockKeys.splice(0),[[issuanceKey('successor-first')],[issuanceKey('successor-first')]]);
+
+    const [original]=await batch('double-rotation',1,1);
+    const [intermediate]=await batch('double-rotation',1,1,original);
+    const [current]=await batch('double-rotation',1,1,intermediate);
+    assert.equal(active('double-rotation'),1);
+    assert.equal(leaseOwner(current),'double-rotation');
+    assert.equal((await DELETE(new Request(origin,{method:'DELETE',headers:{origin,cookie:original}}))).status,200);
+    assert.equal(leaseOwner(current),undefined);
+    const delayedOriginal=await exchange('double-rotation',original,undefined,Math.floor(Date.now()/1000)-2);
+    assert.equal(delayedOriginal.status,401);
+    assert.equal(delayedOriginal.headers.get('set-cookie'),null);
+    assert.equal(active('double-rotation'),0);
+    assert.deepEqual(lockKeys.splice(0),[[issuanceKey('double-rotation')],[issuanceKey('double-rotation')]]);
 
     const expired = '2000-01-01';
     const insertVerification = sqlite.prepare(

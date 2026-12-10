@@ -42,17 +42,31 @@ function replacementCookie(previousCookie: string, nonce: string) {
 }
 
 function successorKey(tenantId: string, id: string) {
-  return successorPrefix + sessionId(JSON.stringify([tenantId, id]));
+  return successorPrefix + JSON.stringify(tenantId) + ':' + id;
 }
 
 function logoutKey(tenantId: string, id: string) {
   return logoutPrefix + sessionId(JSON.stringify([tenantId, id]));
 }
 
-async function endedBeforeExchange(transaction: DbTransaction, tenantId: string, accountKey: string, id: string, authenticatedAt: Date, now: Date) {
+async function relatedSessionIds(transaction: DbTransaction, tenantId: string, userId: string, id: string, now: Date) {
+  const {rows}=await transaction.execute<{id:string}>(sql`
+    WITH RECURSIVE rotations(id) AS (
+      SELECT ${id}::text
+      UNION
+      SELECT successor.value FROM rotations
+      JOIN ${verification} AS successor ON successor.id=${successorKey(tenantId, '')} || rotations.id
+      WHERE successor.identifier=${successorPrefix+userId} AND successor.expires_at>${now.toISOString()}
+    ) SELECT id FROM rotations
+  `);
+  return rows.map(row=>row.id);
+}
+
+async function endedBeforeExchange(transaction: DbTransaction, tenantId: string, userId: string, id: string, authenticatedAt: Date, now: Date) {
+  const related=await relatedSessionIds(transaction,tenantId,userId,id,now);
   const [signedOut] = await transaction.select({ id: verification.id }).from(verification).where(and(
-    eq(verification.id, logoutKey(tenantId, id)),
-    eq(verification.identifier, logoutPrefix + accountKey), gt(verification.expiresAt, now),
+    inArray(verification.id,related.map(leaseId=>logoutKey(tenantId,leaseId))),
+    eq(verification.identifier, logoutPrefix + JSON.stringify([tenantId,userId])), gt(verification.expiresAt, now),
     gte(verification.createdAt, authenticatedAt),
   )).limit(1);
   return Boolean(signedOut);
@@ -106,7 +120,7 @@ export async function POST(request: Request) {
     const session = await retryExchange(() => getDb().transaction(async (transaction) => {
       if (!await tryIssuanceLock(transaction, identifier)) return exchangeBusy;
       const now = new Date();
-      if (previousSessionId && await endedBeforeExchange(transaction, tenantId, accountKey, previousSessionId, authenticatedAt, now)) {
+      if (previousSessionId && await endedBeforeExchange(transaction, tenantId, identity.uid, previousSessionId, authenticatedAt, now)) {
         return { kind: "signed-out" as const };
       }
       // Calendar disconnect locks the host before dropping pending authorizations linked to sessions.
@@ -128,7 +142,7 @@ export async function POST(request: Request) {
         if (recovery) {
           const cookie = replacementCookie(recoveryProof, recovery.nonce);
           const recoveredId = sessionId(cookie);
-          if (await endedBeforeExchange(transaction, tenantId, accountKey, recoveredId, authenticatedAt, now)) {
+          if (await endedBeforeExchange(transaction, tenantId, identity.uid, recoveredId, authenticatedAt, now)) {
             return { kind: "signed-out" as const };
           }
           const [lease] = await transaction.select({ expiresAt: sessions.expiresAt }).from(sessions)
@@ -276,12 +290,13 @@ export async function DELETE(request: Request) {
       const identifier = issuancePrefix + JSON.stringify([tenantId, userId]);
       const removed = await retryExchange(() => database.transaction(async (transaction) => {
         if (!await tryIssuanceLock(transaction, identifier)) return exchangeBusy;
-        const successor = await findSuccessor(transaction, tenantId, id);
-        const related = successor?.identifier === successorPrefix + userId ? [id, successor.id] : [id];
-        await transaction.delete(sessions).where(and(inArray(sessions.id, related), eq(sessions.userId, userId)));
-        // Fence exchanges already carrying either cookie until their recent sign-in proof expires.
         const now = new Date();
-        await transaction.insert(verification).values(related.map(leaseId => ({
+        const related = await relatedSessionIds(transaction,tenantId,userId,id,now);
+        const ended = await transaction.delete(sessions).where(and(inArray(sessions.id, related), eq(sessions.userId, userId)))
+          .returning({id:sessions.id});
+        // Older cookies reach the ended lease through the existing rotation records.
+        const fenced=new Set([id,...ended.map(lease=>lease.id)]);
+        await transaction.insert(verification).values([...fenced].map(leaseId => ({
           id: logoutKey(tenantId, leaseId), identifier: logoutPrefix + JSON.stringify([tenantId, userId]),
           value: "signed-out", expiresAt: new Date(now.getTime() + issuanceWindow), createdAt: now, updatedAt: now,
         }))).onConflictDoNothing();
