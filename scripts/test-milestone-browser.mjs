@@ -181,6 +181,14 @@ async function historicalMigration(startApp) {
       INSERT INTO booking (id,host_id,event_type_id,invitee_name,invitee_email,invitee_timezone,start_utc,end_utc,confirmation_token)
       VALUES ('incumbent-booking','other-legacy-owner','incumbent-page','Incumbent guest','incumbent@example.invalid','UTC',$1,$2,'incumbent-reschedule')`,
     [at(0), end(at(0),30)]);
+    await historical.query(`
+      INSERT INTO booking_link (id,host_id,token,kind,status,meeting_name,duration_minutes,proposed_starts)
+      VALUES ('one-off-link','other-legacy-owner','one-off-fixture','one_off','used','One-off fixture',30,ARRAY[$1::timestamp]);
+      `,[at(0,11)]);
+    await historical.query(`
+      INSERT INTO booking (id,host_id,booking_link_id,invitee_name,invitee_email,invitee_timezone,start_utc,end_utc,confirmation_token)
+      VALUES ('one-off-booking','other-legacy-owner','one-off-link','One-off guest','one-off@example.invalid','UTC',$1,$2,'one-off-receipt')`,
+      [at(0,11), end(at(0,11),30)]);
     const result = await historical.query(`SELECT u.username, e.slug, e.is_default, b.id, b.confirmation_token
       FROM "user" u JOIN event_type e ON e.user_id=u.id JOIN booking b ON b.event_type_id=e.id
       WHERE u.id='legacy-host'`);
@@ -210,6 +218,7 @@ async function historicalMigration(startApp) {
       const viaInvite = await fetch(new URL(available + '&rescheduleToken=overlap-reschedule', origin));
       assert.equal(viaInvite.status, 200, await viaInvite.clone().text());
       assert.ok((await viaInvite.json()).slots.includes(at(0,10)));
+      assert.equal((await fetch(new URL(available + '&rescheduleToken=one-off-receipt', origin))).status, 404);
 
       const password = 'Fictional-' + randomUUID();
       const ownerContext = await request.newContext({ baseURL: origin.origin, extraHTTPHeaders: originHeader });
@@ -220,6 +229,7 @@ async function historicalMigration(startApp) {
         await nativeLogin(otherContext, origin.origin, { name:'Other fixture', email:email('wrong-historical-host'), password }, true);
         const withBookingId = available + '&rescheduleBookingId=overlap-booking';
         assert.ok((await data(await ownerContext.get(withBookingId))).slots.includes(at(0,10)));
+        assert.equal((await ownerContext.get(available + '&rescheduleBookingId=one-off-booking')).status(), 404);
         assert.equal((await otherContext.get(withBookingId)).status(), 404);
         assert.equal((await fetch(new URL(withBookingId, origin))).status, 404);
       } finally {

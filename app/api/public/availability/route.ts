@@ -1,4 +1,4 @@
-import { and, eq, gt } from "drizzle-orm";
+import { and, eq, gt, isNotNull } from "drizzle-orm";
 
 import { availabilityDates, availabilityPayload } from "../../../../server/calendar-availability";
 import { getAuth } from "../../../../server/auth";
@@ -55,7 +55,7 @@ export async function GET(request: Request) {
       })
       .from(booking)
       .innerJoin(user, eq(user.id, booking.hostId))
-      .where(and(selector, eq(booking.status, "active"), gt(booking.startUtc, new Date())))
+      .where(and(selector, eq(booking.status, "active"), isNotNull(booking.eventTypeId), gt(booking.startUtc, new Date())))
       .limit(1);
     if (!reschedulingBooking) return unavailable();
     hostId = reschedulingBooking.hostId;
