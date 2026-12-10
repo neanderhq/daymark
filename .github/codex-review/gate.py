@@ -166,20 +166,29 @@ def verify(pr, head):
         time.sleep(20)
 
 
-def reconcile_shared_heads(trigger_head):
+def reconcile_shared_heads(trigger_head, unmatched_review=False):
     # A normal PR run can move the second PR away from a formerly shared head.
     # Find surviving repairs from GitHub's current PRs and the gate's last status.
     open_heads = defaultdict(list)
     for pr in pages(f"repos/{REPO}/pulls?state=open&base=main"):
         open_heads[pr["head"]["sha"]].append(pr)
     for head, matches in open_heads.items():
-        if head == trigger_head or not SHA.fullmatch(head) or len(matches) != 1 or not is_repair(matches[0]):
+        if (head == trigger_head and not unmatched_review) or not SHA.fullmatch(head) or len(matches) != 1 or not is_repair(matches[0]):
             continue
+        pr = matches[0]
         statuses = api(f"repos/{REPO}/commits/{head}/status")["statuses"]
-        if any(trusted_status(status) and status.get("description") == AMBIGUOUS for status in statuses):
+        trusted = next((status for status in statuses if trusted_status(status)), None)
+        formerly_shared = trusted and trusted.get("description") == AMBIGUOUS
+        needs_review_refresh = False
+        if unmatched_review and (not trusted or trusted.get("description") == APPROVED):
+            number, base = pr["number"], pr["base"]["sha"]
+            reports = list(pages(f"repos/{REPO}/pulls/{number}/reviews"))
+            verdict = verified_verdict(reports, number, base, head)
+            needs_review_refresh = verdict == "block" or (verdict == "pass" and not trusted)
+        if formerly_shared or needs_review_refresh:
             # The dispatched verifier holds the concurrency group for the SHA it writes.
             api(f"repos/{REPO}/actions/workflows/codex-review-gate.yml/dispatches", {
-                "ref": "main", "inputs": {"pr_number": str(matches[0]["number"]), "expected_head": head},
+                "ref": "main", "inputs": {"pr_number": str(pr["number"]), "expected_head": head},
             })
 
 
@@ -190,7 +199,7 @@ def main():
     if not SHA.fullmatch(head):
         raise ValueError("The gate requires an exact pull request head.")
     if os.environ.get("RECONCILE_SHARED_HEADS") == "true":
-        reconcile_shared_heads(head)
+        reconcile_shared_heads(head, os.environ.get("RECONCILE_REVIEW_UPDATE") == "true")
         return
     if number and not PR_NUMBER.fullmatch(number):
         raise ValueError("The gate requires a pull request or its exact head.")

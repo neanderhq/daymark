@@ -130,6 +130,18 @@ class ReviewGateTest(unittest.TestCase):
                 gate.verify(pr, HEAD)
         self.assertEqual([call.args[:2] for call in status.call_args_list], [(HEAD, "pending"), (HEAD, "failure")])
 
+    def test_unmatched_review_signal_rechecks_an_already_approved_repair(self):
+        pr = self.fixture()
+        approved = self.trusted_status(gate.APPROVED)
+        dispatch = f"repos/{gate.REPO}/actions/workflows/codex-review-gate.yml/dispatches"
+        with patch.object(gate, "pages", side_effect=lambda path: [pr] if "state=open" in path else []), patch.object(
+                gate, "api", side_effect=[{"statuses": [approved]}, {}]) as api, patch.object(
+                gate, "verified_verdict", return_value="block") as verdict:
+            gate.reconcile_shared_heads(HEAD, unmatched_review=True)
+        verdict.assert_called_once_with([],pr["number"],BASE,HEAD)
+        self.assertEqual(api.call_args_list[-1],call(dispatch,{"ref":"main","inputs":{
+            "pr_number":str(pr["number"]),"expected_head":HEAD}}))
+
     def test_refresh_revokes_a_previous_pass_on_the_exact_head(self):
         pr = self.fixture()
         environment = {
@@ -218,7 +230,7 @@ class ReviewGateTest(unittest.TestCase):
                 ("workflow_run", {"action": "completed", "workflow_run": review_run | {"pull_requests": []}}, "22", "22"),
                 ("workflow_run", {"action": "completed", "workflow_run": review_run | {"pull_requests": []}}, "22\n23", None),
                 ("workflow_run", {"action": "completed", "workflow_run": review_run | {"pull_requests": [], "head_branch": None}}, "", ""),
-                ("workflow_run", {"action": "completed", "workflow_run": review_run | {"pull_requests": [{"number": 22}, {"number": 23}]}}, "", None),
+                ("workflow_run", {"action": "completed", "workflow_run": review_run | {"pull_requests": [{"number": 22}, {"number": 23}]}}, "", ""),
                 ("workflow_run", {"action": "requested", "workflow_run": review_run | {"pull_requests": [{"number": 22}]}}, "", None),
                 ("workflow_run", {"action": "completed", "workflow_run": review_run | {"head_repository": {"full_name": "other/daymark"}}}, "", None),
                 ("workflow_run", {"action": "completed", "workflow_run": review_run | {"event": "pull_request", "pull_requests": [{"number": 23}]}}, "", ""),
@@ -230,7 +242,10 @@ class ReviewGateTest(unittest.TestCase):
                                GITHUB_EVENT_NAME=event, GITHUB_EVENT_PATH=str(payload_file), PR_REPLY=reply, MATCHES=matches)
                     result = subprocess.run(["bash", "-euo", "pipefail", "-c", script], env=env, capture_output=True)
                     self.assertEqual(result.returncode == 0, pinned_number is not None, result.stderr)
-                    self.assertEqual(output.read_text(), f"head={HEAD}\nnumber={pinned_number}\n" if pinned_number is not None else "")
+                    expected = f"head={HEAD}\nnumber={pinned_number}\n" if pinned_number is not None else ""
+                    if pinned_number == "" and payload.get("workflow_run", {}).get("event") == "pull_request_review":
+                        expected += "unmatched_review=true\n"
+                    self.assertEqual(output.read_text(),expected)
                     if pinned_number is not None and event == "workflow_run":
                         closed_duplicate = payload["workflow_run"]["event"] == "pull_request"
                         pinned = dict(line.split("=", 1) for line in output.read_text().splitlines())
