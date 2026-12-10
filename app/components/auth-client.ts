@@ -7,23 +7,21 @@ type Credentials = { email: string; password: string; name?: string; timezone?: 
 type AuthResult = { error: { message: string; code?: string; replacementCount?: number; deviceRecoveryId?: string } | null };
 
 const replacementKey = "daymark.confirmed-device-replacement";
-const browserKey = "daymark.session-browser";
-let temporaryBrowserId: string | undefined;
 
 function sessionBrowserId() {
+  const secure = window.location.protocol === "https:";
+  const key = secure ? "__Host-daymark.session-browser" : "daymark.session-browser";
+  const browserCookie = () => document.cookie.split("; ").find(value => value.startsWith(key + "="))?.slice(key.length + 1);
   const readOrCreate = () => {
-    try {
-      const existing = window.localStorage.getItem(browserKey);
-      if (existing) return existing;
-      const id = window.crypto.randomUUID();
-      window.localStorage.setItem(browserKey, id);
-      return id;
-    } catch {
-      return temporaryBrowserId ??= window.crypto.randomUUID();
-    }
+    const previous = browserCookie();
+    const id = previous && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(previous)
+      ? previous : window.crypto.randomUUID();
+    document.cookie = `${key}=${id}; Path=/; SameSite=Strict; Max-Age=432000${secure ? "; Secure" : ""}`;
+    if (browserCookie() !== id) throw new Error("Sign-in requires browser cookies.");
+    return id;
   };
   // Initial sign-ins in separate tabs must agree before either gets a session cookie.
-  return navigator.locks ? navigator.locks.request(browserKey, readOrCreate) : readOrCreate();
+  return navigator.locks ? navigator.locks.request(key, readOrCreate) : readOrCreate();
 }
 
 function confirmedReplacement(uid: string, replacement?: string | null) {

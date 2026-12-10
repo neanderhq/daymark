@@ -59,6 +59,9 @@ async function checkSignOutDuringFirstSignIn() {
   const release = Promise.withResolvers();
   try {
     await nativeLogin(otherDevice.request, origin.origin, credentials);
+    await context.addInitScript(() => Object.defineProperty(window, 'localStorage', {
+      get() { throw new DOMException('Storage disabled for the fixture', 'SecurityError'); },
+    }));
     const first = await context.newPage();
     const pending = await context.newPage();
     const path = '**/api/auth/managed';
