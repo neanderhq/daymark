@@ -243,6 +243,9 @@ test('concurrent managed sign-ins respect both per-identity limits', async () =>
     assert.equal(active('double-rotation'),1);
     assert.equal((await DELETE(new Request(origin,{method:'DELETE',headers:{origin,cookie:original}}))).status,200);
     assert.equal(leaseOwner(current),undefined);
+    const logoutRecords=sqlite.prepare('select id from verification where identifier=?')
+      .all('daymark.session-issuance:logout:'+JSON.stringify([tenantId,'double-rotation']));
+    assert.equal(logoutRecords.length,3,'Signing out covers every rotation in the same device chain');
     const delayedOriginal=await exchange('double-rotation',original,undefined,Math.floor(Date.now()/1000)-2);
     assert.equal(delayedOriginal.status,401);
     assert.equal(delayedOriginal.headers.get('set-cookie'),null);

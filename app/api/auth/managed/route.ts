@@ -390,11 +390,9 @@ export async function DELETE(request: Request) {
         if (!await tryIssuanceLock(transaction, identifier)) return exchangeBusy;
         const now = new Date();
         const related = await relatedSessionIds(transaction,tenantId,userId,id,now,true);
-        const ended = await transaction.delete(sessions).where(and(inArray(sessions.id, related), eq(sessions.userId, userId)))
-          .returning({id:sessions.id});
-        // Older cookies reach the ended lease through the existing rotation records.
-        const fenced = new Set([id, ...ended.map(lease => lease.id)]);
-        await recordLogout(transaction, tenantId, userId, fenced, now, new Date(now.getTime() + issuanceWindow));
+        await transaction.delete(sessions).where(and(inArray(sessions.id, related), eq(sessions.userId, userId)));
+        // Rotations still belong to this logout after their lease rows are removed.
+        await recordLogout(transaction, tenantId, userId, related, now, new Date(now.getTime() + issuanceWindow));
         return true;
       }));
       if (removed === exchangeBusy) {
