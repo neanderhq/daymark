@@ -33,6 +33,7 @@ jobs:
     outputs:
       head: ${{ steps.commit.outputs.head }}
       number: ${{ steps.commit.outputs.number }}
+      unmatched_review: ${{ steps.commit.outputs.unmatched_review }}
     steps:
       - name: Pin the commit that will receive the status
         id: commit
@@ -55,27 +56,32 @@ jobs:
             jq -e --arg repository "$GITHUB_REPOSITORY" '
               .action == "completed" and .workflow_run.head_repository.full_name == $repository
             ' "$GITHUB_EVENT_PATH" >/dev/null
-            PR_NUMBER=$(jq -er '(.workflow_run.pull_requests // []) | if length < 2 then (.[0].number // "") else error("Ambiguous review") end' "$GITHUB_EVENT_PATH")
+            PR_NUMBER=$(jq -er '(.workflow_run.pull_requests // []) | if length == 1 then .[0].number else "" end' "$GITHUB_EVENT_PATH")
             if [[ -z "$PR_NUMBER" ]]; then
               REVIEW_BRANCH=$(jq -er '.workflow_run.head_branch // ""' "$GITHUB_EVENT_PATH")
               if [[ -n "$REVIEW_BRANCH" ]]; then
                 PR_NUMBER=$(gh api --method GET repos/neanderhq/daymark/pulls \
                   --raw-field "head=neanderhq:$REVIEW_BRANCH" --raw-field state=open --raw-field base=main \
-                  --jq '.[] | select(.head.repo.full_name == "neanderhq/daymark") | .number')
+                  --jq '[.[] | select(.head.repo.full_name == "neanderhq/daymark")] | if length == 1 then .[0].number else "" end')
               fi
             fi
           fi
           if [[ -n "$PR_NUMBER" ]]; then
             [[ "$PR_NUMBER" != *$'\n'* && "$PR_NUMBER" =~ ^[1-9][0-9]{0,9}$ ]]
             pr=$(gh api "repos/neanderhq/daymark/pulls/$PR_NUMBER")
-            if [[ "$RUN_EVENT" == pull_request_review ]]; then
-              jq -e '.state == "open" and .base.ref == "main" and .head.repo.full_name == "neanderhq/daymark"' <<< "$pr" >/dev/null
+            if [[ "$RUN_EVENT" == pull_request_review ]] &&
+              ! jq -e '.state == "open" and .base.ref == "main" and .head.repo.full_name == "neanderhq/daymark"' <<< "$pr" >/dev/null; then
+              PR_NUMBER=
+            else
+              PR_HEAD=$(jq -er '.head.sha' <<< "$pr")
             fi
-            PR_HEAD=$(jq -er '.head.sha' <<< "$pr")
           fi
           [[ "$PR_HEAD" =~ ^[a-f0-9]{40}$ ]]
           if [[ -n "$EXPECTED_HEAD" && "$EXPECTED_HEAD" != "$PR_HEAD" ]]; then exit 1; fi
           printf 'head=%s\nnumber=%s\n' "$PR_HEAD" "$PR_NUMBER" >> "$GITHUB_OUTPUT"
+          if [[ "$RUN_EVENT" == pull_request_review && -z "$PR_NUMBER" ]]; then
+            echo 'unmatched_review=true' >> "$GITHUB_OUTPUT"
+          fi
 
   verify:
     name: Verify Codex review
@@ -105,7 +111,9 @@ jobs:
   reconcile:
     name: Refresh formerly shared repair commits
     needs: pin
-    if: github.event_name == 'workflow_run' && github.event.action == 'completed' && github.event.workflow_run.event == 'pull_request'
+    if: >-
+      github.event_name == 'workflow_run' && github.event.action == 'completed' &&
+      (github.event.workflow_run.event == 'pull_request' || needs.pin.outputs.unmatched_review == 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -124,3 +132,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR_HEAD: ${{ needs.pin.outputs.head }}
           RECONCILE_SHARED_HEADS: "true"
+          RECONCILE_REVIEW_UPDATE: ${{ needs.pin.outputs.unmatched_review }}
