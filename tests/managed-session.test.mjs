@@ -351,6 +351,21 @@ test('concurrent managed sign-ins respect both per-identity limits', async () =>
     assert.equal(retryAfterRotation.status, 401);
     assert.equal(retryAfterRotation.headers.get('set-cookie'), null);
     assert.equal(active(rotatingHost), 4);
+    lockKeys.splice(0);
+
+    const confirmedRotationHost = 'confirmation-replaces-predecessor';
+    const [previous, released] = await batch(confirmedRotationHost, 5, 5);
+    const pendingConfirmation = await exchange(confirmedRotationHost);
+    assert.equal(pendingConfirmation.status, 429);
+    const confirmedId = (await pendingConfirmation.json()).deviceRecoveryId;
+    const confirmedRotation = await exchange(confirmedRotationHost, previous, confirmedId);
+    assert.equal(confirmedRotation.status, 200);
+    assert.equal(leaseOwner(previous), undefined);
+    assert.equal((await DELETE(new Request(origin,{method:'DELETE',headers:{origin,cookie:released}}))).status,200);
+    const ordinaryRetry = await exchange(confirmedRotationHost, previous);
+    assert.equal(ordinaryRetry.status, 401);
+    assert.equal(ordinaryRetry.headers.get('set-cookie'), null);
+    assert.equal(active(confirmedRotationHost), 4);
   } finally {
     revocationTimes.clear();
     hooks.deregister();

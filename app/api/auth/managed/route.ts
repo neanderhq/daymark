@@ -150,9 +150,17 @@ export async function POST(request: Request) {
           // A consumed device ID remains bound to its original lease, including
           // when the browser missed the cookie and the original lease rotated.
           if (deviceId) return { kind: "stale-exchange" as const };
-          const related = await relatedSessionIds(transaction, tenantId, identity.uid, recoveredId, now);
+        }
+      }
+
+      if (previousSessionId) {
+        // A confirmed device replacement can rotate the predecessor while
+        // saving recovery only under the device ID.
+        const successors = (await relatedSessionIds(transaction, tenantId, identity.uid, previousSessionId, now))
+          .filter((id) => id !== previousSessionId);
+        if (successors.length) {
           const [replacement] = await transaction.select({ id: sessions.id }).from(sessions)
-            .where(and(forUser, inArray(sessions.id, related))).limit(1);
+            .where(and(forUser, inArray(sessions.id, successors))).limit(1);
           if (replacement) return { kind: "stale-exchange" as const };
         }
       }
