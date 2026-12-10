@@ -6,10 +6,10 @@ import { type AvailabilityRules, defaultAvailabilityRules } from "./scheduling";
 import { availabilityOverride, availabilityRange, availabilityRule, blockedTime, booking } from "./schema";
 import {
   addDaysToDateString,
+  createZonedWallCalendar,
   getDateInTimezone,
   getWeekdayOfDateString,
   isIanaTimezone,
-  zonedWallTimeToUtc,
 } from "./timezone";
 
 function isValidDateString(date: string): boolean {
@@ -90,6 +90,30 @@ export function intervalsOverlap(left: { start: Date; end: Date }, right: { star
   return left.start.getTime() < right.end.getTime() && left.end.getTime() > right.start.getTime();
 }
 
+function blockedUtcIntervals(blocked: { date: string; startMinute: number; endMinute: number }[], calendar: ReturnType<typeof createZonedWallCalendar>) {
+  const sorted = [...blocked].sort((left, right) => left.date.localeCompare(right.date) || left.startMinute - right.startMinute);
+  const merged: typeof blocked = [];
+  for (const interval of sorted) {
+    const previous = merged.at(-1);
+    if (previous?.date === interval.date && interval.startMinute <= previous.endMinute) {
+      previous.endMinute = Math.max(previous.endMinute, interval.endMinute);
+    } else {
+      merged.push({ ...interval });
+    }
+  }
+  return merged.flatMap(({ date, startMinute, endMinute }) => calendar.intervals(date, startMinute, endMinute));
+}
+
+function continuousUtcCoverage(intervals: { start: Date; end: Date }[]) {
+  const merged: typeof intervals = [];
+  for (const interval of intervals.sort((left, right) => +left.start - +right.start)) {
+    const previous = merged.at(-1);
+    if (!previous || interval.start > previous.end) merged.push({ ...interval });
+    else if (interval.end > previous.end) previous.end = interval.end;
+  }
+  return merged;
+}
+
 export async function getAvailableSlots(query: {
   hostId: string;
   hostTimezone: string;
@@ -100,6 +124,7 @@ export async function getAvailableSlots(query: {
   excludeBookingId?: string;
   applySchedulingLimits?: boolean;
   busyTimes?: BusyInterval[];
+  hostCalendar?: ReturnType<typeof createZonedWallCalendar>;
 }): Promise<Date[]> {
   if (
     typeof query.hostId !== "string" ||
@@ -161,14 +186,11 @@ export async function getAvailableSlots(query: {
     overridesByDate.set(override.date, existing);
   }
 
-  const blockedByDate = new Map<string, typeof blockedTimes>();
-  for (const blocked of blockedTimes) {
-    const existing = blockedByDate.get(blocked.date) ?? [];
-    existing.push(blocked);
-    blockedByDate.set(blocked.date, existing);
-  }
+  const calendar = query.hostCalendar ?? createZonedWallCalendar(query.hostTimezone);
+  const blockedIntervals = blockedUtcIntervals(blockedTimes, calendar);
 
   const candidates = new Map<number, Date>();
+  const durationMs = query.durationMinutes * 60_000;
   for (const hostDate of hostDates) {
     const dateOverrides = overridesByDate.get(hostDate) ?? [];
     let effectiveRanges: { startMinute: number; endMinute: number }[];
@@ -190,19 +212,29 @@ export async function getAvailableSlots(query: {
       }
     }
 
-    const blockedForDate = blockedByDate.get(hostDate) ?? [];
-    for (const range of effectiveRanges) {
+    if (!effectiveRanges.length) continue;
+    const ranges = effectiveRanges.map(range => ({ ...range, intervals: calendar.intervals(hostDate, range.startMinute, range.endMinute) }));
+    // A repeated hour can move between adjacent wall ranges mid-booking. Keep their original start grids.
+    const longEnough = (interval: { start: Date; end: Date }) => +interval.end - +interval.start >= durationMs;
+    const foldCoverage = calendar.hasFold(hostDate)
+      ? continuousUtcCoverage(ranges.flatMap(range => range.intervals)).filter(longEnough)
+      : undefined;
+    const checkedFoldMinutes = foldCoverage && new Set<number>();
+    for (const range of ranges) {
+      const availableIntervals = foldCoverage ?? range.intervals.filter(longEnough);
+      if (!availableIntervals.length) continue;
       const increment = applySchedulingLimits
         ? rules.startTimeIncrementMinutes ?? query.durationMinutes
         : query.durationMinutes;
-      for (let minute = range.startMinute; minute + query.durationMinutes <= range.endMinute; minute += increment) {
-        const isBlocked = blockedForDate.some(
-          (blocked) => minute < blocked.endMinute && minute + query.durationMinutes > blocked.startMinute,
-        );
-        if (isBlocked) continue;
-        const start = zonedWallTimeToUtc(hostDate, minute, query.hostTimezone);
+      for (let minute = range.startMinute; minute < range.endMinute; minute += increment) {
+        if (checkedFoldMinutes?.has(minute)) continue;
+        checkedFoldMinutes?.add(minute);
+        const start = calendar.start(hostDate, minute);
         if (!start) continue;
-        if (getDateInTimezone(start, query.timezone) !== query.date) continue;
+        const end = new Date(start.getTime() + durationMs);
+        if (!availableIntervals.some(interval => start >= interval.start && end <= interval.end) ||
+          getDateInTimezone(start, query.timezone) !== query.date ||
+          blockedIntervals.some(blocked => intervalsOverlap({ start, end }, blocked))) continue;
         candidates.set(start.getTime(), start);
       }
     }
@@ -229,6 +261,7 @@ export async function getAvailableProposedStarts(query: {
   starts: Date[];
   executor?: SlotExecutor;
   busyTimes?: BusyInterval[];
+  hostCalendar?: ReturnType<typeof createZonedWallCalendar>;
 }): Promise<Date[]> {
   if (
     typeof query.hostId !== "string" ||
@@ -264,6 +297,7 @@ export async function getAvailableProposedStarts(query: {
       .where(and(eq(blockedTime.userId, query.hostId), inArray(blockedTime.date, hostDates))),
   ]);
   const unavailableDates = new Set(overrides.filter((override) => override.kind === "unavailable").map((override) => override.date));
+  const blockedIntervals = blockedUtcIntervals(blockedTimes, query.hostCalendar ?? createZonedWallCalendar(query.hostTimezone));
   const rules = await getAvailabilityRules(query.hostId, query.executor);
   const available = await filterAvailableStarts({
     hostId: query.hostId,
@@ -281,15 +315,7 @@ export async function getAvailableProposedStarts(query: {
     const firstDate = getDateInTimezone(start, query.hostTimezone);
     const lastDate = getDateInTimezone(new Date(end.getTime() - 1), query.hostTimezone);
     if (unavailableDates.has(firstDate) || unavailableDates.has(lastDate)) return false;
-    return !blockedTimes.some((blocked) => {
-      if (blocked.date !== firstDate && blocked.date !== lastDate) return false;
-      const blockedStart = zonedWallTimeToUtc(blocked.date, blocked.startMinute, query.hostTimezone);
-      const blockedEnd = blocked.endMinute === 1440
-        ? zonedWallTimeToUtc(addDaysToDateString(blocked.date, 1), 0, query.hostTimezone)
-        : zonedWallTimeToUtc(blocked.date, blocked.endMinute, query.hostTimezone);
-      if (!blockedStart || !blockedEnd) return false;
-      return intervalsOverlap({ start, end }, { start: blockedStart, end: blockedEnd });
-    });
+    return !blockedIntervals.some((blocked) => intervalsOverlap({ start, end }, blocked));
   });
 }
 
