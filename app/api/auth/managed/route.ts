@@ -134,7 +134,6 @@ export async function POST(request: Request) {
       await transaction.delete(sessions).where(and(forUser, unusable));
 
       // A browser that missed the replacement response can retrieve the same live lease.
-      let staleRecovery = false;
       if (recoveryProof && recoveryIdentifier) {
         const [recovery] = await transaction.select({ nonce: verification.value }).from(verification)
           .where(and(eq(verification.identifier, recoveryIdentifier), gt(verification.expiresAt, now)))
@@ -148,13 +147,13 @@ export async function POST(request: Request) {
           const [lease] = await transaction.select({ expiresAt: sessions.expiresAt }).from(sessions)
             .where(and(forUser, eq(sessions.id, recoveredId)));
           if (lease) return { kind: "session" as const, cookie, expiresAt: lease.expiresAt };
-          if (previousSessionId) {
-            const related=await relatedSessionIds(transaction,tenantId,identity.uid,previousSessionId,now);
-            const [replacement]=await transaction.select({id:sessions.id}).from(sessions)
-              .where(and(forUser,inArray(sessions.id,related))).limit(1);
-            if(replacement)return {kind:"stale-exchange" as const};
-          }
-          staleRecovery = true;
+          // A consumed device ID remains bound to its original lease, including
+          // when the browser missed the cookie and the original lease rotated.
+          if (deviceId) return { kind: "stale-exchange" as const };
+          const related = await relatedSessionIds(transaction, tenantId, identity.uid, recoveredId, now);
+          const [replacement] = await transaction.select({ id: sessions.id }).from(sessions)
+            .where(and(forUser, inArray(sessions.id, related))).limit(1);
+          if (replacement) return { kind: "stale-exchange" as const };
         }
       }
 
@@ -168,7 +167,7 @@ export async function POST(request: Request) {
           ) : undefined));
       if (issued.total >= issuanceLimit) return null;
       const replacementCount = Math.max(0, leases.total + 1 - activeLeaseLimit);
-      const [confirmation] = deviceId && !staleRecovery
+      const [confirmation] = deviceId
         ? await transaction.delete(verification).where(and(
           eq(verification.id, confirmationPrefix + sessionId(deviceId)),
           eq(verification.identifier, confirmationIdentifier), gt(verification.expiresAt, now),
@@ -187,6 +186,7 @@ export async function POST(request: Request) {
         });
         return { kind: "device-limit" as const, replacementCount, staleRecovery: Boolean(deviceId), deviceRecoveryId };
       }
+      if (deviceId && !confirmation) return { kind: "stale-exchange" as const };
 
       const oldest = replacementCount
         ? transaction.select({ id: sessions.id }).from(sessions).where(otherLeases)
@@ -239,8 +239,9 @@ export async function POST(request: Request) {
         });
       }
       if (recoverable && recoveryIdentifier) {
-        // Replace stale mappings under the same issuance lock.
-        await transaction.delete(verification).where(eq(verification.identifier, recoveryIdentifier));
+        // An expired predecessor-cookie mapping may be refreshed. Device
+        // confirmations are consumed once and their bindings remain immutable.
+        if (!deviceId) await transaction.delete(verification).where(eq(verification.identifier, recoveryIdentifier));
         await transaction.insert(verification).values({
           id: recoveryPrefix + id, identifier: recoveryIdentifier, value: nonce, expiresAt,
           createdAt: now, updatedAt: now,

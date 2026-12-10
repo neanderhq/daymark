@@ -318,6 +318,39 @@ test('concurrent managed sign-ins respect both per-identity limits', async () =>
     assert.equal(loggedOutRecovery.status,401);
     assert.equal(loggedOutRecovery.headers.get('set-cookie'),null);
     assert.equal(active(legacy),4);
+
+    const freshProof = Math.floor(Date.now()/1000)+1;
+    const reusedAfterLogout = await exchange(legacy, undefined, confirmedAgain, freshProof);
+    assert.equal(reusedAfterLogout.status, 401);
+    assert.equal(reusedAfterLogout.headers.get('set-cookie'), null);
+    assert.equal(active(legacy), 4);
+    const newDevice = await exchange(legacy, undefined, undefined, freshProof);
+    assert.equal(newDevice.status, 200);
+    assert.equal(active(legacy), 5);
+    const earlierProof = await exchange(legacy, undefined, confirmedAgain, freshProof-3);
+    assert.equal(earlierProof.status, 401);
+    assert.equal(earlierProof.headers.get('set-cookie'), null);
+    assert.equal(active(legacy), 5);
+    lockKeys.splice(0);
+
+    const rotatingHost = 'recovered-cookie-rotated';
+    const devices = await batch(rotatingHost, 5, 5);
+    const recoveryLimit = await exchange(rotatingHost);
+    assert.equal(recoveryLimit.status, 429);
+    const confirmationId = (await recoveryLimit.json()).deviceRecoveryId;
+    const recovered = await exchange(rotatingHost, undefined, confirmationId);
+    assert.equal(recovered.status, 200);
+    const rotatingCookie = responseCookie(recovered);
+    const rotation = await exchange(rotatingHost, rotatingCookie);
+    assert.equal(rotation.status, 200);
+    const remainingCookie = devices.find(cookie => leaseOwner(cookie) === rotatingHost);
+    assert.ok(remainingCookie);
+    assert.equal((await DELETE(new Request(origin,{method:'DELETE',headers:{origin,cookie:remainingCookie}}))).status,200);
+    assert.equal(active(rotatingHost), 4);
+    const retryAfterRotation = await exchange(rotatingHost, undefined, confirmationId);
+    assert.equal(retryAfterRotation.status, 401);
+    assert.equal(retryAfterRotation.headers.get('set-cookie'), null);
+    assert.equal(active(rotatingHost), 4);
   } finally {
     revocationTimes.clear();
     hooks.deregister();
