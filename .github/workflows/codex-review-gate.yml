@@ -93,3 +93,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ needs.pin.outputs.number }}
           PR_HEAD: ${{ needs.pin.outputs.head }}
+          RECONCILE_SHARED_HEADS: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' }}

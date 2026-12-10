@@ -1,6 +1,7 @@
 """Publish the required Daymark status from trusted default-branch code."""
 
 import base64
+from collections import defaultdict
 import json
 import os
 from pathlib import Path
@@ -18,6 +19,14 @@ GENERATED_SUBJECT = "Apply a Daymark maintenance fix"
 SHA = re.compile(r"[0-9a-f]{40}")
 PR_NUMBER = re.compile(r"[1-9][0-9]{0,9}")
 SIGNERS = Path(__file__).with_name("allowed_signers")
+AMBIGUOUS = "Clone repairs require a pull request with a unique head commit."
+REPAIR_REQUIRED = "This Daymark repair head requires its own signed Codex review."
+WAITING = "Waiting for a signed Codex review of this commit."
+APPROVED = "Codex reviewed this Daymark repair commit."
+BLOCKED = "Codex found a blocking concern. See the private Clone Lab review."
+STALE = "The repair changed and requires a fresh review."
+UNAVAILABLE = "A signed Codex review was unavailable. Retry the check."
+REPAIR_DESCRIPTIONS = {AMBIGUOUS, REPAIR_REQUIRED, WAITING, APPROVED, BLOCKED, STALE, UNAVAILABLE}
 
 
 def api(path, payload=None):
@@ -83,17 +92,30 @@ def set_status(head, state, description):
     })
 
 
-def pulls_at(head):
-    return [pr for pr in pages(f"repos/{REPO}/pulls?state=open&base=main") if pr["head"]["sha"] == head]
+def pulls_at(head, state="open"):
+    return [pr for pr in pages(f"repos/{REPO}/pulls?state={state}&base=main") if pr["head"]["sha"] == head]
+
+
+def trusted_status(status):
+    return (status.get("context") == CONTEXT
+            and (status.get("creator") or {}).get("login") == "github-actions[bot]"
+            and (status.get("target_url") or "").startswith(f"https://github.com/{REPO}/actions/runs/"))
+
+
+def known_repair(head):
+    if any(is_repair(pr) for pr in pulls_at(head, "closed")):
+        return True
+    return any(trusted_status(status) and status.get("description") in REPAIR_DESCRIPTIONS
+               for status in pages(f"repos/{REPO}/commits/{head}/statuses"))
 
 
 def require_unambiguous(head, matches):
     if len(matches) > 1 and any(is_repair(pr) for pr in matches):
-        set_status(head, "failure", "Clone repairs require a pull request with a unique head commit.")
+        set_status(head, "failure", AMBIGUOUS)
         raise SystemExit("More than one open pull request points to the repair commit.")
 
 
-def verify(pr, head):
+def verify(pr, head, wait=True):
     number = pr["number"]
     endpoint = f"repos/{REPO}/pulls/{number}"
     if pr["state"] != "open" or pr["base"]["ref"] != "main":
@@ -104,34 +126,51 @@ def verify(pr, head):
     require_unambiguous(head, pulls_at(head))
     if not is_repair(pr):
         subject = api(f"repos/{REPO}/commits/{head}")["commit"]["message"].split("\n", 1)[0]
-        if subject == GENERATED_SUBJECT:
-            set_status(head, "failure", "Open generated fixes from their Daymark repair branch.")
+        if subject == GENERATED_SUBJECT or known_repair(head):
+            set_status(head, "failure", REPAIR_REQUIRED)
             raise SystemExit("A generated repair needs a signed Codex review.")
         set_status(head, "success", "Codex review applies to automated Daymark repair branches.")
         return
 
     deadline = time.monotonic() + 2700
-    set_status(head, "pending", "Waiting for a signed Codex review of this commit.")
+    if wait:
+        set_status(head, "pending", WAITING)
     while True:
         reviews = pages(f"repos/{REPO}/pulls/{number}/reviews")
         verdict = verified_verdict(list(reviews), number, base, head)
         current = api(endpoint)
         if (current["state"], current["base"]["ref"], current["base"]["sha"], current["head"]["sha"]) != (
                 "open", "main", base, head) or not is_repair(current):
-            set_status(head, "failure", "The repair changed and requires a fresh review.")
+            set_status(head, "failure", STALE)
             raise SystemExit("The reviewed pull request no longer matches the original commits.")
         require_unambiguous(head, pulls_at(head))
-        if verdict or time.monotonic() >= deadline:
+        if verdict or not wait or time.monotonic() >= deadline:
             if verdict == "pass":
                 # Daymark's strict required checks require an update after main advances.
                 # The signed base and head are both checked again for the updated repair.
-                set_status(head, "success", "Codex reviewed this Daymark repair commit.")
+                set_status(head, "success", APPROVED)
                 return
-            description = ("Codex found a blocking concern. See the private Clone Lab review."
-                           if verdict == "block" else "A signed Codex review was unavailable. Retry the check.")
-            set_status(head, "failure", description)
-            raise SystemExit(description)
+            if verdict == "block" or wait:
+                description = BLOCKED if verdict == "block" else UNAVAILABLE
+                set_status(head, "failure", description)
+                if wait:
+                    raise SystemExit(description)
+            return
         time.sleep(20)
+
+
+def reconcile_shared_heads(trigger_head):
+    # A normal PR run can move the second PR away from a formerly shared head.
+    # Find surviving repairs from GitHub's current PRs and the gate's last status.
+    open_heads = defaultdict(list)
+    for pr in pages(f"repos/{REPO}/pulls?state=open&base=main"):
+        open_heads[pr["head"]["sha"]].append(pr)
+    for head, matches in open_heads.items():
+        if head == trigger_head or not SHA.fullmatch(head) or len(matches) != 1 or not is_repair(matches[0]):
+            continue
+        statuses = api(f"repos/{REPO}/commits/{head}/status")["statuses"]
+        if any(trusted_status(status) and status.get("description") == AMBIGUOUS for status in statuses):
+            verify(matches[0], head, wait=False)
 
 
 def main():
@@ -140,6 +179,8 @@ def main():
     number, head = os.environ.get("PR_NUMBER", ""), os.environ.get("PR_HEAD", "")
     if not SHA.fullmatch(head):
         raise ValueError("The gate requires an exact pull request head.")
+    if os.environ.get("RECONCILE_SHARED_HEADS") == "true":
+        reconcile_shared_heads(head)
     if PR_NUMBER.fullmatch(number):
         verify(api(f"repos/{REPO}/pulls/{number}"), head)
     elif not number:

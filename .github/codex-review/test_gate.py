@@ -50,6 +50,52 @@ class ReviewGateTest(unittest.TestCase):
                     gate.require_unambiguous(HEAD, [self.fixture(), second])
                 self.assertEqual(status.call_args.args[:2], (HEAD, "failure"))
 
+    def test_close_signal_keeps_a_shared_repair_head_out_of_ordinary_success(self):
+        repair, ordinary = self.fixture() | {"state": "closed"}, self.fixture(23, "ordinary")
+        environment = {"GITHUB_REPOSITORY": gate.REPO, "GITHUB_REF": "refs/heads/main", "PR_HEAD": HEAD}
+        for closed_pulls, previous_status in (([repair], []), ([], [self.trusted_status(gate.BLOCKED)])):
+            with self.subTest(closed_pulls=closed_pulls), patch.dict(gate.os.environ, environment, clear=True), patch.object(
+                    gate, "pages", side_effect=lambda path: previous_status if path.endswith("/statuses")
+                    else closed_pulls if "state=closed" in path else [ordinary]), patch.object(
+                    gate, "api", return_value={"commit": {"message": "Update tests for the current branch"}}), patch.object(
+                    gate, "set_status") as status:
+                with self.assertRaises(SystemExit):
+                    gate.main()
+            status.assert_called_once_with(HEAD, "failure", gate.REPAIR_REQUIRED)
+
+    def trusted_status(self, description):
+        return {"context": gate.CONTEXT, "description": description, "creator": {"login": "github-actions[bot]"},
+                "target_url": f"https://github.com/{gate.REPO}/actions/runs/123"}
+
+    def test_synchronize_rechecks_surviving_repair_using_its_own_signature(self):
+        repair = self.fixture()
+        next_head = "c" * 40
+        moved = self.fixture(23, "ordinary")
+        moved["head"]["sha"] = next_head
+        environment = {"GITHUB_REPOSITORY": gate.REPO, "GITHUB_REF": "refs/heads/main",
+                       "PR_HEAD": next_head, "RECONCILE_SHARED_HEADS": "true"}
+
+        def pages(path):
+            return [repair, moved] if "state=open" in path else []
+
+        def api(path):
+            if path.endswith(f"/commits/{HEAD}/status"):
+                return {"statuses": [self.trusted_status(gate.AMBIGUOUS)]}
+            if path.endswith(f"/pulls/{repair['number']}"):
+                return repair
+            self.assertTrue(path.endswith(f"/commits/{next_head}"), path)
+            return {"commit": {"message": "An ordinary update"}}
+
+        for signature in ("pass", "block", None):
+            with self.subTest(signature=signature), patch.dict(gate.os.environ, environment, clear=True), patch.object(
+                    gate, "pages", side_effect=pages), patch.object(gate, "api", side_effect=api), patch.object(
+                    gate, "verified_verdict", return_value=signature) as verdict, patch.object(gate, "set_status") as status:
+                gate.main()
+            verdict.assert_called_once_with([], 22, BASE, HEAD)
+            statuses = [item.args[:2] for item in status.call_args_list]
+            expected = [] if signature is None else [(HEAD, "success" if signature == "pass" else "failure")]
+            self.assertEqual(statuses, expected + [(next_head, "success")])
+
     def test_approval_is_invalidated_when_the_base_changes(self):
         pr = self.fixture()
         advanced = pr | {"base": {"sha": "c" * 40, "ref": "main"}}
@@ -104,6 +150,8 @@ class ReviewGateTest(unittest.TestCase):
         signal = yaml.load(workflow.with_name("codex-review-signal.yml").read_text(), Loader=yaml.BaseLoader)
         self.assertEqual(signal["on"]["pull_request"], {"branches": ["main"], "types": ["closed"]})
         self.assertIn(signal["name"], definition["on"]["workflow_run"]["workflows"])
+        self.assertEqual(definition["jobs"]["verify"]["steps"][-1]["env"]["RECONCILE_SHARED_HEADS"],
+                         "${{ github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' }}")
         script = job["steps"][0]["run"]
         reply = json.dumps(self.fixture())
         script = (
