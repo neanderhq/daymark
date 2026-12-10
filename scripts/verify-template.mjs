@@ -91,6 +91,12 @@ async function checkSignOutDuringFirstSignIn() {
     await expect(pending.getByText('This device signed out. Sign in again.')).toBeVisible();
     assert.equal((await context.request.get(origin.origin + '/api/me')).status(), 401);
     assert.equal((await otherDevice.request.get(origin.origin + '/api/me')).status(), 200);
+    await first.getByLabel('Email address').fill(credentials.email);
+    await first.getByLabel('Password').fill(password);
+    const nextLogin = first.waitForResponse(response=>response.url().endsWith('/api/auth/managed') && response.request().method()==='POST');
+    await first.getByRole('button', { name: 'Log in', exact: true }).click();
+    assert.equal((await nextLogin).status(),200,'Fresh native sign-in completes after logout without a retry');
+    assert.equal((await context.request.get(origin.origin + '/api/me')).status(),200);
   } finally {
     release.resolve();
     await context.close();
@@ -120,6 +126,35 @@ async function checkBrowserLogoutGeneration() {
     await fresh?.close();
     await previous?.close();
     await original.close();
+  }
+}
+
+async function checkLogoutThroughAnotherBrowserLease() {
+  const credentials = { email: 'parallel-browser-logout@example.invalid', password, browserId: randomUUID() };
+  await authFixture.auth.createUser({ email: credentials.email, password });
+  const previousChain = await browser.newContext();
+  const logoutChain = await browser.newContext();
+  let rotated, stale;
+  try {
+    await nativeLogin(previousChain.request, origin.origin, credentials);
+    const predecessor = await previousChain.storageState();
+    await nativeLogin(previousChain.request, origin.origin, credentials);
+    await nativeLogin(logoutChain.request, origin.origin, credentials);
+    const signOut = context => context.request.delete(origin.origin + '/api/auth/managed', { headers: { origin: origin.origin } });
+    assert.equal((await signOut(logoutChain)).status(),200);
+    assert.equal((await previousChain.request.get(origin.origin + '/api/me')).status(),401);
+    await delay(1_100);
+    rotated = await browser.newContext({ storageState: predecessor });
+    stale = await browser.newContext({ storageState: predecessor });
+    await nativeLogin(rotated.request, origin.origin, { ...credentials, browserId: randomUUID() });
+    assert.equal((await signOut(stale)).status(),200);
+    assert.equal((await rotated.request.get(origin.origin + '/api/me')).status(),200,
+      'An old predecessor must stop at a logout boundary set through another browser lease');
+  } finally {
+    await stale?.close();
+    await rotated?.close();
+    await previousChain.close();
+    await logoutChain.close();
   }
 }
 
@@ -569,6 +604,7 @@ try {
   await checkExpiredDeviceConfirmation();
   await checkSignOutDuringFirstSignIn();
   await checkBrowserLogoutGeneration();
+  await checkLogoutThroughAnotherBrowserLease();
   for (let count = await issued(); count < 10; count++) {
     await nativeLogin(context.request, origin.origin, {email:DEMO_EMAIL,password});
   }

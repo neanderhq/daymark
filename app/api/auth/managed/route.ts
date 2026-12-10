@@ -126,6 +126,12 @@ async function recordLogout(transaction: DbTransaction, tenantId: string, userId
   });
 }
 
+async function storedBrowserLease(transaction: DbTransaction, tenantId: string, userId: string, id: string, now: Date) {
+  const [entry] = await transaction.select({ identifier: verification.identifier, createdAt: verification.createdAt })
+    .from(verification).where(and(eq(verification.id, browserLeaseKey(tenantId, id)), gt(verification.expiresAt, now))).limit(1);
+  return entry?.identifier.startsWith(accountBrowserPrefix(JSON.stringify([tenantId, userId]))) ? entry : undefined;
+}
+
 async function findSuccessor(database: DbTransaction | ReturnType<typeof getDb>, tenantId: string, id: string, now: Date) {
   const [successor] = await database.select({ identifier: verification.identifier, id: verification.value }).from(verification)
     .where(and(eq(verification.id, successorKey(tenantId, id)), gt(verification.expiresAt, now))).limit(1);
@@ -182,7 +188,11 @@ export async function POST(request: Request) {
       if (!await tryIssuanceLock(transaction, identifier)) return exchangeBusy;
       const now = new Date();
       const related = previousSessionId ? await relatedSessionIds(transaction, tenantId, identity.uid, previousSessionId, now) : [];
-      const previousLogout = related.length ? await latestLogout(transaction, tenantId, identity.uid, related, now) : undefined;
+      const chainLogout = related.length ? await latestLogout(transaction, tenantId, identity.uid, related, now) : undefined;
+      const storedBinding = previousSessionId ? await storedBrowserLease(transaction, tenantId, identity.uid, previousSessionId, now) : undefined;
+      const storedLogout = storedBinding ? await latestLogout(transaction, tenantId, identity.uid, [storedBinding.identifier], now) : undefined;
+      const previousLogout = storedBinding && storedLogout && storedBinding.createdAt <= storedLogout.createdAt &&
+        (!chainLogout || chainLogout.createdAt < storedLogout.createdAt) ? storedLogout : chainLogout;
       const browserLogout = browserScope ? await latestLogout(transaction, tenantId, identity.uid, [browserScope], now) : undefined;
       if ([previousLogout, browserLogout].some(logout => logout && logout.createdAt >= authenticatedAt)) {
         return { kind: "signed-out" as const };
@@ -415,10 +425,8 @@ export async function DELETE(request: Request) {
         if (!await tryIssuanceLock(transaction, identifier)) return exchangeBusy;
         const now = new Date();
         const related = await relatedSessionIds(transaction,tenantId,userId,id,now,true);
-        const [binding] = await transaction.select({ identifier: verification.identifier, createdAt: verification.createdAt }).from(verification).where(and(
-          eq(verification.id, browserLeaseKey(tenantId, id)), gt(verification.expiresAt, now),
-        )).limit(1);
-        const scope = binding?.identifier.startsWith(accountBrowserPrefix(accountKey)) ? binding.identifier : undefined;
+        const binding = await storedBrowserLease(transaction, tenantId, userId, id, now);
+        const scope = binding?.identifier;
         const previousLogout = scope ? await latestLogout(transaction, tenantId, userId, [scope], now) : undefined;
         const browserScope = scope && binding && (!previousLogout || binding.createdAt > previousLogout.createdAt) ? scope : undefined;
         const browserLeases = browserScope ? transaction.select({ id: verification.value }).from(verification)
@@ -439,8 +447,12 @@ export async function DELETE(request: Request) {
     }
   }
   const response = NextResponse.json({ ok: true });
+  const secure = new URL(process.env.DAYMARK_APP_URL!).protocol === "https:";
   response.cookies.set(sessionCookieName(), "", {
-    httpOnly: true, sameSite: "lax", secure: new URL(process.env.DAYMARK_APP_URL!).protocol === "https:", path: "/", maxAge: 0,
+    httpOnly: true, sameSite: "lax", secure, path: "/", maxAge: 0,
+  });
+  if (cookie) response.cookies.set(secure ? "__Host-daymark.signout-delay" : "daymark.signout-delay", "1", {
+    sameSite: "strict", secure, path: "/", maxAge: 1,
   });
   return response;
 }

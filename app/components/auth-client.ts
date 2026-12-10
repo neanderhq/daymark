@@ -48,6 +48,11 @@ async function authenticate(input: Credentials, create: boolean): Promise<AuthRe
       const { connectAuthEmulator } = await import("firebase/auth");
       if (!auth.emulatorConfig) connectAuthEmulator(auth, config.emulatorUrl, { disableWarnings: true });
     }
+    const delayCookie = window.location.protocol === "https:" ? "__Host-daymark.signout-delay" : "daymark.signout-delay";
+    // Firebase authentication timestamps only have whole-second precision.
+    if (document.cookie.split("; ").includes(delayCookie + "=1")) {
+      await new Promise(resolve => window.setTimeout(resolve, 1000));
+    }
     const signed = await (create ? createUserWithEmailAndPassword : signInWithEmailAndPassword)(auth, input.email, input.password);
     try {
       if (create && input.name) await updateProfile(signed.user, { displayName: input.name });
