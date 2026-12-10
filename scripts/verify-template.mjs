@@ -113,6 +113,15 @@ async function checkBrowserLogoutGeneration() {
     await nativeLogin(original.request, origin.origin, credentials);
     const predecessor = await original.storageState();
     await nativeLogin(original.request, origin.origin, credentials);
+    const tenant=authFixture.environment.NEANDER_AUTH_TENANT_ID;
+    const cookieName='daymark.'+tenant+'.session';
+    const originalSession=predecessor.cookies.find(cookie=>cookie.name===cookieName);
+    const rotatedSession=(await original.cookies()).find(cookie=>cookie.name===cookieName);
+    assert.ok(originalSession && rotatedSession);
+    assert.notEqual(rotatedSession.value,originalSession.value,'This fixture must keep a genuinely rotated predecessor');
+    const predecessorId=createHash('sha256').update(originalSession.value).digest('hex');
+    const recoveryIdentifier='daymark.session-issuance:recovery:'+JSON.stringify([tenant,account.uid,predecessorId]);
+    assert.equal((await db.query('select id from verification where identifier=$1',[recoveryIdentifier])).rowCount,1);
     await delay(1100);
     await authFixture.auth.revokeRefreshTokens(account.uid);
     await delay(1100);

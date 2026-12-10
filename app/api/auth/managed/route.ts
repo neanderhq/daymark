@@ -65,6 +65,13 @@ function accountBrowserPrefix(accountKey: string) {
   return browserLeasePrefix + accountKey + ':';
 }
 
+function revokedBrowserLease(scope: string | undefined, accountKey: string, cutoff: Date | undefined) {
+  if (!scope || !cutoff) return false;
+  const browser = scope.slice(accountBrowserPrefix(accountKey).length);
+  const generation = browser.slice(browser.indexOf(':') + 1);
+  return generation === 'initial' || Date.parse(generation) < cutoff.getTime();
+}
+
 function prunedKey(tenantId: string, id: string) {
   return prunedPrefix + sessionId(JSON.stringify([tenantId, id]));
 }
@@ -194,10 +201,7 @@ export async function POST(request: Request) {
       const previousLogout = storedBinding && storedLogout && storedBinding.createdAt <= storedLogout.createdAt &&
         (!chainLogout || chainLogout.createdAt < storedLogout.createdAt) ? storedLogout : chainLogout;
       const browserLogout = browserScope ? await latestLogout(transaction, tenantId, identity.uid, [browserScope], now) : undefined;
-      const predecessorScope = storedBinding?.identifier.slice(accountBrowserPrefix(accountKey).length);
-      const predecessorGeneration = predecessorScope?.slice(predecessorScope.indexOf(':') + 1);
-      const predecessorRevoked = revocationCutoff && predecessorGeneration &&
-        (predecessorGeneration === 'initial' || Date.parse(predecessorGeneration) < revocationCutoff.getTime());
+      const predecessorRevoked = revokedBrowserLease(storedBinding?.identifier, accountKey, revocationCutoff);
       // A revoked browser scope can still report a logout while a new provider login
       // is in flight. It can end its old leases, but the new scope records its own logout.
       if ([predecessorRevoked ? undefined : previousLogout, browserLogout]
@@ -234,7 +238,10 @@ export async function POST(request: Request) {
           const recovered = await relatedSessionIds(transaction, tenantId, identity.uid, recoveredId, now);
           const recoveredLogout = await latestLogout(transaction, tenantId, identity.uid, recovered, now);
           if (recoveredLogout && recoveredLogout.createdAt >= authenticatedAt) {
-            return { kind: "signed-out" as const };
+            const recoveredBinding = await storedBrowserLease(transaction, tenantId, identity.uid, recoveredId, now);
+            if (!revokedBrowserLease(recoveredBinding?.identifier, accountKey, revocationCutoff)) {
+              return { kind: "signed-out" as const };
+            }
           }
           const [lease] = await transaction.select({ expiresAt: sessions.expiresAt }).from(sessions)
             .where(and(forUser, eq(sessions.id, recoveredId)));
