@@ -51,15 +51,17 @@ test('concurrent managed sign-ins respect both per-identity limits', async () =>
     return querySqlite(query, params);
   } } });
   database = {
-    delete(table) { return direct.delete(table); },
+    select(fields) { return direct.select(fields); },
     async transaction(run, options) {
       let unlock;
       const tx = drizzle({ client: { async query(query, params = []) {
         const text = typeof query === 'string' ? query : query.text;
-        if (text === 'begin isolation level read committed') return { rows: [] };
-        if (text.startsWith('select pg_try_advisory_xact_lock(')) {
+        if (text === 'begin isolation level read committed' || text === 'begin') return { rows: [] };
+        const tryLock = text.startsWith('select pg_try_advisory_xact_lock(');
+        if (tryLock || text.startsWith('select pg_advisory_xact_lock(')) {
           lockKeys.push(params);
-          if (held) return { rows: [{ acquired: false }] };
+          if (tryLock && held) return { rows: [{ acquired: false }] };
+          assert.ok(!held, 'This fixture signs out without a concurrent write');
           held = true;
           unlock = () => { held = false; };
           sqlite.exec('begin');
@@ -157,6 +159,7 @@ test('concurrent managed sign-ins respect both per-identity limits', async () =>
       assert.equal(leaseOwner(cookie), undefined);
       assert.equal(active('host-one'), --remaining);
       assert.equal(issued('host-one'), 7);
+      assert.deepEqual(lockKeys.splice(0), [[issuanceKey('host-one')]]);
     }
     const [currentCookie] = await batch('host-one', 6, 3);
     await batch('host-one', 1, 0, currentCookie);

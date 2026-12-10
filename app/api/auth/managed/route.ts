@@ -220,7 +220,19 @@ export async function POST(request: Request) {
 export async function DELETE(request: Request) {
   if (!validOrigin(request)) return Response.json({ error: "Request origin rejected." }, { status: 403 });
   const cookie = sessionCookie(request.headers);
-  if (cookie) await getDb().delete(sessions).where(eq(sessions.id, sessionId(cookie)));
+  if (cookie) {
+    const id = sessionId(cookie);
+    const database = getDb();
+    const [lease] = await database.select({ userId: sessions.userId }).from(sessions)
+      .where(eq(sessions.id, id)).limit(1);
+    if (lease) {
+      const identifier = issuancePrefix + JSON.stringify([authConfiguration().tenantId, lease.userId]);
+      await database.transaction(async (transaction) => {
+        await transaction.execute(sql`select pg_advisory_xact_lock(hashtextextended(${identifier}, 0))`);
+        await transaction.delete(sessions).where(and(eq(sessions.id, id), eq(sessions.userId, lease.userId)));
+      });
+    }
+  }
   const response = NextResponse.json({ ok: true });
   response.cookies.set(sessionCookieName(), "", {
     httpOnly: true, sameSite: "lax", secure: new URL(process.env.DAYMARK_APP_URL!).protocol === "https:", path: "/", maxAge: 0,
