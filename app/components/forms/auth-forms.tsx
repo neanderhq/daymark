@@ -66,12 +66,12 @@ export function LoginForm() {
   const ready = useClientReady();
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
-  const [canReplaceDevice, setCanReplaceDevice] = useState(false);
+  const [replacementCount, setReplacementCount] = useState(0);
   const recoveryId = useRef<string>(null);
 
   function clearRecovery() {
     recoveryId.current = null;
-    setCanReplaceDevice(false);
+    setReplacementCount(0);
   }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -88,7 +88,8 @@ export function LoginForm() {
         deviceRecoveryId: replaceDevice ? recoveryId.current ?? undefined : undefined,
       });
       if (result.error) {
-        setCanReplaceDevice(result.error.code === "DEVICE_LIMIT" || (replaceDevice && result.error.code !== "DEVICE_SIGNOUT_REQUIRED"));
+        if (result.error.code === "DEVICE_LIMIT") setReplacementCount(result.error.replacementCount ?? 1);
+        else if (!replaceDevice) setReplacementCount(0);
         setError(result.error.message || "We couldn’t sign you in. Please try again.");
         return;
       }
@@ -107,7 +108,9 @@ export function LoginForm() {
       <Input name="password" label="Password" type="password" autoComplete="current-password" required />
       {error && <ErrorField>{error}</ErrorField>}
       <Button type="submit" disabled={!ready || pending}>{pending ? "Signing in…" : "Log in"}</Button>
-      {canReplaceDevice && <Button type="submit" name="replace-device" variant="secondary" disabled={!ready || pending}>Replace oldest session</Button>}
+      {replacementCount > 0 && <Button type="submit" name="replace-device" variant="secondary" disabled={!ready || pending}>
+        {replacementCount === 1 ? "Replace oldest session" : `Replace ${replacementCount} oldest sessions`}
+      </Button>}
       <p className="form-switch">New to Daymark? <Link href="/signup">Create an account</Link></p>
     </form>
   );

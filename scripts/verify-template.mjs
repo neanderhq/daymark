@@ -265,21 +265,19 @@ try {
   try {
     const legacyId = 'legacy-extra-' + randomUUID();
     await db.query(`INSERT INTO session (id, token, user_id, expires_at, created_at, updated_at)
-      VALUES ($1,$1,$2,now()+interval '1 day',now(),now())`,[legacyId,DEMO_HOST_ID]);
-    try {
-      const refusal = await nativeLogin(replacementDevice.request,origin.origin,{
-        email:DEMO_EMAIL,password,deviceRecoveryId:randomUUID(),expectedStatus:429,
-      });
-      assert.equal(refusal.code,'DEVICE_SIGNOUT_REQUIRED');
-      assert.equal(await sessionCount(),6);
-    } finally { await db.query('DELETE FROM session WHERE id=$1',[legacyId]); }
-    assert.equal((await nativeLogin(replacementDevice.request,origin.origin,{email:DEMO_EMAIL,password,expectedStatus:429})).code,'DEVICE_LIMIT');
+      VALUES ($1,$1,$2,now()+interval '1 day',now(),now()-interval '2 days')`,[legacyId,DEMO_HOST_ID]);
+    const refusal = await nativeLogin(replacementDevice.request,origin.origin,{
+      email:DEMO_EMAIL,password,expectedStatus:429,
+    });
+    assert.equal(refusal.code,'DEVICE_LIMIT');
+    assert.equal(refusal.replacementCount,2);
+    assert.equal(await sessionCount(),6);
     const loginPage = await replacementDevice.newPage();
     await loginPage.goto(origin.origin+'/login');
     await loginPage.getByLabel('Email address').fill(DEMO_EMAIL);
     await loginPage.getByLabel('Password').fill(password);
     await loginPage.getByRole('button',{name:'Log in',exact:true}).click();
-    const replace = loginPage.getByRole('button',{name:'Replace oldest session'});
+    const replace = loginPage.getByRole('button',{name:'Replace 2 oldest sessions'});
     await expect(replace).toBeVisible();
     const beforeRecovery = await issued();
     const exchange = loginPage.waitForRequest(request=>request.method()==='POST'&&new URL(request.url()).pathname==='/api/auth/managed');
@@ -288,6 +286,7 @@ try {
     assert.ok(deviceRecoveryId);
     await loginPage.waitForURL('**/dashboard');
     assert.equal((await oldDevice.request.get(origin.origin+'/api/me')).status(),401);
+    assert.equal((await db.query('SELECT id FROM session WHERE id=$1',[legacyId])).rowCount,0);
     assert.equal((await replacementDevice.request.get(origin.origin+'/api/me')).status(),200);
     await nativeLogin(retryDevice.request,origin.origin,{email:DEMO_EMAIL,password,deviceRecoveryId});
     assert.equal((await retryDevice.request.get(origin.origin+'/api/me')).status(),200);

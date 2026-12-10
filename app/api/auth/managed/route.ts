@@ -17,8 +17,6 @@ const recoveryPrefix = issuancePrefix + "recovery:";
 const issuanceCleanupLimit = 100;
 const activeLeaseLimit = 5;
 const exchangeBusy = Symbol("exchange busy");
-const deviceLimit = Symbol("device limit");
-const signOutRequired = Symbol("sign out required");
 const exchangeDelays = [25, 50, 75, 100, 150, 200, 250];
 
 async function retryExchange<T>(attempt: () => Promise<T | typeof exchangeBusy>) {
@@ -92,7 +90,7 @@ export async function POST(request: Request) {
           const cookie = replacementCookie(recoveryProof, recovery.nonce);
           const [lease] = await transaction.select({ expiresAt: sessions.expiresAt }).from(sessions)
             .where(and(forUser, eq(sessions.id, sessionId(cookie))));
-          if (lease) return { cookie, expiresAt: lease.expiresAt };
+          if (lease) return { kind: "session" as const, cookie, expiresAt: lease.expiresAt };
         }
       }
 
@@ -105,16 +103,19 @@ export async function POST(request: Request) {
             and(ne(verification.value, "session-issued"), gte(verification.value, revocationCutoff.toISOString())),
           ) : undefined));
       if (issued.total >= issuanceLimit) return null;
-      if (leases.total > activeLeaseLimit) return signOutRequired;
-      if (leases.total === activeLeaseLimit && !deviceId) return deviceLimit;
+      const replacementCount = Math.max(0, leases.total + 1 - activeLeaseLimit);
+      if (replacementCount && !deviceId) return { kind: "device-limit" as const, replacementCount };
 
-      const [oldest] = leases.total === activeLeaseLimit
-        ? await transaction.select({ id: sessions.id }).from(sessions).where(otherLeases)
-          .orderBy(sessions.updatedAt, sessions.id).limit(1)
-        : [];
-      const displacedIds = [previousSessionId, oldest?.id].filter((id): id is string => Boolean(id));
-      const [replaced] = displacedIds.length
-        ? await transaction.delete(sessions).where(and(forUser, inArray(sessions.id, displacedIds)))
+      const oldest = replacementCount
+        ? transaction.select({ id: sessions.id }).from(sessions).where(otherLeases)
+          .orderBy(sessions.updatedAt, sessions.id).limit(replacementCount)
+        : undefined;
+      const displaced = or(
+        previousSessionId ? eq(sessions.id, previousSessionId) : undefined,
+        oldest ? inArray(sessions.id, oldest) : undefined,
+      );
+      const [replaced] = displaced
+        ? await transaction.delete(sessions).where(and(forUser, displaced))
           .returning({ id: sessions.id })
         : [];
 
@@ -164,12 +165,17 @@ export async function POST(request: Request) {
         id, identifier, value: authenticatedAt.toISOString(), expiresAt: new Date(now.getTime() + issuanceWindow),
         createdAt: now, updatedAt: now,
       });
-      return { cookie, expiresAt };
+      return { kind: "session" as const, cookie, expiresAt };
     }, { isolationLevel: "read committed" }));
     if (session === exchangeBusy) return Response.json({ error: "Sign-in is busy. Try again shortly." }, { status: 503 });
-    if (session === signOutRequired) return Response.json({ code: "DEVICE_SIGNOUT_REQUIRED", error: "More than five devices are signed in. Sign out on an older device, then try again." }, { status: 429 });
-    if (session === deviceLimit) return Response.json({ code: "DEVICE_LIMIT", error: "Five devices are signed in. Sign out on another device or replace the oldest session." }, { status: 429 });
     if (!session) return Response.json({ error: "Too many recent sign-ins. Try again shortly." }, { status: 429 });
+    if (session.kind === "device-limit") {
+      const oldest = session.replacementCount === 1 ? "oldest session" : `${session.replacementCount} oldest sessions`;
+      return Response.json({
+        code: "DEVICE_LIMIT", replacementCount: session.replacementCount,
+        error: `Sign out on another device or replace the ${oldest}.`,
+      }, { status: 429 });
+    }
     const response = NextResponse.json({ ok: true });
     response.cookies.set(sessionCookieName(), session.cookie, {
       httpOnly: true, sameSite: "lax", secure: new URL(process.env.DAYMARK_APP_URL!).protocol === "https:",

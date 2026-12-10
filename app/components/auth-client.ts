@@ -4,7 +4,7 @@ import { getApps, initializeApp } from "firebase/app";
 import { createUserWithEmailAndPassword, getAuth, inMemoryPersistence, setPersistence, signInWithEmailAndPassword, signOut, updateProfile } from "firebase/auth";
 
 type Credentials = { email: string; password: string; name?: string; timezone?: string; deviceRecoveryId?: string };
-type AuthResult = { error: { message: string; code?: string } | null };
+type AuthResult = { error: { message: string; code?: string; replacementCount?: number } | null };
 
 async function authenticate(input: Credentials, create: boolean): Promise<AuthResult> {
   try {
@@ -28,8 +28,8 @@ async function authenticate(input: Credentials, create: boolean): Promise<AuthRe
       });
       if (!result.ok && create) return recoveryAfterSignup();
       if (result.ok) return { error: null };
-      const { error: message, code } = await result.json();
-      return { error: { message, code } };
+      const { error: message, code, replacementCount } = await result.json();
+      return { error: { message, code, replacementCount } };
     } catch (error) {
       if (create) return recoveryAfterSignup();
       throw error;

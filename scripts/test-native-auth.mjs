@@ -79,8 +79,8 @@ export async function nativeLogin(context, origin, credentials, create = false) 
       idToken: await signed.user.getIdToken(), name: credentials.name, timezone: credentials.timezone ?? 'UTC', deviceRecoveryId: credentials.deviceRecoveryId,
     } });
     assert.equal(result.status(), credentials.expectedStatus ?? 200, await result.text());
-    const { code } = await result.json();
+    const { code, replacementCount } = await result.json();
     await signOut(auth);
-    return { user: { id: signed.user.uid }, code };
+    return { user: { id: signed.user.uid }, code, replacementCount };
   } finally { await deleteApp(app); }
 }

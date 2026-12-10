@@ -210,20 +210,26 @@ test('concurrent managed sign-ins respect both per-identity limits', async () =>
     }
 
     const legacy = 'over-capacity-host';
-    await batch(legacy, 5, 5);
+    const [oldDevice] = await batch(legacy, 5, 5);
     const insertLegacyLease = sqlite.prepare('insert into session (id,token,user_id,created_at,expires_at,updated_at) values (?,?,?,?,?,?)');
     const now = new Date().toISOString(), future = new Date(Date.now()+60_000).toISOString();
-    insertLegacyLease.run('legacy-extra', 'legacy-extra', legacy, now, future, now);
+    insertLegacyLease.run('legacy-extra', 'legacy-extra', legacy, now, future, expired);
+    sqlite.prepare('update session set updated_at = ? where id = ?').run(expired, sessionId(oldDevice.split('=')[1]));
     const recovery = randomUUID();
-    const refused = await exchange(legacy, undefined, recovery);
+    const refused = await exchange(legacy);
     assert.equal(refused.status, 429);
-    assert.equal((await refused.json()).code, 'DEVICE_SIGNOUT_REQUIRED');
+    const limit = await refused.json();
+    assert.equal(limit.code, 'DEVICE_LIMIT');
+    assert.equal(limit.replacementCount, 2);
     assert.equal(active(legacy), 6);
     assert.equal(issued(legacy), 5);
-    sqlite.prepare("delete from session where id='legacy-extra'").run();
     const first = await exchange(legacy, undefined, recovery);
     assert.equal(first.status, 200);
     const firstCookie = responseCookie(first);
+    assert.equal(active(legacy), 5);
+    assert.equal(leaseOwner(firstCookie), legacy);
+    assert.equal(leaseOwner(oldDevice), undefined);
+    assert.equal(sqlite.prepare("select id from session where id='legacy-extra'").get(), undefined);
     sqlite.prepare('delete from session where id = ?').run(sessionId(firstCookie.split('=')[1]));
     const replacement = await exchange(legacy, undefined, recovery);
     assert.equal(replacement.status, 200);
