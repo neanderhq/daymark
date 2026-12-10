@@ -2,6 +2,7 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 
+import { Badge } from "../../components/ui/badge";
 import { Button, Card, EmptyState, ErrorField, Input, PageHeader } from "./ui";
 import { formatInstant } from "../../server/timezone";
 
@@ -202,7 +203,7 @@ export function PublicPoll({ token }: { token: string }) {
                         )}
                         <div className="result-row-main">
                           <time dateTime={option.startUtc}>{formatInTimezone(option.startUtc, timezone)}</time>
-                          {isBookedTime && <span className="poll-label poll-label-top">Booked</span>}
+                          {isBookedTime && <Badge className="poll-label" variant="secondary">Booked</Badge>}
                           {poll.showVotes && (
                             <>
                               <p className="result-vote-count">{voters.length} {voters.length === 1 ? "vote" : "votes"}</p>
@@ -234,7 +235,7 @@ export function PublicPoll({ token }: { token: string }) {
                         <li className="result-row" key={option.id}>
                           <div className="result-row-main">
                             <time dateTime={option.startUtc}>{formatInTimezone(option.startUtc, timezone)}</time>
-                            {isBookedTime && <span className="poll-label poll-label-top">Booked</span>}
+                            {isBookedTime && <Badge className="poll-label" variant="secondary">Booked</Badge>}
                             {poll.showVotes && (
                               <>
                                 <p className="result-vote-count">{voters.length} {voters.length === 1 ? "vote" : "votes"}</p>

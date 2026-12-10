@@ -180,7 +180,7 @@ export function BookingLinkManager({ initialLinks, timezone }: { initialLinks: B
               <div className="question-item" key={index}>
                 <Input label={`Date ${index + 1}`} name={`start-date-${index}`} type="date" min={minimumDate} value={start.date} onChange={(change) => updateStart(index, "date", change.target.value)} required />
                 <Input label={`Local time ${index + 1}`} name={`start-time-${index}`} type="time" value={start.time} onChange={(change) => updateStart(index, "time", change.target.value)} required />
-                <Button type="button" variant="secondary" disabled={starts.length === 1 || Boolean(pendingAction)} onClick={() => setStarts((current) => current.filter((_, startIndex) => startIndex !== index))} aria-label={`Remove proposed time ${index + 1}`}>Remove time</Button>
+                <Button type="button" variant="secondary" disabled={starts.length === 1 || Boolean(pendingAction)} onClick={() => setStarts((current) => current.filter((_, startIndex) => startIndex !== index))}>Remove time<span className="visually-hidden"> {index + 1}</span></Button>
               </div>
             ))}
             <Button type="button" variant="secondary" disabled={starts.length >= 20 || Boolean(pendingAction)} onClick={() => setStarts((current) => [...current, { date: "", time: "" }])}>Add another time</Button>
