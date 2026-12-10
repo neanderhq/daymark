@@ -50,6 +50,242 @@ async function json(response, status = 200) {
   return response.json();
 }
 
+async function checkSignOutDuringFirstSignIn() {
+  const credentials = { email: 'first-sign-in-logout@example.invalid', password };
+  await authFixture.auth.createUser(credentials);
+  const context = await browser.newContext();
+  const otherDevice = await browser.newContext();
+  const held = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  try {
+    await nativeLogin(otherDevice.request, origin.origin, credentials);
+    await context.addInitScript(() => Object.defineProperty(window, 'localStorage', {
+      get() { throw new DOMException('Storage disabled for the fixture', 'SecurityError'); },
+    }));
+    const first = await context.newPage();
+    const pending = await context.newPage();
+    const path = '**/api/auth/managed';
+    await pending.route(path, async route => {
+      if (route.request().method() === 'POST') {
+        held.resolve(route.request().postDataJSON().browserId);
+        await release.promise;
+      }
+      await route.continue();
+    });
+    await Promise.all([first.goto(origin.origin + '/login'), pending.goto(origin.origin + '/login')]);
+    for (const page of [first, pending]) {
+      await page.getByLabel('Email address').fill(credentials.email);
+      await page.getByLabel('Password').fill(password);
+    }
+    await pending.getByRole('button', { name: 'Log in', exact: true }).click();
+    const browserId = await Promise.race([
+      held.promise, delay(10_000, undefined, { ref: false }).then(() => assert.fail('The pending sign-in did not reach its exchange')),
+    ]);
+    assert.ok(browserId);
+    const firstExchange = first.waitForRequest(request => request.url().endsWith('/api/auth/managed') && request.method() === 'POST');
+    await first.getByRole('button', { name: 'Log in', exact: true }).click();
+    assert.equal((await firstExchange).postDataJSON().browserId, browserId);
+    await first.getByRole('button', { name: 'Log out', exact: true }).click();
+    await expect(first).toHaveURL(origin.origin + '/login');
+    release.resolve();
+    await expect(pending.getByText('This device signed out. Sign in again.')).toBeVisible();
+    assert.equal((await context.request.get(origin.origin + '/api/me')).status(), 401);
+    assert.equal((await otherDevice.request.get(origin.origin + '/api/me')).status(), 200);
+    await first.getByLabel('Email address').fill(credentials.email);
+    await first.getByLabel('Password').fill(password);
+    const nextLogin = first.waitForResponse(response=>response.url().endsWith('/api/auth/managed') && response.request().method()==='POST');
+    await first.getByRole('button', { name: 'Log in', exact: true }).click();
+    assert.equal((await nextLogin).status(),200,'Fresh native sign-in completes after logout without a retry');
+    assert.equal((await context.request.get(origin.origin + '/api/me')).status(),200);
+  } finally {
+    release.resolve();
+    await context.close();
+    await otherDevice.close();
+  }
+}
+
+async function checkBrowserLogoutGeneration() {
+  const credentials = { email: 'browser-logout-generation@example.invalid', password, browserId: randomUUID() };
+  const account = await authFixture.auth.createUser({ email: credentials.email, password });
+  const original = await browser.newContext();
+  let fresh, previous;
+  try {
+    await nativeLogin(original.request, origin.origin, credentials);
+    const predecessor = await original.storageState();
+    await nativeLogin(original.request, origin.origin, credentials);
+    const tenant=authFixture.environment.NEANDER_AUTH_TENANT_ID;
+    const cookieName='daymark.'+tenant+'.session';
+    const originalSession=predecessor.cookies.find(cookie=>cookie.name===cookieName);
+    const rotatedSession=(await original.cookies()).find(cookie=>cookie.name===cookieName);
+    assert.ok(originalSession && rotatedSession);
+    assert.notEqual(rotatedSession.value,originalSession.value,'This fixture must keep a genuinely rotated predecessor');
+    const predecessorId=createHash('sha256').update(originalSession.value).digest('hex');
+    const recoveryIdentifier='daymark.session-issuance:recovery:'+JSON.stringify([tenant,account.uid,predecessorId]);
+    assert.equal((await db.query('select id from verification where identifier=$1',[recoveryIdentifier])).rowCount,1);
+    await delay(1100);
+    await authFixture.auth.revokeRefreshTokens(account.uid);
+    await delay(1100);
+
+    fresh = await browser.newContext({ storageState: predecessor });
+    previous = await browser.newContext({ storageState: predecessor });
+    await nativeLogin({
+      get: fresh.request.get.bind(fresh.request),
+      async post(url, options) {
+        assert.equal((await previous.request.delete(origin.origin + '/api/auth/managed', { headers: { origin: origin.origin } })).status(), 200);
+        return fresh.request.post(url, options);
+      },
+    }, origin.origin, credentials);
+    assert.equal((await previous.request.delete(origin.origin + '/api/auth/managed', { headers: { origin: origin.origin } })).status(), 200);
+    assert.equal((await fresh.request.get(origin.origin + '/api/me')).status(), 200);
+  } finally {
+    await fresh?.close();
+    await previous?.close();
+    await original.close();
+  }
+}
+
+async function checkLogoutThroughAnotherBrowserLease() {
+  const credentials = { email: 'parallel-browser-logout@example.invalid', password, browserId: randomUUID() };
+  await authFixture.auth.createUser({ email: credentials.email, password });
+  const previousChain = await browser.newContext();
+  const logoutChain = await browser.newContext();
+  let rotated, stale;
+  try {
+    await nativeLogin(previousChain.request, origin.origin, credentials);
+    const predecessor = await previousChain.storageState();
+    await nativeLogin(previousChain.request, origin.origin, credentials);
+    await nativeLogin(logoutChain.request, origin.origin, credentials);
+    const signOut = context => context.request.delete(origin.origin + '/api/auth/managed', { headers: { origin: origin.origin } });
+    assert.equal((await signOut(logoutChain)).status(),200);
+    assert.equal((await previousChain.request.get(origin.origin + '/api/me')).status(),401);
+    await delay(1_100);
+    rotated = await browser.newContext({ storageState: predecessor });
+    stale = await browser.newContext({ storageState: predecessor });
+    await nativeLogin(rotated.request, origin.origin, { ...credentials, browserId: randomUUID() });
+    assert.equal((await signOut(stale)).status(),200);
+    assert.equal((await rotated.request.get(origin.origin + '/api/me')).status(),200,
+      'An old predecessor must stop at a logout boundary set through another browser lease');
+  } finally {
+    await stale?.close();
+    await rotated?.close();
+    await previousChain.close();
+    await logoutChain.close();
+  }
+}
+
+async function checkExpiredDeviceConfirmation() {
+  const credentials={email:'expired-device-confirmation@example.invalid',password};
+  const account=await authFixture.auth.createUser(credentials);
+  const devices=[];
+  let context;
+  try {
+    for(let count=0;count<5;count++){
+      const device=await browser.newContext();
+      devices.push(device);
+      await nativeLogin(device.request,origin.origin,credentials);
+    }
+    context=await browser.newContext();
+    const page=await context.newPage();
+    const login=async()=>{
+      await page.getByLabel('Email address').fill(credentials.email);
+      await page.getByLabel('Password').fill(password);
+      await page.getByRole('button',{name:'Log in',exact:true}).click();
+    };
+    await page.goto(origin.origin+'/login');
+    await login();
+    const replace=page.getByRole('button',{name:'Replace oldest session',exact:true});
+    await expect(replace).toBeVisible();
+    const path='**/api/auth/managed';
+    await page.route(path,route=>route.request().method()==='POST'?route.abort('failed'):route.continue());
+    const attempted=page.waitForRequest(req=>req.method()==='POST'&&req.url().endsWith('/api/auth/managed'));
+    await replace.click();
+    const deviceRecoveryId=(await attempted).postDataJSON().deviceRecoveryId;
+    assert.ok(deviceRecoveryId);
+    await expect(page.getByText('Sign-in could not complete. Try again shortly.',{exact:true})).toBeVisible();
+    const savedConfirmation=()=>page.evaluate(()=>JSON.parse(sessionStorage.getItem('daymark.confirmed-device-replacement')??'null')?.id);
+    assert.equal(await savedConfirmation(),deviceRecoveryId);
+    const expired=await db.query("UPDATE verification SET expires_at=(now() AT TIME ZONE 'UTC')-interval '1 second' WHERE id=$1",
+      ['daymark.session-issuance:confirmation:'+createHash('sha256').update(deviceRecoveryId).digest('hex')]);
+    assert.equal(expired.rowCount,1);
+    await db.query('DELETE FROM session WHERE id=(SELECT id FROM session WHERE user_id=$1 ORDER BY updated_at,id LIMIT 1)',[account.uid]);
+    await page.unroute(path);
+    await page.reload();
+    assert.equal(await savedConfirmation(),deviceRecoveryId);
+    const exchange=page.waitForResponse(response=>response.request().method()==='POST'&&response.url().endsWith('/api/auth/managed'));
+    await login();
+    const response=await exchange;
+    assert.equal(response.request().postDataJSON().deviceRecoveryId,deviceRecoveryId);
+    assert.equal(response.status(),401,await response.text());
+    await expect(page.getByText('This device confirmation expired. Log in again.',{exact:true})).toBeVisible();
+    assert.equal(await savedConfirmation(),undefined);
+    await page.getByRole('button',{name:'Log in',exact:true}).click();
+    await page.waitForURL('**/dashboard');
+    assert.equal((await context.request.get(origin.origin+'/api/me')).status(),200);
+  } finally {
+    await context?.close();
+    await Promise.all(devices.map(device=>device.close()));
+  }
+}
+
+async function checkSessionDuringCalendarDisconnect() {
+  const credentials={email:'calendar-session-order@example.invalid',password};
+  const host=await authFixture.auth.createUser(credentials);
+  const device=await browser.newContext();
+  try {
+    await nativeLogin(device.request,origin.origin,credentials);
+    const predecessorState=await device.storageState();
+    const original=(await device.cookies(origin.origin)).find(cookie=>cookie.name.endsWith('.session'));
+    assert.ok(original);
+    const sessionId=createHash('sha256').update(original.value).digest('hex');
+    await db.query(`INSERT INTO google_calendar_request(host_id,session_id,state_hash,verifier_cipher,expires_at)
+      VALUES($1,$2,'fixture-state','fixture-verifier',now()+interval '5 minutes')`,[host.uid,sessionId]);
+    await db.query(`INSERT INTO google_calendar_connection(host_id,id,access_cipher,refresh_cipher,access_expires_at)
+      VALUES($1,$2,'fixture-access','fixture-refresh',now()+interval '5 minutes')`,[host.uid,randomUUID()]);
+    const waitingForHost = async count => {
+      const deadline=Date.now()+5000;
+      while(Date.now()<deadline){
+        await db.query('SELECT pg_stat_clear_snapshot()');
+        const {rows:[row]}=await db.query(`SELECT count(*)::int AS waiting FROM pg_stat_activity
+          WHERE datname=current_database() AND wait_event_type='Lock'
+            AND query LIKE '%from "user"%for no key update%'`);
+        if(row.waiting>=count)return;
+        await delay(25);
+      }
+      assert.fail('Expected the calendar and session operations to serialize on the host');
+    };
+    let logoutCalendar, signIn;
+    await db.query('BEGIN');
+    try {
+      await db.query('SELECT id FROM "user" WHERE id=$1 FOR NO KEY UPDATE',[host.uid]);
+      logoutCalendar=device.request.delete(origin.origin+'/api/settings/google-calendar',{headers:{origin:origin.origin},timeout:10000});
+      await waitingForHost(1);
+      signIn=nativeLogin(device.request,origin.origin,credentials);
+      await waitingForHost(2);
+      await db.query('SELECT host_id FROM google_calendar_request WHERE host_id=$1 FOR UPDATE NOWAIT',[host.uid]);
+    } finally {
+      await db.query('COMMIT');
+      const [disconnected]=await Promise.all([logoutCalendar,signIn]);
+      if(disconnected)assert.equal(disconnected.status(),204);
+    }
+    assert.equal((await device.request.get(origin.origin+'/api/me')).status(),200);
+    assert.equal((await db.query('SELECT id FROM session WHERE id=$1',[sessionId])).rowCount,0);
+    assert.equal((await db.query('SELECT host_id FROM google_calendar_connection WHERE host_id=$1',[host.uid])).rowCount,0);
+    assert.equal((await db.query('SELECT host_id FROM google_calendar_request WHERE host_id=$1',[host.uid])).rowCount,0);
+    await nativeLogin(device.request,origin.origin,credentials);
+    assert.equal((await device.request.get(origin.origin+'/api/me')).status(),200);
+    const predecessor=await browser.newContext({storageState:predecessorState});
+    try {
+      const signedOut=await predecessor.request.delete(origin.origin+'/api/auth/managed',{headers:{origin:origin.origin}});
+      assert.equal(signedOut.status(),200,await signedOut.text());
+      assert.equal((await device.request.get(origin.origin+'/api/me')).status(),401,'Logout with the original cookie revokes the current lease after two rotations');
+    } finally {
+      await predecessor.close();
+    }
+  } finally {
+    await device.close();
+  }
+}
+
 async function checkBookingDuringRename(visitor, booking, replacement) {
   const counts = () => db.query(`SELECT
     (SELECT count(*) FROM booking WHERE host_id=$1) AS bookings,
@@ -244,10 +480,178 @@ try {
     assert.equal((await context.request.get(`${origin.origin}/api/me`)).status(), 401, 'Native account disablement must deny an existing app session');
   } finally { await authFixture.auth.updateUser(DEMO_HOST_ID, { disabled: false }); }
   assert.equal((await context.request.get(`${origin.origin}/api/me`)).status(), 200);
-  await authFixture.auth.revokeRefreshTokens(DEMO_HOST_ID);
-  assert.equal((await context.request.get(`${origin.origin}/api/me`)).status(), 401, 'Native revocation must deny an existing app session');
+  const predecessorState = await context.storageState();
   await nativeLogin(context.request, origin.origin, {email:DEMO_EMAIL,password});
-  assert.equal((await context.request.get(`${origin.origin}/api/me`)).status(), 200, 'A fresh native sign-in must restore access');
+  const sessionCount = async () => (await db.query('SELECT count(*)::int AS count FROM session WHERE user_id=$1', [DEMO_HOST_ID])).rows[0].count;
+  const oldDevice = await browser.newContext();
+  await nativeLogin(oldDevice.request, origin.origin, {email:DEMO_EMAIL,password});
+  const oldCookie = (await oldDevice.cookies(origin.origin)).find(cookie => cookie.name.startsWith('daymark.')&&cookie.name.endsWith('.session'));
+  assert.ok(oldCookie);
+  await db.query("UPDATE session SET updated_at=now()-interval '1 day' WHERE id=$1",[createHash('sha256').update(oldCookie.value).digest('hex')]);
+  for (let count = await sessionCount(); count < 5; count++) {
+    const device = await browser.newContext();
+    try { await nativeLogin(device.request, origin.origin, {email:DEMO_EMAIL,password}); }
+    finally { await device.close(); }
+  }
+  assert.equal(await sessionCount(), 5, 'All lease slots are in use before native revocation');
+  const issuanceIdentifier = 'daymark.session-issuance:' + JSON.stringify([authFixture.runtimeEnvironment.NEANDER_AUTH_TENANT_ID, DEMO_HOST_ID]);
+  const issued = async () => (await db.query('SELECT count(*)::int AS count FROM verification WHERE identifier=$1', [issuanceIdentifier])).rows[0].count;
+  const replacementDevice = await browser.newContext();
+  const retryDevice = await browser.newContext();
+  try {
+    const legacyId = 'legacy-extra-' + randomUUID();
+    await db.query(`INSERT INTO session (id, token, user_id, expires_at, created_at, updated_at)
+      VALUES ($1,$1,$2,now()+interval '1 day',now(),now()-interval '2 days')`,[legacyId,DEMO_HOST_ID]);
+    const refusal = await nativeLogin(replacementDevice.request,origin.origin,{
+      email:DEMO_EMAIL,password,expectedStatus:429,
+    });
+    assert.equal(refusal.code,'DEVICE_LIMIT');
+    assert.equal(refusal.replacementCount,2);
+    assert.equal(await sessionCount(),6);
+    const loginPage = await replacementDevice.newPage();
+    await loginPage.goto(origin.origin+'/login');
+    await loginPage.getByLabel('Email address').fill(DEMO_EMAIL);
+    await loginPage.getByLabel('Password').fill(password);
+    await loginPage.getByRole('button',{name:'Log in',exact:true}).click();
+    const replace = loginPage.getByRole('button',{name:'Replace 2 oldest sessions'});
+    await expect(replace).toBeVisible();
+    const beforeRecovery = await issued();
+    const exchange = Promise.withResolvers();
+    const authRoute = '**/api/auth/managed';
+    await loginPage.route(authRoute, async route => {
+      const request = route.request();
+      const data = request.method() === 'POST' ? request.postDataJSON() : null;
+      if (!data?.deviceRecoveryId) return route.continue();
+      try {
+        const committed = await fetch(request.url(), {
+          method: request.method(), headers: await request.allHeaders(), body: request.postDataBuffer(),
+        });
+        assert.equal(committed.status, 200);
+        await committed.body?.cancel();
+        exchange.resolve(data.deviceRecoveryId);
+      } catch (error) {
+        exchange.reject(error);
+      } finally {
+        await route.abort('failed');
+      }
+    });
+    await replace.click();
+    const deviceRecoveryId = await exchange.promise;
+    assert.ok(deviceRecoveryId);
+    assert.equal((await replacementDevice.request.get(origin.origin+'/api/me')).status(),401);
+    assert.equal(await issued(),beforeRecovery+1);
+    await loginPage.unroute(authRoute);
+    await loginPage.reload();
+    await loginPage.getByLabel('Email address').fill(DEMO_EMAIL);
+    await loginPage.getByLabel('Password').fill(password);
+    await loginPage.getByRole('button',{name:'Log in',exact:true}).click();
+    await loginPage.waitForURL('**/dashboard');
+    assert.equal((await oldDevice.request.get(origin.origin+'/api/me')).status(),401);
+    assert.equal((await db.query('SELECT id FROM session WHERE id=$1',[legacyId])).rowCount,0);
+    assert.equal((await replacementDevice.request.get(origin.origin+'/api/me')).status(),200);
+    await nativeLogin(retryDevice.request,origin.origin,{email:DEMO_EMAIL,password,deviceRecoveryId});
+    assert.equal((await retryDevice.request.get(origin.origin+'/api/me')).status(),200);
+    assert.equal(await issued(),beforeRecovery+1,'Retrying an unseen recovery response reuses its lease');
+    assert.equal(await sessionCount(),5);
+    const leaseCookie = async () => (await retryDevice.cookies(origin.origin))
+      .find(cookie => cookie.name.startsWith('daymark.') && cookie.name.endsWith('.session')).value;
+    const formerLease = await leaseCookie();
+    const formerId = createHash('sha256').update(formerLease).digest('hex');
+    await db.query('DELETE FROM session WHERE id=$1',[formerId]);
+    const recoveryRow = 'daymark.session-issuance:recovery:' + formerId;
+    await db.query("UPDATE verification SET expires_at=(now() AT TIME ZONE 'UTC')-interval '1 second' WHERE id=$1",[recoveryRow]);
+    await db.query('DELETE FROM verification WHERE id=$1 AND expires_at<=now()',[recoveryRow]);
+    const filler = await browser.newContext();
+    try { await nativeLogin(filler.request,origin.origin,{email:DEMO_EMAIL,password}); }
+    finally { await filler.close(); }
+    const liveIds = async () => (await db.query('SELECT id FROM session WHERE user_id=$1 ORDER BY id',[DEMO_HOST_ID])).rows;
+    const beforeStaleRetry = await liveIds();
+    const staleRetry = await nativeLogin(retryDevice.request,origin.origin,{
+      email:DEMO_EMAIL,password,deviceRecoveryId,expectedStatus:429,
+    });
+    assert.equal(staleRetry.code,'DEVICE_RECOVERY_EXPIRED');
+    assert.deepEqual(await liveIds(),beforeStaleRetry);
+    const confirmedAgain = staleRetry.deviceRecoveryId;
+    assert.ok(confirmedAgain && confirmedAgain!==deviceRecoveryId);
+    await nativeLogin(retryDevice.request,origin.origin,{email:DEMO_EMAIL,password,deviceRecoveryId:confirmedAgain});
+    const recoveredLease = await leaseCookie();
+    assert.notEqual(recoveredLease,formerLease);
+    await nativeLogin(retryDevice.request,origin.origin,{email:DEMO_EMAIL,password,deviceRecoveryId:confirmedAgain});
+    assert.equal(await leaseCookie(),recoveredLease);
+    assert.equal(await issued(),beforeRecovery+3);
+    assert.equal(await sessionCount(),5);
+
+    const afterLogout = await browser.newContext();
+    try {
+      const confirmation = await nativeLogin(afterLogout.request,origin.origin,{email:DEMO_EMAIL,password,expectedStatus:429});
+      const outgoingId = createHash('sha256').update(recoveredLease).digest('hex');
+      const otherIds = (await liveIds()).map(row=>row.id).filter(id=>id!==outgoingId);
+      assert.equal(otherIds.length,4);
+      const signOut = () => retryDevice.request.delete(origin.origin+'/api/auth/managed',{headers:{origin:origin.origin},timeout:5000});
+      await db.query('SELECT pg_advisory_lock(hashtextextended($1, 0))', [issuanceIdentifier]);
+      try {
+        const logouts = Promise.all(Array.from({length:8},signOut));
+        await delay(75);
+        await json(await anonymous.request.get(`${origin.origin}/api/public/availability?username=maya-chen&eventSlug=discovery-call&date=${date}&tz=UTC`,{timeout:3000}));
+        for(const failure of await logouts){
+          assert.equal(failure.status(),503);
+          assert.equal(failure.headers()['retry-after'],'1');
+          assert.equal(failure.headers()['set-cookie'],undefined);
+        }
+        assert.equal((await retryDevice.request.get(origin.origin+'/api/me')).status(),200);
+      } finally {
+        await db.query('SELECT pg_advisory_unlock(hashtextextended($1, 0))', [issuanceIdentifier]);
+      }
+      await json(await signOut());
+      await nativeLogin(afterLogout.request,origin.origin,{email:DEMO_EMAIL,password,deviceRecoveryId:confirmation.deviceRecoveryId});
+      assert.equal(await sessionCount(),5);
+      assert.equal((await retryDevice.request.get(origin.origin+'/api/me')).status(),401);
+      const currentIds = (await liveIds()).map(row=>row.id);
+      assert.ok(!currentIds.includes(outgoingId) && otherIds.every(id=>currentIds.includes(id)),
+        'A completed logout frees the slot without evicting any other device');
+    } finally {
+      await afterLogout.close();
+    }
+  } finally {
+    await Promise.all([oldDevice.close(),replacementDevice.close(),retryDevice.close()]);
+  }
+  await checkSessionDuringCalendarDisconnect();
+  await checkExpiredDeviceConfirmation();
+  await checkSignOutDuringFirstSignIn();
+  await checkBrowserLogoutGeneration();
+  await checkLogoutThroughAnotherBrowserLease();
+  for (let count = await issued(); count < 10; count++) {
+    await nativeLogin(context.request, origin.origin, {email:DEMO_EMAIL,password});
+  }
+  assert.equal(await issued(), 10, 'The previous native session exhausted this issuance window');
+  await delay(1100);
+  await authFixture.auth.revokeRefreshTokens(DEMO_HOST_ID);
+  await db.query('UPDATE verification SET created_at=now() WHERE identifier=$1',[issuanceIdentifier]);
+  assert.equal((await context.request.get(`${origin.origin}/api/me`)).status(), 401, 'Native revocation must deny an existing app session');
+  const freshDevice = await browser.newContext();
+  const lostReplacement = await browser.newContext({ storageState: predecessorState });
+  const staleDevice = await browser.newContext({ storageState: predecessorState });
+  try {
+    await db.query('SELECT pg_advisory_lock(hashtextextended($1, 0))', [issuanceIdentifier]);
+    const freshLogin = nativeLogin(freshDevice.request, origin.origin, {email:DEMO_EMAIL,password});
+    try {
+      await delay(100);
+      await json(await anonymous.request.get(`${origin.origin}/api/public/availability?username=maya-chen&eventSlug=discovery-call&date=${date}&tz=UTC`));
+    } finally {
+      await db.query('SELECT pg_advisory_unlock(hashtextextended($1, 0))', [issuanceIdentifier]);
+      await freshLogin;
+    }
+    assert.equal((await freshDevice.request.get(`${origin.origin}/api/me`)).status(), 200, 'A fresh device must recover access even when all previous lease slots were in use');
+    assert.equal(await sessionCount(), 1, 'The five revoked leases are removed');
+    await nativeLogin(lostReplacement.request, origin.origin, {email:DEMO_EMAIL,password});
+    assert.equal((await lostReplacement.request.get(`${origin.origin}/api/me`)).status(), 200, 'A browser with the predecessor cookie must receive a usable lease');
+    assert.equal((await staleDevice.request.delete(origin.origin+'/api/auth/managed',{headers:{origin:origin.origin}})).status(),200);
+    assert.equal((await lostReplacement.request.get(origin.origin+'/api/me')).status(),200);
+  } finally {
+    await freshDevice.close();
+    await lostReplacement.close();
+    await staleDevice.close();
+  }
   assert.equal((await db.query('SELECT id FROM booking WHERE invitee_email=$1', [booking.email])).rowCount, 1, 'A real public booking must survive restart');
   await nativeLogin(anonymous.request, origin.origin, {email:DEMO_EMAIL,password});
   assert.deepEqual(pageErrors, [], 'Seeded product routes must have no browser runtime errors');
