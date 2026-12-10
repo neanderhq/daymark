@@ -51,12 +51,12 @@ jobs:
             ' "$GITHUB_EVENT_PATH" >/dev/null
             PR_NUMBER=$(jq -er '(.workflow_run.pull_requests // []) | if length < 2 then (.[0].number // "") else error("Ambiguous review") end' "$GITHUB_EVENT_PATH")
             if [[ -z "$PR_NUMBER" ]]; then
-              REVIEW_BRANCH=$(jq -er '.workflow_run.head_branch' "$GITHUB_EVENT_PATH")
-              [[ -n "$REVIEW_BRANCH" ]]
-              PR_NUMBER=$(gh api --method GET repos/neanderhq/daymark/pulls \
-                --raw-field "head=neanderhq:$REVIEW_BRANCH" --raw-field state=open --raw-field base=main \
-                --jq '.[] | select(.head.repo.full_name == "neanderhq/daymark") | .number')
-              [[ -n "$PR_NUMBER" ]]
+              REVIEW_BRANCH=$(jq -er '.workflow_run.head_branch // ""' "$GITHUB_EVENT_PATH")
+              if [[ -n "$REVIEW_BRANCH" ]]; then
+                PR_NUMBER=$(gh api --method GET repos/neanderhq/daymark/pulls \
+                  --raw-field "head=neanderhq:$REVIEW_BRANCH" --raw-field state=open --raw-field base=main \
+                  --jq '.[] | select(.head.repo.full_name == "neanderhq/daymark") | .number')
+              fi
             fi
           fi
           if [[ -n "$PR_NUMBER" ]]; then
