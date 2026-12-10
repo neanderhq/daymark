@@ -132,13 +132,27 @@ try {
     finally { await device.close(); }
   }
   assert.equal(await sessionCount(), 5, 'All lease slots are in use before native revocation');
+  const issuanceIdentifier = 'daymark.session-issuance:' + JSON.stringify([authFixture.runtimeEnvironment.NEANDER_AUTH_TENANT_ID, DEMO_HOST_ID]);
+  const issued = async () => (await db.query('SELECT count(*)::int AS count FROM verification WHERE identifier=$1', [issuanceIdentifier])).rows[0].count;
+  for (let count = await issued(); count < 10; count++) {
+    await nativeLogin(context.request, origin.origin, {email:DEMO_EMAIL,password});
+  }
+  assert.equal(await issued(), 10, 'The previous native session exhausted this issuance window');
   await delay(1100);
   await authFixture.auth.revokeRefreshTokens(DEMO_HOST_ID);
   assert.equal((await context.request.get(`${origin.origin}/api/me`)).status(), 401, 'Native revocation must deny an existing app session');
   const freshDevice = await browser.newContext();
   const lostReplacement = await browser.newContext({ storageState: predecessorState });
   try {
-    await nativeLogin(freshDevice.request, origin.origin, {email:DEMO_EMAIL,password});
+    await db.query('SELECT pg_advisory_lock(hashtextextended($1, 0))', [issuanceIdentifier]);
+    const freshLogin = nativeLogin(freshDevice.request, origin.origin, {email:DEMO_EMAIL,password});
+    try {
+      await delay(100);
+      await json(await anonymous.request.get(`${origin.origin}/api/public/availability?username=maya-chen&eventSlug=discovery-call&date=${date}&tz=UTC`));
+    } finally {
+      await db.query('SELECT pg_advisory_unlock(hashtextextended($1, 0))', [issuanceIdentifier]);
+      await freshLogin;
+    }
     assert.equal((await freshDevice.request.get(`${origin.origin}/api/me`)).status(), 200, 'A fresh device must recover access even when all previous lease slots were in use');
     assert.equal(await sessionCount(), 1, 'The five revoked leases are removed');
     await nativeLogin(lostReplacement.request, origin.origin, {email:DEMO_EMAIL,password});

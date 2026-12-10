@@ -1,6 +1,7 @@
 import { createHash, createHmac, randomBytes } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { NextResponse } from "next/server";
-import { and, count, eq, gt, inArray, like, lt, lte, ne, or, sql } from "drizzle-orm";
+import { and, count, eq, gt, gte, inArray, like, lt, lte, ne, or, sql } from "drizzle-orm";
 import { authConfiguration, sessionCookie, sessionCookieName, sessionId, tenantAuth } from "../../../../server/auth";
 import { getDb } from "../../../../server/db";
 import { session as sessions, user, verification } from "../../../../server/auth-schema";
@@ -14,6 +15,18 @@ const issuancePrefix = "daymark.session-issuance:";
 const recoveryPrefix = issuancePrefix + "recovery:";
 const issuanceCleanupLimit = 100;
 const activeLeaseLimit = 5;
+const exchangeBusy = Symbol("exchange busy");
+const exchangeDelays = [25, 50, 75, 100, 150, 200, 250];
+
+async function retryExchange<T>(attempt: () => Promise<T | typeof exchangeBusy>) {
+  let result = await attempt();
+  for (const wait of exchangeDelays) {
+    if (result !== exchangeBusy) break;
+    await delay(wait);
+    result = await attempt();
+  }
+  return result;
+}
 
 function replacementCookie(previousCookie: string, nonce: string) {
   return createHmac("sha256", nonce).update(previousCookie).digest("base64url");
@@ -38,6 +51,10 @@ export async function POST(request: Request) {
     const authenticatedAt = new Date(identity.auth_time * 1000);
     const email = identity.email;
     if (!email || Date.now() / 1000 - identity.auth_time > 300) return Response.json({ error: "Sign in again." }, { status: 401 });
+    const account = await auth.getUser(identity.uid);
+    const revokedBefore = Date.parse(account.tokensValidAfterTime ?? "");
+    if (account.disabled || authenticatedAt.getTime() < revokedBefore) return Response.json({ error: "Sign in again." }, { status: 401 });
+    const revocationCutoff = Number.isFinite(revokedBefore) ? new Date(revokedBefore) : undefined;
     const name = normalizeUserName(input.name ?? identity.name ?? email.split("@")[0]);
     if (!name || !isIanaTimezone(input.timezone)) return Response.json({ error: "Enter a valid name and time zone." }, { status: 400 });
     const tenantId = authConfiguration().tenantId;
@@ -47,19 +64,14 @@ export async function POST(request: Request) {
     const recoveryIdentifier = previousSessionId
       ? recoveryPrefix + JSON.stringify([tenantId, identity.uid, previousSessionId])
       : null;
-    const session = await getDb().transaction(async transaction => {
-      // Serialize exchanges before checking either limit, including first sign-in.
-      await transaction.execute(sql`select pg_advisory_xact_lock(hashtextextended(${identifier}, 0))`);
+    const session = await retryExchange(() => getDb().transaction(async transaction => {
+      const { rows: [lock] } = await transaction.execute<{ acquired: boolean }>(sql`select pg_try_advisory_xact_lock(hashtextextended(${identifier}, 0)) as acquired`);
+      if (!lock.acquired) return exchangeBusy;
       const now = new Date();
       const forUser = eq(sessions.userId, identity.uid);
-      const account = await auth.getUser(identity.uid);
-      const revokedBefore = Date.parse(account.tokensValidAfterTime ?? "");
-      if (account.disabled || authenticatedAt.getTime() < revokedBefore) {
-        throw Object.assign(new Error("Native authentication is no longer valid."), { code: "auth/id-token-revoked" });
-      }
       const expired = lte(sessions.expiresAt, now);
-      const unusable = Number.isFinite(revokedBefore)
-        ? or(expired, lt(sessions.createdAt, new Date(revokedBefore)))
+      const unusable = revocationCutoff
+        ? or(expired, lt(sessions.createdAt, revocationCutoff))
         : expired;
       await transaction.delete(sessions).where(and(forUser, unusable));
 
@@ -79,7 +91,8 @@ export async function POST(request: Request) {
       const otherLeases = previousSessionId ? and(forUser, ne(sessions.id, previousSessionId)) : forUser;
       const [leases] = await transaction.select({ total: count() }).from(sessions).where(otherLeases);
       const [issued] = await transaction.select({ total: count() }).from(verification)
-        .where(and(eq(verification.identifier, identifier), gt(verification.expiresAt, now)));
+        .where(and(eq(verification.identifier, identifier), gt(verification.expiresAt, now),
+          revocationCutoff ? gte(verification.createdAt, revocationCutoff) : undefined));
       if (leases.total >= activeLeaseLimit || issued.total >= issuanceLimit) return null;
 
       const [replaced] = previousSessionId
@@ -123,7 +136,8 @@ export async function POST(request: Request) {
         createdAt: now, updatedAt: now,
       });
       return { cookie, expiresAt };
-    }, { isolationLevel: "read committed" });
+    }, { isolationLevel: "read committed" }));
+    if (session === exchangeBusy) return Response.json({ error: "Sign-in is busy. Try again shortly." }, { status: 503 });
     if (!session) return Response.json({ error: "Too many sessions or recent sign-ins. Sign out on another device or try again later." }, { status: 429 });
     const response = NextResponse.json({ ok: true });
     response.cookies.set(sessionCookieName(), session.cookie, {

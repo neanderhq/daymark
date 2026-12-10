@@ -36,7 +36,7 @@ test('concurrent managed sign-ins respect both per-identity limits', async () =>
   // Model PostgreSQL's transaction lock locally while executing the generated lease queries.
   // SQLite uses one connection, so assert the bound lock keys separately.
   const lockKeys = [];
-  let previous = Promise.resolve();
+  let held = false;
   function querySqlite(query, params) {
     const text = typeof query === 'string' ? query : query.text;
     const statement = sqlite.prepare(text.replace(/\$\d+/g, '?').replace(/\bdefault\b/g, 'null')
@@ -54,20 +54,22 @@ test('concurrent managed sign-ins respect both per-identity limits', async () =>
       const tx = drizzle({ client: { async query(query, params = []) {
         const text = typeof query === 'string' ? query : query.text;
         if (text === 'begin isolation level read committed') return { rows: [] };
-        if (text.startsWith('select pg_advisory_xact_lock(')) {
+        if (text.startsWith('select pg_try_advisory_xact_lock(')) {
           lockKeys.push(params);
-          const waiting = previous;
-          previous = new Promise(resolve => { unlock = resolve; });
-          await waiting;
+          if (held) return { rows: [{ acquired: false }] };
+          held = true;
+          unlock = () => { held = false; };
           sqlite.exec('begin');
+          return { rows: [{ acquired: true }] };
+        }
+        if (text === 'commit' || text === 'rollback') {
+          if (unlock) {
+            sqlite.exec(text);
+            unlock();
+          }
           return { rows: [] };
         }
         assert.ok(unlock, 'The transaction must acquire its lock before accessing lease state');
-        if (text === 'commit' || text === 'rollback') {
-          sqlite.exec(text);
-          unlock();
-          return { rows: [] };
-        }
         return querySqlite(query, params);
       } } });
       return tx.transaction(run, options);
@@ -104,7 +106,8 @@ test('concurrent managed sign-ins respect both per-identity limits', async () =>
       .get(sessionId(cookie.split('=')[1]))?.user_id;
     const batch = async (id, attempts, accepted, cookie) => {
       const results = await Promise.all(Array.from({ length: attempts }, () => exchange(id, cookie)));
-      assert.deepEqual(lockKeys.splice(0), Array.from({ length: attempts }, () => [issuanceKey(id)]));
+      assert.ok(lockKeys.length >= attempts);
+      assert.ok(lockKeys.splice(0).every(([key]) => key === issuanceKey(id)));
       assert.equal(results.filter(result => result.status === 200).length, accepted);
       for (const result of results) {
         if (result.status === 200) assert.ok(result.headers.has('set-cookie'));
@@ -188,7 +191,11 @@ test('concurrent managed sign-ins respect both per-identity limits', async () =>
       const uid = `revoked-host-${withPredecessor}`;
       const [predecessor] = await batch(uid, 5, 5);
       const [revokedCookie] = await batch(uid, 1, 1, predecessor);
+      let installed = revokedCookie;
+      for (let remaining=4; remaining>0; remaining--) [installed] = await batch(uid, 1, 1, installed);
+      assert.equal(issued(uid), 10);
       sqlite.prepare('update session set created_at = ? where user_id = ?').run(expired, uid);
+      sqlite.prepare('update verification set created_at = ? where identifier = ?').run(expired, issuanceKey(uid));
       revocationTimes.set(uid, new Date(Date.now() - 5000).toUTCString());
       assert.equal(active(uid), 5);
       const [current] = await batch(uid, 1, 1, withPredecessor ? predecessor : undefined);
