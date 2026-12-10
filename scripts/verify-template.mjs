@@ -119,7 +119,13 @@ async function checkBrowserLogoutGeneration() {
 
     fresh = await browser.newContext({ storageState: predecessor });
     previous = await browser.newContext({ storageState: predecessor });
-    await nativeLogin(fresh.request, origin.origin, credentials);
+    await nativeLogin({
+      get: fresh.request.get.bind(fresh.request),
+      async post(url, options) {
+        assert.equal((await previous.request.delete(origin.origin + '/api/auth/managed', { headers: { origin: origin.origin } })).status(), 200);
+        return fresh.request.post(url, options);
+      },
+    }, origin.origin, credentials);
     assert.equal((await previous.request.delete(origin.origin + '/api/auth/managed', { headers: { origin: origin.origin } })).status(), 200);
     assert.equal((await fresh.request.get(origin.origin + '/api/me')).status(), 200);
   } finally {

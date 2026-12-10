@@ -194,7 +194,14 @@ export async function POST(request: Request) {
       const previousLogout = storedBinding && storedLogout && storedBinding.createdAt <= storedLogout.createdAt &&
         (!chainLogout || chainLogout.createdAt < storedLogout.createdAt) ? storedLogout : chainLogout;
       const browserLogout = browserScope ? await latestLogout(transaction, tenantId, identity.uid, [browserScope], now) : undefined;
-      if ([previousLogout, browserLogout].some(logout => logout && logout.createdAt >= authenticatedAt)) {
+      const predecessorScope = storedBinding?.identifier.slice(accountBrowserPrefix(accountKey).length);
+      const predecessorGeneration = predecessorScope?.slice(predecessorScope.indexOf(':') + 1);
+      const predecessorRevoked = revocationCutoff && predecessorGeneration &&
+        (predecessorGeneration === 'initial' || Date.parse(predecessorGeneration) < revocationCutoff.getTime());
+      // A revoked browser scope can still report a logout while a new provider login
+      // is in flight. It can end its old leases, but the new scope records its own logout.
+      if ([predecessorRevoked ? undefined : previousLogout, browserLogout]
+        .some(logout => logout && logout.createdAt >= authenticatedAt)) {
         return { kind: "signed-out" as const };
       }
       // Calendar disconnect locks the host before dropping pending authorizations linked to sessions.
