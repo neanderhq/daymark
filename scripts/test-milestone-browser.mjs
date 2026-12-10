@@ -138,6 +138,12 @@ async function historicalMigration() {
   const url = new URL(databaseUrl);
   url.pathname = `/${isolated}`;
   const historical = new Client({ connectionString: url.href, options: '-c timezone=UTC' });
+  const seedCommand = (await readFile('.neander/template.yaml', 'utf8'))
+    .match(/^  command: \[(pnpm, run, db:seed, --initialize)\]$/m)?.[1].split(', ');
+  assert.ok(seedCommand, 'Use the same initialization command as the Neander template');
+  const seedFromManifest = () => exec(seedCommand[0], seedCommand.slice(1), {
+    env: { ...process.env, DATABASE_URL: url.href }, timeout: 30_000,
+  });
   try {
     await historical.connect();
     await migrate(drizzle(historical), { migrationsFolder: schemaDir });
@@ -172,6 +178,7 @@ async function historicalMigration() {
     await assert.rejects(historical.query('UPDATE "user" SET username=$1 WHERE id=$2',
       ['maya-chen', 'legacy-host']), { code: '23505' });
     assert.deepEqual(await seed({ databaseUrl: url.href }), { created: false });
+    assert.match((await seedFromManifest()).stdout, /Scheduling workspace data preserved/);
     assert.equal((await historical.query('SELECT id FROM "user" WHERE id=$1', [DEMO_HOST_ID])).rowCount, 0);
     // A workspace fixture restored after migration can have a profile without its seed marker.
     await historical.query('INSERT INTO "user" (id,name,email,username) VALUES ($1,$2,$3,$4)',
@@ -197,11 +204,11 @@ async function historicalMigration() {
     await migrate(drizzle(older), { migrationsFolder: schemaDir });
     await migrate(drizzle(older), { migrationsFolder: 'drizzle' });
     assert.deepEqual(await seed({ databaseUrl: url.href }), { created: false });
-    assert.deepEqual(await seed({ databaseUrl: url.href, initialize: true }), { created: true });
+    assert.match((await seedFromManifest()).stdout, /Fictional scheduling workspace initialized/);
     assert.deepEqual((await older.query('SELECT username FROM "user" WHERE id=$1', [DEMO_HOST_ID])).rows,
       [{ username: 'maya-chen' }]);
     await older.query('DELETE FROM "user" WHERE id=$1', [DEMO_HOST_ID]);
-    assert.deepEqual(await seed({ databaseUrl: url.href, initialize: true }), { created: false });
+    assert.match((await seedFromManifest()).stdout, /Scheduling workspace data preserved/);
   } finally {
     await older.end();
     await db.query(`DROP DATABASE "${unseeded}"`);

@@ -26,9 +26,10 @@ export async function seed({ databaseUrl, initialize = false }) {
     await client.query('BEGIN');
     await client.query("SELECT pg_advisory_xact_lock(hashtext('template-calendly-seed-v1'))");
     const existingHost = await client.query('SELECT id FROM "user" WHERE id=$1', [DEMO_HOST_ID]);
-    if (!initialize && !existingHost.rowCount) {
+    const existingUsers = await client.query('SELECT 1 FROM "user" LIMIT 1');
+    if (!existingHost.rowCount && (!initialize || existingUsers.rowCount)) {
       // A legacy database can lack both the profile and the seed marker.
-      // Only Neander's explicit first-seed command or a fresh test can initialize it.
+      // Initialization requires an explicit first-seed command and an empty workspace.
       await client.query('COMMIT');
       return { created: false };
     }
