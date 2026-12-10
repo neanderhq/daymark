@@ -49,7 +49,12 @@ test('concurrent managed sign-ins respect both per-identity limits', async () =>
     const statement = sqlite.prepare(text.replace(/\$\d+/g, '?').replace(/\bdefault\b/g, 'null').replace(/::text\b/g,'')
       .replace(' for update skip locked', '').replace(' for no key update', ''));
     statement.setReturnArrays(query.rowMode === 'array');
-    return { rows: statement.all(...params.map(value => typeof value === 'boolean' ? Number(value) : value)) };
+    const rows = statement.all(...params.map(value => typeof value === 'boolean' ? Number(value) : value));
+    if (text.startsWith('select "created_at", "expires_at" from "verification"')) {
+      // Model the PostgreSQL driver's text for timestamps without a time zone.
+      return { rows: rows.map(row => row.map(value => value.replace('T',' ').replace(/Z$/,''))) };
+    }
+    return { rows };
   }
   const direct = drizzle({ client: { async query(query, params = []) {
     return querySqlite(query, params);
@@ -210,6 +215,16 @@ test('concurrent managed sign-ins respect both per-identity limits', async () =>
     assert.equal(delayed.headers.get('set-cookie'),null);
     assert.equal(active('successor-first'),0);
     assert.deepEqual(lockKeys.splice(0),[[issuanceKey('successor-first')],[issuanceKey('successor-first')]]);
+    const laterAuthentication=Math.floor(Date.now()/1000)+1;
+    const newExchange=await exchange('successor-first',olderCookie,undefined,laterAuthentication);
+    assert.equal(newExchange.status,200);
+    const refreshedCookie=responseCookie(newExchange);
+    const delayedAfterRefresh=await exchange('successor-first',olderCookie,undefined,laterAuthentication-3);
+    assert.equal(delayedAfterRefresh.status,401);
+    assert.equal(delayedAfterRefresh.headers.get('set-cookie'),null);
+    assert.equal(leaseOwner(refreshedCookie),'successor-first');
+    assert.equal(active('successor-first'),1);
+    lockKeys.splice(0);
 
     const [original]=await batch('double-rotation',1,1);
     const [intermediate]=await batch('double-rotation',1,1,original);

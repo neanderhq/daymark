@@ -82,14 +82,26 @@ async function relatedSessionIds(transaction: DbTransaction, tenantId: string, u
   return rows.map(row=>row.id);
 }
 
-async function endedBeforeExchange(transaction: DbTransaction, tenantId: string, userId: string, id: string, authenticatedAt: Date, now: Date) {
-  const related=await relatedSessionIds(transaction,tenantId,userId,id,now);
-  const [signedOut] = await transaction.select({ id: verification.id }).from(verification).where(and(
-    inArray(verification.id,related.map(leaseId=>logoutKey(tenantId,leaseId))),
-    eq(verification.identifier, logoutPrefix + JSON.stringify([tenantId,userId])), gt(verification.expiresAt, now),
-    gte(verification.createdAt, authenticatedAt),
-  )).limit(1);
-  return Boolean(signedOut);
+async function latestLogout(transaction: DbTransaction, tenantId: string, userId: string, related: string[], now: Date) {
+  const [logout] = await transaction.select({ createdAt: verification.createdAt, expiresAt: verification.expiresAt })
+    .from(verification).where(and(
+      inArray(verification.id, related.map(leaseId => logoutKey(tenantId, leaseId))),
+      eq(verification.identifier, logoutPrefix + JSON.stringify([tenantId, userId])),
+      gt(verification.expiresAt, now),
+    )).orderBy(desc(verification.createdAt)).limit(1);
+  return logout;
+}
+
+async function recordLogout(transaction: DbTransaction, tenantId: string, userId: string,
+  leases: Iterable<string>, createdAt: Date, expiresAt: Date) {
+  const identifier = logoutPrefix + JSON.stringify([tenantId, userId]);
+  await transaction.insert(verification).values([...leases].map(id => ({
+    id: logoutKey(tenantId, id), identifier, value: "signed-out",
+    expiresAt, createdAt, updatedAt: createdAt,
+  }))).onConflictDoUpdate({
+    target: verification.id, set: { createdAt, expiresAt, updatedAt: createdAt },
+    setWhere: and(eq(verification.identifier, identifier), lt(verification.createdAt, createdAt)),
+  });
 }
 
 async function findSuccessor(database: DbTransaction | ReturnType<typeof getDb>, tenantId: string, id: string, now: Date) {
@@ -140,7 +152,9 @@ export async function POST(request: Request) {
     const session = await retryExchange(() => getDb().transaction(async (transaction) => {
       if (!await tryIssuanceLock(transaction, identifier)) return exchangeBusy;
       const now = new Date();
-      if (previousSessionId && await endedBeforeExchange(transaction, tenantId, identity.uid, previousSessionId, authenticatedAt, now)) {
+      const related = previousSessionId ? await relatedSessionIds(transaction, tenantId, identity.uid, previousSessionId, now) : [];
+      const previousLogout = related.length ? await latestLogout(transaction, tenantId, identity.uid, related, now) : undefined;
+      if (previousLogout && previousLogout.createdAt >= authenticatedAt) {
         return { kind: "signed-out" as const };
       }
       // Calendar disconnect locks the host before dropping pending authorizations linked to sessions.
@@ -170,7 +184,9 @@ export async function POST(request: Request) {
         if (recovery) {
           const cookie = replacementCookie(recoveryProof, recovery.nonce);
           const recoveredId = sessionId(cookie);
-          if (await endedBeforeExchange(transaction, tenantId, identity.uid, recoveredId, authenticatedAt, now)) {
+          const recovered = await relatedSessionIds(transaction, tenantId, identity.uid, recoveredId, now);
+          const recoveredLogout = await latestLogout(transaction, tenantId, identity.uid, recovered, now);
+          if (recoveredLogout && recoveredLogout.createdAt >= authenticatedAt) {
             return { kind: "signed-out" as const };
           }
           const [lease] = await transaction.select({ expiresAt: sessions.expiresAt }).from(sessions)
@@ -185,8 +201,7 @@ export async function POST(request: Request) {
       if (previousSessionId) {
         // A confirmed device replacement can rotate the predecessor while
         // saving recovery only under the device ID.
-        const successors = (await relatedSessionIds(transaction, tenantId, identity.uid, previousSessionId, now))
-          .filter((id) => id !== previousSessionId);
+        const successors = related.filter((id) => id !== previousSessionId);
         if (successors.length) {
           const [replacement] = await transaction.select({ id: sessions.id }).from(sessions)
             .where(and(forUser, inArray(sessions.id, successors))).limit(1);
@@ -272,6 +287,11 @@ export async function POST(request: Request) {
         expiresAt, updatedAt: now,
       });
       if (previousSessionId && predecessorOwned) {
+        if (previousLogout) {
+          // Preserve the last logout before the predecessor starts pointing to a new lease.
+          await recordLogout(transaction, tenantId, identity.uid, [previousSessionId],
+            previousLogout.createdAt, previousLogout.expiresAt);
+        }
         await transaction.insert(verification).values({
           id: successorKey(tenantId, previousSessionId), identifier: successorPrefix + identity.uid, value: id,
           expiresAt, createdAt: now, updatedAt: now,
@@ -344,11 +364,8 @@ export async function DELETE(request: Request) {
         const ended = await transaction.delete(sessions).where(and(inArray(sessions.id, related), eq(sessions.userId, userId)))
           .returning({id:sessions.id});
         // Older cookies reach the ended lease through the existing rotation records.
-        const fenced=new Set([id,...ended.map(lease=>lease.id)]);
-        await transaction.insert(verification).values([...fenced].map(leaseId => ({
-          id: logoutKey(tenantId, leaseId), identifier: logoutPrefix + JSON.stringify([tenantId, userId]),
-          value: "signed-out", expiresAt: new Date(now.getTime() + issuanceWindow), createdAt: now, updatedAt: now,
-        }))).onConflictDoNothing();
+        const fenced = new Set([id, ...ended.map(lease => lease.id)]);
+        await recordLogout(transaction, tenantId, userId, fenced, now, new Date(now.getTime() + issuanceWindow));
         return true;
       }));
       if (removed === exchangeBusy) {
