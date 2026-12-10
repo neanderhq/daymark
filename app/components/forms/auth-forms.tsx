@@ -81,18 +81,16 @@ export function LoginForm() {
     try {
       const values = new FormData(event.currentTarget);
       const replaceDevice = (event.nativeEvent as SubmitEvent).submitter?.getAttribute("name") === "replace-device";
-      if (replaceDevice) recoveryId.current ??= crypto.randomUUID();
       const result = await authClient.signIn.email({
         email: String(values.get("email")).trim().toLowerCase(),
         password: String(values.get("password")),
         deviceRecoveryId: replaceDevice ? recoveryId.current ?? undefined : undefined,
       });
       if (result.error) {
-        if (result.error.code === "DEVICE_RECOVERY_EXPIRED") {
-          recoveryId.current = null;
-          setReplacementCount(result.error.replacementCount ?? 1);
-        } else if (result.error.code === "DEVICE_LIMIT") setReplacementCount(result.error.replacementCount ?? 1);
-        else if (!replaceDevice) setReplacementCount(0);
+        if (result.error.code === "DEVICE_RECOVERY_EXPIRED" || result.error.code === "DEVICE_LIMIT") {
+          recoveryId.current = result.error.deviceRecoveryId ?? null;
+          setReplacementCount(recoveryId.current ? result.error.replacementCount ?? 1 : 0);
+        } else if (!replaceDevice) clearRecovery();
         setError(result.error.message || "We couldn’t sign you in. Please try again.");
         return;
       }

@@ -1,7 +1,7 @@
-import { createHmac, randomBytes } from "node:crypto";
+import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { NextResponse } from "next/server";
-import { and, count, desc, eq, gt, gte, inArray, like, lt, lte, ne, or, sql } from "drizzle-orm";
+import { and, count, desc, eq, gt, gte, inArray, like, lt, lte, ne, notInArray, or, sql } from "drizzle-orm";
 import { authConfiguration, sessionCookie, sessionCookieName, sessionId, tenantAuth } from "../../../../server/auth";
 import { getDb } from "../../../../server/db";
 import { session as sessions, user, verification } from "../../../../server/auth-schema";
@@ -14,6 +14,7 @@ const issuanceWindow = 5 * 60 * 1000;
 const issuanceLimit = 10;
 const issuancePrefix = "daymark.session-issuance:";
 const recoveryPrefix = issuancePrefix + "recovery:";
+const confirmationPrefix = issuancePrefix + "confirmation:";
 const issuanceCleanupLimit = 100;
 const activeLeaseLimit = 5;
 const exchangeBusy = Symbol("exchange busy");
@@ -63,7 +64,9 @@ export async function POST(request: Request) {
     const name = normalizeUserName(input.name ?? identity.name ?? email.split("@")[0]);
     if (!name || !isIanaTimezone(input.timezone)) return Response.json({ error: "Enter a valid name and time zone." }, { status: 400 });
     const tenantId = authConfiguration().tenantId;
-    const identifier = issuancePrefix + JSON.stringify([tenantId, identity.uid]);
+    const accountKey = JSON.stringify([tenantId, identity.uid]);
+    const identifier = issuancePrefix + accountKey;
+    const confirmationIdentifier = confirmationPrefix + accountKey;
     const previousCookie = sessionCookie(request.headers);
     const previousSessionId = previousCookie ? sessionId(previousCookie) : null;
     const recoveryProof = deviceId ? `device:${deviceId}` : previousCookie;
@@ -106,8 +109,24 @@ export async function POST(request: Request) {
           ) : undefined));
       if (issued.total >= issuanceLimit) return null;
       const replacementCount = Math.max(0, leases.total + 1 - activeLeaseLimit);
-      if (replacementCount && (!deviceId || staleRecovery)) {
-        return { kind: "device-limit" as const, replacementCount, staleRecovery };
+      const [confirmation] = deviceId && !staleRecovery
+        ? await transaction.delete(verification).where(and(
+          eq(verification.id, confirmationPrefix + sessionId(deviceId)),
+          eq(verification.identifier, confirmationIdentifier), gt(verification.expiresAt, now),
+        )).returning({ replacementCount: verification.value })
+        : [];
+      if (replacementCount && confirmation?.replacementCount !== String(replacementCount)) {
+        const current = transaction.select({ id: verification.id }).from(verification)
+          .where(and(eq(verification.identifier, confirmationIdentifier), gt(verification.expiresAt, now)))
+          .orderBy(desc(verification.createdAt), desc(verification.id)).limit(activeLeaseLimit - 1);
+        await transaction.delete(verification).where(and(eq(verification.identifier, confirmationIdentifier), notInArray(verification.id, current)));
+        const deviceRecoveryId = randomUUID();
+        await transaction.insert(verification).values({
+          id: confirmationPrefix + sessionId(deviceRecoveryId), identifier: confirmationIdentifier,
+          value: String(replacementCount), expiresAt: new Date(now.getTime() + issuanceWindow),
+          createdAt: now, updatedAt: now,
+        });
+        return { kind: "device-limit" as const, replacementCount, staleRecovery: Boolean(deviceId), deviceRecoveryId };
       }
 
       const oldest = replacementCount
@@ -178,6 +197,7 @@ export async function POST(request: Request) {
       return Response.json({
         code: session.staleRecovery ? "DEVICE_RECOVERY_EXPIRED" : "DEVICE_LIMIT",
         replacementCount: session.replacementCount,
+        deviceRecoveryId: session.deviceRecoveryId,
         error: session.staleRecovery
           ? `Your previous replacement has ended. Confirm again to replace the ${oldest}.`
           : `Sign out on another device or replace the ${oldest}.`,
