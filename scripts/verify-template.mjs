@@ -123,10 +123,30 @@ try {
     assert.equal((await context.request.get(`${origin.origin}/api/me`)).status(), 401, 'Native account disablement must deny an existing app session');
   } finally { await authFixture.auth.updateUser(DEMO_HOST_ID, { disabled: false }); }
   assert.equal((await context.request.get(`${origin.origin}/api/me`)).status(), 200);
+  const predecessorState = await context.storageState();
+  await nativeLogin(context.request, origin.origin, {email:DEMO_EMAIL,password});
+  const sessionCount = async () => (await db.query('SELECT count(*)::int AS count FROM session WHERE user_id=$1', [DEMO_HOST_ID])).rows[0].count;
+  for (let count = await sessionCount(); count < 5; count++) {
+    const device = await browser.newContext();
+    try { await nativeLogin(device.request, origin.origin, {email:DEMO_EMAIL,password}); }
+    finally { await device.close(); }
+  }
+  assert.equal(await sessionCount(), 5, 'All lease slots are in use before native revocation');
+  await delay(1100);
   await authFixture.auth.revokeRefreshTokens(DEMO_HOST_ID);
   assert.equal((await context.request.get(`${origin.origin}/api/me`)).status(), 401, 'Native revocation must deny an existing app session');
-  await nativeLogin(context.request, origin.origin, {email:DEMO_EMAIL,password});
-  assert.equal((await context.request.get(`${origin.origin}/api/me`)).status(), 200, 'A fresh native sign-in must restore access');
+  const freshDevice = await browser.newContext();
+  const lostReplacement = await browser.newContext({ storageState: predecessorState });
+  try {
+    await nativeLogin(freshDevice.request, origin.origin, {email:DEMO_EMAIL,password});
+    assert.equal((await freshDevice.request.get(`${origin.origin}/api/me`)).status(), 200, 'A fresh device must recover access even when all previous lease slots were in use');
+    assert.equal(await sessionCount(), 1, 'The five revoked leases are removed');
+    await nativeLogin(lostReplacement.request, origin.origin, {email:DEMO_EMAIL,password});
+    assert.equal((await lostReplacement.request.get(`${origin.origin}/api/me`)).status(), 200, 'A browser with the predecessor cookie must receive a usable lease');
+  } finally {
+    await freshDevice.close();
+    await lostReplacement.close();
+  }
   assert.equal((await db.query('SELECT id FROM booking WHERE invitee_email=$1', [booking.email])).rowCount, 1, 'A real public booking must survive restart');
   await nativeLogin(anonymous.request, origin.origin, {email:DEMO_EMAIL,password});
   assert.deepEqual(pageErrors, [], 'Seeded product routes must have no browser runtime errors');

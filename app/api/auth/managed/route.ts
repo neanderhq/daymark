@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { NextResponse } from "next/server";
-import { and, count, eq, gt, inArray, like, lte, ne, sql } from "drizzle-orm";
+import { and, count, eq, gt, inArray, like, lt, lte, ne, or, sql } from "drizzle-orm";
 import { authConfiguration, sessionCookie, sessionCookieName, sessionId, tenantAuth } from "../../../../server/auth";
 import { getDb } from "../../../../server/db";
 import { session as sessions, user, verification } from "../../../../server/auth-schema";
@@ -33,7 +33,9 @@ export async function POST(request: Request) {
   const input = await request.json().catch(() => null);
   if (!input || typeof input.idToken !== "string" || input.idToken.length > 20000) return Response.json({ error: "Sign in again." }, { status: 400 });
   try {
-    const identity = await tenantAuth().verifyIdToken(input.idToken, true);
+    const auth = tenantAuth();
+    const identity = await auth.verifyIdToken(input.idToken, true);
+    const authenticatedAt = new Date(identity.auth_time * 1000);
     const email = identity.email;
     if (!email || Date.now() / 1000 - identity.auth_time > 300) return Response.json({ error: "Sign in again." }, { status: 401 });
     const name = normalizeUserName(input.name ?? identity.name ?? email.split("@")[0]);
@@ -50,7 +52,16 @@ export async function POST(request: Request) {
       await transaction.execute(sql`select pg_advisory_xact_lock(hashtextextended(${identifier}, 0))`);
       const now = new Date();
       const forUser = eq(sessions.userId, identity.uid);
-      await transaction.delete(sessions).where(and(forUser, lte(sessions.expiresAt, now)));
+      const account = await auth.getUser(identity.uid);
+      const revokedBefore = Date.parse(account.tokensValidAfterTime ?? "");
+      if (account.disabled || authenticatedAt.getTime() < revokedBefore) {
+        throw Object.assign(new Error("Native authentication is no longer valid."), { code: "auth/id-token-revoked" });
+      }
+      const expired = lte(sessions.expiresAt, now);
+      const unusable = Number.isFinite(revokedBefore)
+        ? or(expired, lt(sessions.createdAt, new Date(revokedBefore)))
+        : expired;
+      await transaction.delete(sessions).where(and(forUser, unusable));
 
       // A browser that missed the replacement response can retrieve the same live lease.
       if (previousCookie && recoveryIdentifier) {
@@ -96,7 +107,7 @@ export async function POST(request: Request) {
       const expiresAt = new Date(now.getTime() + expiresIn);
       // Preserve the native authentication time used by session revocation checks.
       await transaction.insert(sessions).values({
-        id, token: id, userId: identity.uid, createdAt: new Date(identity.auth_time * 1000),
+        id, token: id, userId: identity.uid, createdAt: authenticatedAt,
         expiresAt, updatedAt: now,
       });
       if (replaced && recoveryIdentifier) {
@@ -122,7 +133,7 @@ export async function POST(request: Request) {
     return response;
   } catch (error) {
     const code = (error as { code?: string }).code ?? "unavailable";
-    const invalid = ["auth/argument-error", "auth/invalid-id-token", "auth/id-token-expired", "auth/id-token-revoked", "auth/user-disabled", "auth/tenant-id-mismatch"].includes(code);
+    const invalid = ["auth/argument-error", "auth/invalid-id-token", "auth/id-token-expired", "auth/id-token-revoked", "auth/user-disabled", "auth/user-not-found", "auth/tenant-id-mismatch"].includes(code);
     console.error("Managed sign-in failed", { code });
     return Response.json({ error: invalid ? "Sign in again." : "Managed sign-in is unavailable. Try again shortly." }, { status: invalid ? 401 : 503 });
   }

@@ -8,11 +8,12 @@ import { drizzle } from 'drizzle-orm/node-postgres';
 const tenantId = 'fictional-tenant';
 const origin = 'http://daymark.example.invalid';
 let database;
+const revocationTimes = new Map();
 
 export function getDb() { return database; }
 export function authConfiguration() { return { tenantId }; }
 export function tenantAuth() {
-  return { verifyIdToken: async token => {
+  return { getUser: async uid => ({ tokensValidAfterTime: revocationTimes.get(uid) }), verifyIdToken: async token => {
     const { uid } = JSON.parse(token);
     return { uid, email: uid + '@example.invalid', auth_time: Math.floor(Date.now() / 1000) };
   } };
@@ -182,7 +183,22 @@ test('concurrent managed sign-ins respect both per-identity limits', async () =>
     assert.equal(issued('host-one'), 2);
     assert.equal(issued('host-two'), 1);
     assert.equal(sqlite.prepare('select count(*) as total from verification where id = ?').get('other-purpose').total, 1);
+
+    for (const withPredecessor of [false, true]) {
+      const uid = `revoked-host-${withPredecessor}`;
+      const [predecessor] = await batch(uid, 5, 5);
+      const [revokedCookie] = await batch(uid, 1, 1, predecessor);
+      sqlite.prepare('update session set created_at = ? where user_id = ?').run(expired, uid);
+      revocationTimes.set(uid, new Date(Date.now() - 5000).toUTCString());
+      assert.equal(active(uid), 5);
+      const [current] = await batch(uid, 1, 1, withPredecessor ? predecessor : undefined);
+      assert.notEqual(current, revokedCookie);
+      assert.equal(leaseOwner(current), uid);
+      assert.equal(leaseOwner(revokedCookie), undefined);
+      assert.equal(active(uid), 1);
+    }
   } finally {
+    revocationTimes.clear();
     hooks.deregister();
     if (priorOrigin === undefined) delete process.env.DAYMARK_APP_URL;
     else process.env.DAYMARK_APP_URL = priorOrigin;
