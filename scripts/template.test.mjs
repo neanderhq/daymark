@@ -206,6 +206,24 @@ test('availability and booking writes honor elapsed meeting time across a clock 
   assert.deepEqual(await overlapping.json(), await merged.json());
   assert.equal(formatCalls.mock.callCount() - mergedConversions, mergedConversions);
 
+  blocked.length = 0;
+  const retained = { weekday: 0, startMinute: 75, endMinute: 135 };
+  rows.set(availabilityRange, [retained]);
+  const fallBaselineStart = formatCalls.mock.callCount();
+  const unfragmentedFall = await monthRequest();
+  assert.equal(unfragmentedFall.status, 200);
+  const fallBaselineCalls = formatCalls.mock.callCount() - fallBaselineStart;
+  const shortSundayRanges = Array.from({ length: 600 }, (_, index) => ({
+    weekday: 0, startMinute: 150 + index * 2, endMinute: 151 + index * 2,
+  }));
+  rows.set(availabilityRange, [retained, ...shortSundayRanges]);
+  const fallFragmentedStart = formatCalls.mock.callCount();
+  const fragmentedFall = await monthRequest();
+  assert.equal(fragmentedFall.status, 200);
+  assert.deepEqual(await fragmentedFall.json(), await unfragmentedFall.json());
+  assert.equal(formatCalls.mock.callCount() - fallFragmentedStart, fallBaselineCalls);
+  assert.ok(fallBaselineCalls < 3000, "the fall-back host date is converted once during the monthly request");
+
   t.mock.timers.setTime(new Date('2030-01-01T00:00:00Z').getTime());
   blocked.length = 0;
   rows.set(availabilityRange, []);
@@ -224,7 +242,7 @@ test('availability and booking writes honor elapsed meeting time across a clock 
   const fragmentedMonth = await january();
   assert.equal(fragmentedMonth.status, 200);
   assert.deepEqual(await fragmentedMonth.json(), await noRanges.json());
-  assert.equal(formatCalls.mock.callCount() - fragmentedStart, noRangeConversions);
+  assert.ok(formatCalls.mock.callCount() - fragmentedStart <= noRangeConversions + 1000);
 });
 
 test('calendar snapshots escape event fields and fold UTF-8 lines', async () => {

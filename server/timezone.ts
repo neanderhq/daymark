@@ -186,29 +186,69 @@ export function zonedWallTimeToUtc(
   return new Date(after * 60_000);
 }
 
+const minuteMs = 60_000;
+type WallSegment = { startUtc: number; startMinute: number; endMinute: number };
+
+function wallSegments(date: string, timezone: string): WallSegment[] {
+  const start = zonedWallTimeToUtc(date, 0, timezone, "earliest");
+  if (!start) return [];
+  const end = zonedWallTimeToUtc(addDaysToDateString(date, 1), 0, timezone, "latest");
+  if (!end || start >= end) return [];
+  if (end.getTime() - start.getTime() === 1440 * minuteMs) {
+    return [{ startUtc: start.getTime(), startMinute: 0, endMinute: 1440 }];
+  }
+
+  const segments: WallSegment[] = [];
+  for (let time = start.getTime(); time < end.getTime(); time += minuteMs) {
+    const wall = readZonedWallTime(new Date(time), timezone);
+    if (formatDateParts(wall.year, wall.month, wall.day) !== date) continue;
+    const minute = wall.hour * 60 + wall.minute;
+    const previous = segments.at(-1);
+    if (previous?.endMinute === minute && previous.startUtc + (minute - previous.startMinute) * minuteMs === time) {
+      previous.endMinute++;
+    } else {
+      segments.push({ startUtc: time, startMinute: minute, endMinute: minute + 1 });
+    }
+  }
+  return segments;
+}
+
+export function createZonedWallCalendar(timezone: string) {
+  const dates = new Map<string, WallSegment[]>();
+  function day(date: string) {
+    let segments = dates.get(date);
+    if (!segments) {
+      segments = wallSegments(date, timezone);
+      dates.set(date, segments);
+    }
+    return segments;
+  }
+
+  return {
+    start(date: string, minute: number) {
+      const segment = day(date).find(part => part.startMinute <= minute && minute < part.endMinute);
+      return segment ? new Date(segment.startUtc + (minute - segment.startMinute) * minuteMs) : null;
+    },
+    intervals(date: string, startMinute: number, endMinute: number) {
+      const intervals: { start: Date; end: Date }[] = [];
+      for (const segment of day(date)) {
+        const from = Math.max(startMinute, segment.startMinute);
+        const to = Math.min(endMinute, segment.endMinute);
+        if (from >= to) continue;
+        const start = segment.startUtc + (from - segment.startMinute) * minuteMs;
+        const end = new Date(segment.startUtc + (to - segment.startMinute) * minuteMs);
+        const previous = intervals.at(-1);
+        if (previous?.end.getTime() === start) previous.end = end;
+        else intervals.push({ start: new Date(start), end });
+      }
+      return intervals;
+    },
+  };
+}
+
 /** Return the actual instants covered by a local interval, including both occurrences during a fold. */
 export function zonedWallTimeIntervals(date: string, startMinute: number, endMinute: number, timezone: string) {
-  const start = zonedWallTimeToUtc(date, startMinute, timezone, "earliest");
-  const end = endMinute === 1440
-    ? zonedWallTimeToUtc(addDaysToDateString(date, 1), 0, timezone, "latest")
-    : zonedWallTimeToUtc(date, endMinute, timezone, "latest");
-  if (!start || !end || start >= end) return [];
-  const minuteMs = 60_000;
-  if (end.getTime() - start.getTime() === (endMinute - startMinute) * minuteMs) return [{ start, end }];
-
-  // On a transition day the ordinary duration shortcut may include unrelated wall times.
-  const intervals: { start: Date; end: Date }[] = [];
-  for (let time = start.getTime(); time < end.getTime(); time += minuteMs) {
-    const instant = new Date(time);
-    const wall = readZonedWallTime(instant, timezone);
-    const wallMinute = wall.hour * 60 + wall.minute;
-    if (formatDateParts(wall.year, wall.month, wall.day) !== date || wallMinute < startMinute || wallMinute >= endMinute) continue;
-    const afterMinute = new Date(time + minuteMs);
-    const previous = intervals.at(-1);
-    if (previous?.end.getTime() === time) previous.end = afterMinute;
-    else intervals.push({ start: instant, end: afterMinute });
-  }
-  return intervals;
+  return createZonedWallCalendar(timezone).intervals(date, startMinute, endMinute);
 }
 
 export function formatInstant(instant: Date, timezone: string): string {
