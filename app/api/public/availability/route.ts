@@ -8,7 +8,7 @@ import { invalidSlugMessage, invalidTimezoneMessage, normalizeSlug } from "../..
 import { getPublicEvent, retiredUsernameMessage } from "../../../../server/public-usernames";
 import { getAvailableSlots } from "../../../../server/slots";
 import { booking } from "../../../../server/schema";
-import { isIanaTimezone } from "../../../../server/timezone";
+import { createZonedWallCalendar, isIanaTimezone } from "../../../../server/timezone";
 
 export async function GET(request: Request) {
   const query = new URL(request.url).searchParams;
@@ -75,9 +75,11 @@ export async function GET(request: Request) {
 
   try {
     const busyTimes = await googleBusyForDates(host.id, dates);
+    const hostCalendar = createZonedWallCalendar(host.timezone);
     const payload = await availabilityPayload(dates, query.has("month"), date => getAvailableSlots({
       hostId: host.id,
       hostTimezone: host.timezone,
+      hostCalendar,
       durationMinutes,
       date,
       timezone,
