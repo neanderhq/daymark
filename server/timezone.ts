@@ -123,6 +123,8 @@ export function addDaysToDateString(date: string, days: number): string {
   return formatDateParts(parsed.getUTCFullYear(), parsed.getUTCMonth() + 1, parsed.getUTCDate());
 }
 
+const minuteMs = 60_000;
+
 // Starts skip gaps and use the first occurrence of a repeated time. Range
 // boundaries in a gap snap to the transition, so skipped minutes have no extent.
 export function zonedWallTimeToUtc(
@@ -142,14 +144,18 @@ export function zonedWallTimeToUtc(
     return null;
   }
 
+  return wallTimestampToUtc(dateTimestamp + minuteOfDay * minuteMs, timezone, boundary);
+}
+
+function wallTimestampToUtc(wallTimeAsUtc: number, timezone: string, boundary?: "earliest" | "latest"): Date | null {
+  const wallTime = new Date(wallTimeAsUtc);
   const expected = {
-    year: new Date(dateTimestamp).getUTCFullYear(),
-    month: new Date(dateTimestamp).getUTCMonth() + 1,
-    day: new Date(dateTimestamp).getUTCDate(),
-    hour: Math.floor(minuteOfDay / 60),
-    minute: minuteOfDay % 60,
+    year: wallTime.getUTCFullYear(),
+    month: wallTime.getUTCMonth() + 1,
+    day: wallTime.getUTCDate(),
+    hour: wallTime.getUTCHours(),
+    minute: wallTime.getUTCMinutes(),
   };
-  const wallTimeAsUtc = Date.UTC(expected.year, expected.month - 1, expected.day, expected.hour, expected.minute);
   const firstOffset = getTimezoneOffsetMs(new Date(wallTimeAsUtc), timezone);
   const firstCandidate = new Date(wallTimeAsUtc - firstOffset);
   const secondOffset = getTimezoneOffsetMs(firstCandidate, timezone);
@@ -186,13 +192,13 @@ export function zonedWallTimeToUtc(
   return new Date(after * 60_000);
 }
 
-const minuteMs = 60_000;
 type WallSegment = { startUtc: number; startMinute: number; endMinute: number };
 
 function wallSegments(date: string, timezone: string): WallSegment[] {
   const start = zonedWallTimeToUtc(date, 0, timezone, "earliest");
   if (!start) return [];
-  const end = zonedWallTimeToUtc(addDaysToDateString(date, 1), 0, timezone, "latest");
+  // The next midnight is an internal boundary, which can fall outside the public date format.
+  const end = wallTimestampToUtc(parseDateString(date) + 1440 * minuteMs, timezone, "latest");
   if (!end || start >= end) return [];
   if (end.getTime() - start.getTime() === 1440 * minuteMs) {
     return [{ startUtc: start.getTime(), startMinute: 0, endMinute: 1440 }];

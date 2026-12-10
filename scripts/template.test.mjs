@@ -102,7 +102,7 @@ test('availability and booking writes honor elapsed meeting time across a clock 
   });
   t.after(() => hooks.deregister());
 
-  const { availabilityRange, availabilityOverride, availabilityRule, blockedTime, booking, eventType, user } = await import('../server/schema.ts');
+  const { availabilityRange, availabilityOverride, availabilityRule, blockedTime, booking, bookingLink, eventType, user } = await import('../server/schema.ts');
   const { getAvailableSlots, getAvailableProposedStarts } = await import('../server/slots.ts');
   const { GET: monthAvailability } = await import(publicRoute.href);
   const { createBooking, rescheduleBookingAsHost, StaleBookingDetailsError } = await import('../server/bookings.ts');
@@ -241,6 +241,22 @@ test('availability and booking writes honor elapsed meeting time across a clock 
   assert.deepEqual(await fragmentedFall.json(), await unfragmentedFall.json());
   assert.equal(formatCalls.mock.callCount() - fallFragmentedStart, fallBaselineCalls);
   assert.ok(fallBaselineCalls < 3000, "the fall-back host date is converted once during the monthly request");
+
+  const endOfYear = '9999-12-31';
+  const blockedStart = new Date(endOfYear+'T15:00:00Z');
+  const availableStart = new Date(endOfYear+'T16:00:00Z');
+  const proposedStarts = [blockedStart, availableStart];
+  blocked.splice(0, blocked.length, {date:endOfYear,startMinute:600,endMinute:630});
+  const oneOff = {id:'fixture-one-off',hostId,kind:'one_off',status:'active',durationMinutes:30,proposedStarts};
+  rows.set(bookingLink, [oneOff]);
+  assert.deepEqual(await getAvailableProposedStarts({hostId,hostTimezone,durationMinutes:30,starts:proposedStarts}), [availableStart]);
+  const writes = inserted.length;
+  await assert.rejects(createBooking({
+    hostId,bookingLinkId:oneOff.id,startUtc:blockedStart,endUtc:new Date(blockedStart.getTime()+30*60_000),
+    inviteeName:'Casey Example',inviteeEmail:'casey@example.invalid',inviteeTimezone:'UTC',answers:[],
+  }), StaleBookingDetailsError);
+  assert.equal(inserted.length, writes);
+  assert.equal(oneOff.status, 'active');
 
   t.mock.timers.setTime(new Date('2030-01-01T00:00:00Z').getTime());
   blocked.length = 0;
