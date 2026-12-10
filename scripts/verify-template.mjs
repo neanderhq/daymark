@@ -50,6 +50,54 @@ async function json(response, status = 200) {
   return response.json();
 }
 
+async function checkSessionDuringCalendarDisconnect() {
+  const credentials={email:'calendar-session-order@example.invalid',password};
+  const host=await authFixture.auth.createUser(credentials);
+  const device=await browser.newContext();
+  try {
+    await nativeLogin(device.request,origin.origin,credentials);
+    const original=(await device.cookies(origin.origin)).find(cookie=>cookie.name.endsWith('.session'));
+    assert.ok(original);
+    const sessionId=createHash('sha256').update(original.value).digest('hex');
+    await db.query(`INSERT INTO google_calendar_request(host_id,session_id,state_hash,verifier_cipher,expires_at)
+      VALUES($1,$2,'fixture-state','fixture-verifier',now()+interval '5 minutes')`,[host.uid,sessionId]);
+    await db.query(`INSERT INTO google_calendar_connection(host_id,id,access_cipher,refresh_cipher,access_expires_at)
+      VALUES($1,$2,'fixture-access','fixture-refresh',now()+interval '5 minutes')`,[host.uid,randomUUID()]);
+    const waitingForHost = async count => {
+      const deadline=Date.now()+5000;
+      while(Date.now()<deadline){
+        await db.query('SELECT pg_stat_clear_snapshot()');
+        const {rows:[row]}=await db.query(`SELECT count(*)::int AS waiting FROM pg_stat_activity
+          WHERE datname=current_database() AND wait_event_type='Lock'
+            AND query LIKE '%from "user"%for no key update%'`);
+        if(row.waiting>=count)return;
+        await delay(25);
+      }
+      assert.fail('Expected the calendar and session operations to serialize on the host');
+    };
+    let logoutCalendar, signIn;
+    await db.query('BEGIN');
+    try {
+      await db.query('SELECT id FROM "user" WHERE id=$1 FOR NO KEY UPDATE',[host.uid]);
+      logoutCalendar=device.request.delete(origin.origin+'/api/settings/google-calendar',{headers:{origin:origin.origin},timeout:10000});
+      await waitingForHost(1);
+      signIn=nativeLogin(device.request,origin.origin,credentials);
+      await waitingForHost(2);
+      await db.query('SELECT host_id FROM google_calendar_request WHERE host_id=$1 FOR UPDATE NOWAIT',[host.uid]);
+    } finally {
+      await db.query('COMMIT');
+      const [disconnected]=await Promise.all([logoutCalendar,signIn]);
+      if(disconnected)assert.equal(disconnected.status(),204);
+    }
+    assert.equal((await device.request.get(origin.origin+'/api/me')).status(),200);
+    assert.equal((await db.query('SELECT id FROM session WHERE id=$1',[sessionId])).rowCount,0);
+    assert.equal((await db.query('SELECT host_id FROM google_calendar_connection WHERE host_id=$1',[host.uid])).rowCount,0);
+    assert.equal((await db.query('SELECT host_id FROM google_calendar_request WHERE host_id=$1',[host.uid])).rowCount,0);
+  } finally {
+    await device.close();
+  }
+}
+
 async function checkBookingDuringRename(visitor, booking, replacement) {
   const counts = () => db.query(`SELECT
     (SELECT count(*) FROM booking WHERE host_id=$1) AS bookings,
@@ -354,6 +402,7 @@ try {
   } finally {
     await Promise.all([oldDevice.close(),replacementDevice.close(),retryDevice.close()]);
   }
+  await checkSessionDuringCalendarDisconnect();
   for (let count = await issued(); count < 10; count++) {
     await nativeLogin(context.request, origin.origin, {email:DEMO_EMAIL,password});
   }

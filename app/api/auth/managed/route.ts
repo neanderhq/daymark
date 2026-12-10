@@ -80,6 +80,9 @@ export async function POST(request: Request) {
       : null;
     const session = await retryExchange(() => getDb().transaction(async (transaction) => {
       if (!await tryIssuanceLock(transaction, identifier)) return exchangeBusy;
+      // Calendar disconnect locks the host before dropping pending authorizations linked to sessions.
+      const [profile] = await transaction.select({ username: user.username }).from(user)
+        .where(eq(user.id, identity.uid)).for("no key update");
       const now = new Date();
       const forUser = eq(sessions.userId, identity.uid);
       const expired = lte(sessions.expiresAt, now);
@@ -155,8 +158,6 @@ export async function POST(request: Request) {
       await transaction.delete(verification).where(inArray(verification.id, expiredIssuances));
 
       // Never link a native UID to a different existing host based on email alone.
-      const [profile] = await transaction.select({ username: user.username }).from(user)
-        .where(eq(user.id, identity.uid)).for("no key update");
       if (profile) {
         if (profile.username) {
           try { await claimUsername(transaction, profile.username, identity.uid); }
