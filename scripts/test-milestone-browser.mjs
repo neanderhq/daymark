@@ -166,15 +166,21 @@ async function historicalMigration(startApp) {
       ['other-legacy-owner', 'Unrelated fixture', 'unrelated@example.invalid', 'maya-chen']);
     await historical.query(`
       INSERT INTO event_type (id,user_id,name,slug,duration_minutes) VALUES
+        ('overlaps-demo-page','other-legacy-owner','Incumbent discovery','discovery-call',30)`);
+    await historical.query(`INSERT INTO availability_range (id,user_id,weekday,start_minute,end_minute)
+      VALUES ('incumbent-hours','other-legacy-owner',$1,540,720)`, [day.getUTCDay()]);
+    await historical.query(`
+      INSERT INTO booking (id,host_id,event_type_id,invitee_name,invitee_email,invitee_timezone,start_utc,end_utc,confirmation_token)
+      VALUES ('overlap-booking','other-legacy-owner','overlaps-demo-page','Historic guest','historic@example.invalid','UTC',$1,$2,'overlap-reschedule')`,
+    [at(0,10), end(at(0,10),30)]);
+    await migrate(drizzle(historical), { migrationsFolder: 'drizzle' });
+    await historical.query(`
+      INSERT INTO event_type (id,user_id,name,slug,duration_minutes) VALUES
         ('incumbent-page','other-legacy-owner','Incumbent studio visit','studio-visit',30)`);
     await historical.query(`
       INSERT INTO booking (id,host_id,event_type_id,invitee_name,invitee_email,invitee_timezone,start_utc,end_utc,confirmation_token)
       VALUES ('incumbent-booking','other-legacy-owner','incumbent-page','Incumbent guest','incumbent@example.invalid','UTC',$1,$2,'incumbent-reschedule')`,
     [at(0), end(at(0),30)]);
-    await migrate(drizzle(historical), { migrationsFolder: 'drizzle' });
-    await historical.query(`
-      INSERT INTO event_type (id,user_id,name,slug,duration_minutes) VALUES
-        ('overlaps-demo-page','other-legacy-owner','Incumbent discovery','discovery-call',30)`);
     const result = await historical.query(`SELECT u.username, e.slug, e.is_default, b.id, b.confirmation_token
       FROM "user" u JOIN event_type e ON e.user_id=u.id JOIN booking b ON b.event_type_id=e.id
       WHERE u.id='legacy-host'`);
@@ -200,6 +206,25 @@ async function historicalMigration(startApp) {
       const retired = await fetch(new URL(`/api/public/availability?username=maya-chen&eventSlug=discovery-call&date=${date}&tz=UTC`, origin));
       assert.equal(retired.status, 410);
       assert.match((await retired.json()).error, /has been retired/);
+      const available = `/api/public/availability?username=maya-chen&eventSlug=discovery-call&date=${date}&tz=UTC`;
+      const viaInvite = await fetch(new URL(available + '&rescheduleToken=overlap-reschedule', origin));
+      assert.equal(viaInvite.status, 200, await viaInvite.clone().text());
+      assert.ok((await viaInvite.json()).slots.includes(at(0,10)));
+
+      const password = 'Fictional-' + randomUUID();
+      const ownerContext = await request.newContext({ baseURL: origin.origin, extraHTTPHeaders: originHeader });
+      const otherContext = await request.newContext({ baseURL: origin.origin, extraHTTPHeaders: originHeader });
+      try {
+        await authFixture.auth.createUser({ uid:'other-legacy-owner', email:'unrelated@example.invalid', password, emailVerified:true });
+        await nativeLogin(ownerContext, origin.origin, { name:'Fixture incumbent', email:'unrelated@example.invalid', password });
+        await nativeLogin(otherContext, origin.origin, { name:'Other fixture', email:email('wrong-historical-host'), password }, true);
+        const withBookingId = available + '&rescheduleBookingId=overlap-booking';
+        assert.ok((await data(await ownerContext.get(withBookingId))).slots.includes(at(0,10)));
+        assert.equal((await otherContext.get(withBookingId)).status(), 404);
+        assert.equal((await fetch(new URL(withBookingId, origin))).status, 404);
+      } finally {
+        await Promise.all([ownerContext.dispose(), otherContext.dispose()]);
+      }
     } finally {
       await stopApp();
     }

@@ -7,7 +7,7 @@ import { getDb } from "../../../../server/db";
 import { invalidSlugMessage, invalidTimezoneMessage, normalizeSlug } from "../../../../server/profile-validation";
 import { getPublicEvent, retiredUsernameMessage } from "../../../../server/public-usernames";
 import { getAvailableSlots } from "../../../../server/slots";
-import { booking } from "../../../../server/schema";
+import { booking, user } from "../../../../server/schema";
 import { createZonedWallCalendar, isIanaTimezone } from "../../../../server/timezone";
 
 export async function GET(request: Request) {
@@ -26,59 +26,60 @@ export async function GET(request: Request) {
     return Response.json({ error: invalidTimezoneMessage }, { status: 400 });
   }
 
-  const result = await getPublicEvent(username, eventSlug);
-  if (result.kind === "retired") return Response.json({ error: retiredUsernameMessage }, { status: 410 });
-  if (result.kind === "missing") return Response.json({ error: "This booking page isn’t available." }, { status: 404 });
-  const { event, host } = result;
-
   const rescheduleBookingId = query.get("rescheduleBookingId");
   const rescheduleToken = query.get("rescheduleToken");
-  let durationMinutes = event.durationMinutes;
+  let hostId: string;
+  let hostTimezone: string;
+  let durationMinutes: number;
   let isPollReschedule = false;
   let excludeBookingId: string | undefined;
   if (rescheduleBookingId || rescheduleToken) {
     if (rescheduleBookingId && rescheduleToken) {
       return Response.json({ error: "This booking is no longer available to change." }, { status: 400 });
     }
-    const currentTime = new Date();
-    const selector = rescheduleBookingId
-      ? and(eq(booking.id, rescheduleBookingId), eq(booking.hostId, host.id))
-      : eq(booking.confirmationToken, rescheduleToken!);
+    const unavailable = () => Response.json({ error: "This booking is no longer available to change." }, { status: 404 });
+    const session = rescheduleBookingId ? await getAuth().api.getSession({ headers: request.headers }) : null;
+    const selector = session && rescheduleBookingId
+      ? and(eq(booking.id, rescheduleBookingId), eq(booking.hostId, session.user.id))
+      : rescheduleToken ? eq(booking.confirmationToken, rescheduleToken) : null;
+    if (!selector) return unavailable();
+    // A booking remains tied to its original host even after the public URL is retired.
     const [reschedulingBooking] = await getDb()
       .select({
         id: booking.id,
         hostId: booking.hostId,
-        eventTypeId: booking.eventTypeId,
+        hostTimezone: user.timezone,
         pollId: booking.pollId,
-        status: booking.status,
         startUtc: booking.startUtc,
         endUtc: booking.endUtc,
       })
       .from(booking)
-      .where(and(selector, eq(booking.status, "active"), gt(booking.startUtc, currentTime)))
+      .innerJoin(user, eq(user.id, booking.hostId))
+      .where(and(selector, eq(booking.status, "active"), gt(booking.startUtc, new Date())))
       .limit(1);
-    if (!reschedulingBooking || reschedulingBooking.eventTypeId !== event.id) {
-      return Response.json({ error: "This booking is no longer available to change." }, { status: 404 });
-    }
-    if (rescheduleBookingId) {
-      const session = await getAuth().api.getSession({ headers: request.headers });
-      if (!session || session.user.id !== reschedulingBooking.hostId) {
-        return Response.json({ error: "This booking is no longer available to change." }, { status: 404 });
-      }
-    }
+    if (!reschedulingBooking) return unavailable();
+    hostId = reschedulingBooking.hostId;
+    hostTimezone = reschedulingBooking.hostTimezone;
     durationMinutes = (reschedulingBooking.endUtc.getTime() - reschedulingBooking.startUtc.getTime()) / 60_000;
     excludeBookingId = reschedulingBooking.id;
     isPollReschedule = reschedulingBooking.pollId !== null;
-  } else if (!event.active) {
-    return Response.json({ error: "This booking page isn’t available." }, { status: 404 });
+  } else {
+    const result = await getPublicEvent(username, eventSlug);
+    if (result.kind === "retired") return Response.json({ error: retiredUsernameMessage }, { status: 410 });
+    if (result.kind === "missing" || !result.event.active) {
+      return Response.json({ error: "This booking page isn’t available." }, { status: 404 });
+    }
+    hostId = result.host.id;
+    hostTimezone = result.host.timezone;
+    durationMinutes = result.event.durationMinutes;
   }
 
   try {
-    const busyTimes = await googleBusyForDates(host.id, dates);
-    const hostCalendar = createZonedWallCalendar(host.timezone);
+    const busyTimes = await googleBusyForDates(hostId, dates);
+    const hostCalendar = createZonedWallCalendar(hostTimezone);
     const payload = await availabilityPayload(dates, query.has("month"), date => getAvailableSlots({
-      hostId: host.id,
-      hostTimezone: host.timezone,
+      hostId,
+      hostTimezone,
       hostCalendar,
       durationMinutes,
       date,
