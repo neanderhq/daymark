@@ -16,6 +16,7 @@ const issuancePrefix = "daymark.session-issuance:";
 const recoveryPrefix = issuancePrefix + "recovery:";
 const confirmationPrefix = issuancePrefix + "confirmation:";
 const successorPrefix = issuancePrefix + "successor:";
+const logoutBoundaryPrefix = issuancePrefix + "logout-boundary:";
 const prunedPrefix = issuancePrefix + "pruned:";
 const logoutPrefix = issuancePrefix + "logout:";
 const issuanceCleanupLimit = 100;
@@ -46,6 +47,10 @@ function successorKey(tenantId: string, id: string) {
   return successorPrefix + JSON.stringify(tenantId) + ':' + id;
 }
 
+function logoutBoundaryKey(tenantId: string, id: string) {
+  return logoutBoundaryPrefix + JSON.stringify(tenantId) + ':' + id;
+}
+
 function logoutKey(tenantId: string, id: string) {
   return logoutPrefix + sessionId(JSON.stringify([tenantId, id]));
 }
@@ -61,15 +66,21 @@ async function findPrunedOwner(database: DbTransaction | ReturnType<typeof getDb
   return entry?.identifier.startsWith(prunedPrefix) ? entry.identifier.slice(prunedPrefix.length) : undefined;
 }
 
-async function recordRemovedLeases(transaction: DbTransaction, tenantId: string, userId: string, leases: { id: string }[], now: Date) {
+async function recordRemovedLeases(transaction: DbTransaction, tenantId: string, userId: string,
+  leases: { id: string; createdAt: Date }[], now: Date) {
   if (!leases.length) return;
-  await transaction.insert(verification).values(leases.map(({ id }) => ({
-    id: prunedKey(tenantId, id), identifier: prunedPrefix + userId, value: "pruned",
+  await transaction.insert(verification).values(leases.map(({ id, createdAt }) => ({
+    id: prunedKey(tenantId, id), identifier: prunedPrefix + userId, value: createdAt.toISOString(),
     expiresAt: new Date(now.getTime() + expiresIn), createdAt: now, updatedAt: now,
   }))).onConflictDoNothing();
 }
 
-async function relatedSessionIds(transaction: DbTransaction, tenantId: string, userId: string, id: string, now: Date) {
+async function relatedSessionIds(transaction: DbTransaction, tenantId: string, userId: string, id: string,
+  now: Date, forLogout = false) {
+  const cutoff = forLogout ? sql`AND NOT EXISTS (
+    SELECT 1 FROM ${verification} AS boundary WHERE boundary.id=${logoutBoundaryKey(tenantId, '')} || rotations.id
+      AND boundary.identifier=${logoutBoundaryPrefix+userId} AND boundary.expires_at>${now.toISOString()}
+  )` : sql.empty();
   const {rows}=await transaction.execute<{id:string}>(sql`
     WITH RECURSIVE rotations(id) AS (
       SELECT ${id}::text
@@ -77,6 +88,7 @@ async function relatedSessionIds(transaction: DbTransaction, tenantId: string, u
       SELECT successor.value FROM rotations
       JOIN ${verification} AS successor ON successor.id=${successorKey(tenantId, '')} || rotations.id
       WHERE successor.identifier=${successorPrefix+userId} AND successor.expires_at>${now.toISOString()}
+      ${cutoff}
     ) SELECT id FROM rotations
   `);
   return rows.map(row=>row.id);
@@ -173,7 +185,7 @@ export async function POST(request: Request) {
         ? or(expired, lt(sessions.createdAt, revocationCutoff))
         : expired;
       const pruned = await transaction.delete(sessions).where(and(forUser, unusable))
-        .returning({ id: sessions.id });
+        .returning({ id: sessions.id, createdAt: sessions.createdAt });
       await recordRemovedLeases(transaction, tenantId, identity.uid, pruned, now);
 
       // A browser that missed the replacement response can retrieve the same live lease.
@@ -250,10 +262,9 @@ export async function POST(request: Request) {
       );
       const replaced = displaced
         ? await transaction.delete(sessions).where(and(forUser, displaced))
-          .returning({ id: sessions.id })
+          .returning({ id: sessions.id, createdAt: sessions.createdAt })
         : [];
-      await recordRemovedLeases(transaction, tenantId, identity.uid,
-        replaced.filter((lease) => lease.id !== previousSessionId), now);
+      await recordRemovedLeases(transaction, tenantId, identity.uid, replaced, now);
 
       // Reclaim expired issuance and recovery records without waiting on another cleanup.
       const expiredIssuances = transaction.select({ id: verification.id }).from(verification)
@@ -291,6 +302,23 @@ export async function POST(request: Request) {
           // Preserve the last logout before the predecessor starts pointing to a new lease.
           await recordLogout(transaction, tenantId, identity.uid, [previousSessionId],
             previousLogout.createdAt, previousLogout.expiresAt);
+        }
+        if (revocationCutoff) {
+          const boundaryId = logoutBoundaryKey(tenantId, previousSessionId);
+          const boundaryIdentifier = logoutBoundaryPrefix + identity.uid;
+          const [pastRevocation] = await transaction.select({ id: verification.id }).from(verification).where(and(
+            gt(verification.expiresAt, now),
+            or(and(eq(verification.id, boundaryId), eq(verification.identifier, boundaryIdentifier)),
+              and(inArray(verification.id, related.map(leaseId => prunedKey(tenantId, leaseId))),
+                eq(verification.identifier, prunedPrefix + identity.uid), like(verification.value, "%T%Z"),
+                lt(verification.value, revocationCutoff.toISOString()))),
+          )).limit(1);
+          if (pastRevocation) {
+            await transaction.insert(verification).values({
+              id: boundaryId, identifier: boundaryIdentifier, value: "native-revocation",
+              expiresAt, createdAt: now, updatedAt: now,
+            }).onConflictDoUpdate({ target: verification.id, set: { expiresAt, updatedAt: now } });
+          }
         }
         await transaction.insert(verification).values({
           id: successorKey(tenantId, previousSessionId), identifier: successorPrefix + identity.uid, value: id,
@@ -360,7 +388,7 @@ export async function DELETE(request: Request) {
       const removed = await retryExchange(() => database.transaction(async (transaction) => {
         if (!await tryIssuanceLock(transaction, identifier)) return exchangeBusy;
         const now = new Date();
-        const related = await relatedSessionIds(transaction,tenantId,userId,id,now);
+        const related = await relatedSessionIds(transaction,tenantId,userId,id,now,true);
         const ended = await transaction.delete(sessions).where(and(inArray(sessions.id, related), eq(sessions.userId, userId)))
           .returning({id:sessions.id});
         // Older cookies reach the ended lease through the existing rotation records.

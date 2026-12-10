@@ -6,6 +6,19 @@ import { createUserWithEmailAndPassword, getAuth, inMemoryPersistence, setPersis
 type Credentials = { email: string; password: string; name?: string; timezone?: string; deviceRecoveryId?: string };
 type AuthResult = { error: { message: string; code?: string; replacementCount?: number; deviceRecoveryId?: string } | null };
 
+const replacementKey = "daymark.confirmed-device-replacement";
+
+function confirmedReplacement(uid: string, replacement?: string | null) {
+  try {
+    const saved = JSON.parse(window.sessionStorage.getItem(replacementKey) ?? "null") as { uid: string; id: string } | null;
+    if (replacement) window.sessionStorage.setItem(replacementKey, JSON.stringify({ uid, id: replacement }));
+    else if (replacement === null && saved?.uid === uid) window.sessionStorage.removeItem(replacementKey);
+    else if (replacement === undefined && saved?.uid === uid) return saved.id;
+  } catch {
+    // The current exchange still works in browsers with tab storage disabled.
+  }
+}
+
 async function authenticate(input: Credentials, create: boolean): Promise<AuthResult> {
   try {
     const response = await fetch("/api/auth/managed", { cache: "no-store" });
@@ -21,14 +34,21 @@ async function authenticate(input: Credentials, create: boolean): Promise<AuthRe
     const signed = await (create ? createUserWithEmailAndPassword : signInWithEmailAndPassword)(auth, input.email, input.password);
     try {
       if (create && input.name) await updateProfile(signed.user, { displayName: input.name });
+      const uid = signed.user.uid;
+      if (input.deviceRecoveryId) confirmedReplacement(uid, input.deviceRecoveryId);
+      const recoveryId = create ? undefined : input.deviceRecoveryId ?? confirmedReplacement(uid);
       const result = await fetch("/api/auth/managed", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ idToken: await signed.user.getIdToken(create), name: input.name, deviceRecoveryId: input.deviceRecoveryId,
+        body: JSON.stringify({ idToken: await signed.user.getIdToken(create), name: input.name, deviceRecoveryId: recoveryId,
           timezone: input.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? "UTC" }),
       });
       if (!result.ok && create) return recoveryAfterSignup();
-      if (result.ok) return { error: null };
+      if (result.ok) {
+        confirmedReplacement(uid, null);
+        return { error: null };
+      }
       const { error: message, code, replacementCount, deviceRecoveryId } = await result.json();
+      if (code === "DEVICE_RECOVERY_EXPIRED" || code === "DEVICE_LIMIT") confirmedReplacement(uid, null);
       return { error: { message, code, replacementCount, deviceRecoveryId } };
     } catch (error) {
       if (create) return recoveryAfterSignup();

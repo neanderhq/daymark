@@ -339,10 +339,35 @@ try {
     const replace = loginPage.getByRole('button',{name:'Replace 2 oldest sessions'});
     await expect(replace).toBeVisible();
     const beforeRecovery = await issued();
-    const exchange = loginPage.waitForRequest(request=>request.method()==='POST'&&new URL(request.url()).pathname==='/api/auth/managed');
+    const exchange = Promise.withResolvers();
+    const authRoute = '**/api/auth/managed';
+    await loginPage.route(authRoute, async route => {
+      const request = route.request();
+      const data = request.method() === 'POST' ? request.postDataJSON() : null;
+      if (!data?.deviceRecoveryId) return route.continue();
+      try {
+        const committed = await fetch(request.url(), {
+          method: request.method(), headers: await request.allHeaders(), body: request.postDataBuffer(),
+        });
+        assert.equal(committed.status, 200);
+        await committed.body?.cancel();
+        exchange.resolve(data.deviceRecoveryId);
+      } catch (error) {
+        exchange.reject(error);
+      } finally {
+        await route.abort('failed');
+      }
+    });
     await replace.click();
-    const { deviceRecoveryId } = (await exchange).postDataJSON();
+    const deviceRecoveryId = await exchange.promise;
     assert.ok(deviceRecoveryId);
+    assert.equal((await replacementDevice.request.get(origin.origin+'/api/me')).status(),401);
+    assert.equal(await issued(),beforeRecovery+1);
+    await loginPage.unroute(authRoute);
+    await loginPage.reload();
+    await loginPage.getByLabel('Email address').fill(DEMO_EMAIL);
+    await loginPage.getByLabel('Password').fill(password);
+    await loginPage.getByRole('button',{name:'Log in',exact:true}).click();
     await loginPage.waitForURL('**/dashboard');
     assert.equal((await oldDevice.request.get(origin.origin+'/api/me')).status(),401);
     assert.equal((await db.query('SELECT id FROM session WHERE id=$1',[legacyId])).rowCount,0);
@@ -424,6 +449,7 @@ try {
   assert.equal((await context.request.get(`${origin.origin}/api/me`)).status(), 401, 'Native revocation must deny an existing app session');
   const freshDevice = await browser.newContext();
   const lostReplacement = await browser.newContext({ storageState: predecessorState });
+  const staleDevice = await browser.newContext({ storageState: predecessorState });
   try {
     await db.query('SELECT pg_advisory_lock(hashtextextended($1, 0))', [issuanceIdentifier]);
     const freshLogin = nativeLogin(freshDevice.request, origin.origin, {email:DEMO_EMAIL,password});
@@ -438,9 +464,12 @@ try {
     assert.equal(await sessionCount(), 1, 'The five revoked leases are removed');
     await nativeLogin(lostReplacement.request, origin.origin, {email:DEMO_EMAIL,password});
     assert.equal((await lostReplacement.request.get(`${origin.origin}/api/me`)).status(), 200, 'A browser with the predecessor cookie must receive a usable lease');
+    assert.equal((await staleDevice.request.delete(origin.origin+'/api/auth/managed',{headers:{origin:origin.origin}})).status(),200);
+    assert.equal((await lostReplacement.request.get(origin.origin+'/api/me')).status(),200);
   } finally {
     await freshDevice.close();
     await lostReplacement.close();
+    await staleDevice.close();
   }
   assert.equal((await db.query('SELECT id FROM booking WHERE invitee_email=$1', [booking.email])).rowCount, 1, 'A real public booking must survive restart');
   await nativeLogin(anonymous.request, origin.origin, {email:DEMO_EMAIL,password});

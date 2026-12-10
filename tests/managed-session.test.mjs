@@ -50,9 +50,13 @@ test('concurrent managed sign-ins respect both per-identity limits', async () =>
       .replace(' for update skip locked', '').replace(' for no key update', ''));
     statement.setReturnArrays(query.rowMode === 'array');
     const rows = statement.all(...params.map(value => typeof value === 'boolean' ? Number(value) : value));
+    const driverTimestamp = value => value.length === 10 ? value + ' 00:00:00' : value.replace('T',' ').replace(/Z$/,'');
     if (text.startsWith('select "created_at", "expires_at" from "verification"')) {
       // Model the PostgreSQL driver's text for timestamps without a time zone.
-      return { rows: rows.map(row => row.map(value => value.replace('T',' ').replace(/Z$/,''))) };
+      return { rows: rows.map(row => row.map(driverTimestamp)) };
+    }
+    if (text.endsWith('returning "id", "created_at"')) {
+      return { rows: rows.map(([id, createdAt]) => [id, driverTimestamp(createdAt)]) };
     }
     return { rows };
   }
@@ -389,8 +393,8 @@ test('concurrent managed sign-ins respect both per-identity limits', async () =>
     assert.equal(active(revokedPredecessorHost), 1);
     const predecessorSignout = await DELETE(new Request(origin,{method:'DELETE',headers:{origin,cookie:revokedPredecessor}}));
     assert.equal(predecessorSignout.status, 200);
-    assert.equal(leaseOwner(freshAfterRevocationCookie), undefined);
-    assert.equal(active(revokedPredecessorHost), 0);
+    assert.equal(leaseOwner(freshAfterRevocationCookie), revokedPredecessorHost);
+    assert.equal(active(revokedPredecessorHost), 1);
     lockKeys.splice(0);
 
     const prunedHost = 'predecessor-pruned-by-another-device';
@@ -406,9 +410,9 @@ test('concurrent managed sign-ins respect both per-identity limits', async () =>
     assert.equal(active(prunedHost), 2);
     const logoutPruned = await DELETE(new Request(origin,{method:'DELETE',headers:{origin,cookie:prunedCookie}}));
     assert.equal(logoutPruned.status, 200);
-    assert.equal(leaseOwner(recoveredPrunedCookie), undefined);
+    assert.equal(leaseOwner(recoveredPrunedCookie), prunedHost);
     assert.equal(leaseOwner(pruningDevice), prunedHost);
-    assert.equal(active(prunedHost), 1);
+    assert.equal(active(prunedHost), 2);
     lockKeys.splice(0);
 
     const confirmedRotationHost = 'confirmation-replaces-predecessor';
