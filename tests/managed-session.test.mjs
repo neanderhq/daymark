@@ -373,6 +373,24 @@ test('concurrent managed sign-ins respect both per-identity limits', async () =>
     assert.equal(active(revokedPredecessorHost), 0);
     lockKeys.splice(0);
 
+    const prunedHost = 'predecessor-pruned-by-another-device';
+    const [prunedCookie] = await batch(prunedHost, 1, 1);
+    sqlite.prepare('update session set created_at = ? where user_id = ?').run('2000-01-01T00:00:00.000Z',prunedHost);
+    revocationTimes.set(prunedHost, new Date(Date.now()-1000).toUTCString());
+    const [pruningDevice] = await batch(prunedHost, 1, 1);
+    assert.equal(leaseOwner(prunedCookie), undefined);
+    const recoveredPruned = await exchange(prunedHost, prunedCookie);
+    assert.equal(recoveredPruned.status, 200);
+    const recoveredPrunedCookie = responseCookie(recoveredPruned);
+    assert.equal(responseCookie(await exchange(prunedHost, prunedCookie)), recoveredPrunedCookie);
+    assert.equal(active(prunedHost), 2);
+    const logoutPruned = await DELETE(new Request(origin,{method:'DELETE',headers:{origin,cookie:prunedCookie}}));
+    assert.equal(logoutPruned.status, 200);
+    assert.equal(leaseOwner(recoveredPrunedCookie), undefined);
+    assert.equal(leaseOwner(pruningDevice), prunedHost);
+    assert.equal(active(prunedHost), 1);
+    lockKeys.splice(0);
+
     const confirmedRotationHost = 'confirmation-replaces-predecessor';
     const [previous, released] = await batch(confirmedRotationHost, 5, 5);
     const pendingConfirmation = await exchange(confirmedRotationHost);
