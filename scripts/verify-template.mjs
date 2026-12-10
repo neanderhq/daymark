@@ -56,6 +56,7 @@ async function checkSessionDuringCalendarDisconnect() {
   const device=await browser.newContext();
   try {
     await nativeLogin(device.request,origin.origin,credentials);
+    const predecessorState=await device.storageState();
     const original=(await device.cookies(origin.origin)).find(cookie=>cookie.name.endsWith('.session'));
     assert.ok(original);
     const sessionId=createHash('sha256').update(original.value).digest('hex');
@@ -93,6 +94,14 @@ async function checkSessionDuringCalendarDisconnect() {
     assert.equal((await db.query('SELECT id FROM session WHERE id=$1',[sessionId])).rowCount,0);
     assert.equal((await db.query('SELECT host_id FROM google_calendar_connection WHERE host_id=$1',[host.uid])).rowCount,0);
     assert.equal((await db.query('SELECT host_id FROM google_calendar_request WHERE host_id=$1',[host.uid])).rowCount,0);
+    const predecessor=await browser.newContext({storageState:predecessorState});
+    try {
+      const signedOut=await predecessor.request.delete(origin.origin+'/api/auth/managed',{headers:{origin:origin.origin}});
+      assert.equal(signedOut.status(),200,await signedOut.text());
+      assert.equal((await device.request.get(origin.origin+'/api/me')).status(),401,'Logout using the predecessor revokes the late replacement lease');
+    } finally {
+      await predecessor.close();
+    }
   } finally {
     await device.close();
   }

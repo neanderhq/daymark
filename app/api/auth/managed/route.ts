@@ -15,6 +15,7 @@ const issuanceLimit = 10;
 const issuancePrefix = "daymark.session-issuance:";
 const recoveryPrefix = issuancePrefix + "recovery:";
 const confirmationPrefix = issuancePrefix + "confirmation:";
+const successorPrefix = issuancePrefix + "successor:";
 const issuanceCleanupLimit = 100;
 const activeLeaseLimit = 5;
 const exchangeBusy = Symbol("exchange busy");
@@ -37,6 +38,16 @@ async function tryIssuanceLock(transaction: DbTransaction, identifier: string) {
 
 function replacementCookie(previousCookie: string, nonce: string) {
   return createHmac("sha256", nonce).update(previousCookie).digest("base64url");
+}
+
+function successorKey(tenantId: string, id: string) {
+  return successorPrefix + sessionId(JSON.stringify([tenantId, id]));
+}
+
+async function findSuccessor(database: DbTransaction | ReturnType<typeof getDb>, tenantId: string, id: string) {
+  const [successor] = await database.select({ identifier: verification.identifier, id: verification.value }).from(verification)
+    .where(and(eq(verification.id, successorKey(tenantId, id)), gt(verification.expiresAt, new Date()))).limit(1);
+  return successor;
 }
 
 function validOrigin(request: Request) {
@@ -144,7 +155,7 @@ export async function POST(request: Request) {
         previousSessionId ? eq(sessions.id, previousSessionId) : undefined,
         oldest ? inArray(sessions.id, oldest) : undefined,
       );
-      const [replaced] = displaced
+      const replaced = displaced
         ? await transaction.delete(sessions).where(and(forUser, displaced))
           .returning({ id: sessions.id })
         : [];
@@ -171,7 +182,7 @@ export async function POST(request: Request) {
         }).onConflictDoNothing({ target: user.id });
       }
       const nonce = randomBytes(32).toString("base64url");
-      const recoverable = recoveryProof && (replaced || deviceId);
+      const recoverable = recoveryProof && (replaced.length > 0 || deviceId);
       const cookie = recoverable ? replacementCookie(recoveryProof, nonce) : nonce;
       const id = sessionId(cookie);
       const expiresAt = new Date(now.getTime() + expiresIn);
@@ -180,6 +191,12 @@ export async function POST(request: Request) {
         id, token: id, userId: identity.uid, createdAt: authenticatedAt,
         expiresAt, updatedAt: now,
       });
+      if (previousSessionId && replaced.some(lease => lease.id === previousSessionId)) {
+        await transaction.insert(verification).values({
+          id: successorKey(tenantId, previousSessionId), identifier: successorPrefix + identity.uid, value: id,
+          expiresAt, createdAt: now, updatedAt: now,
+        });
+      }
       if (recoverable && recoveryIdentifier) {
         // Replace stale mappings under the same issuance lock.
         await transaction.delete(verification).where(eq(verification.identifier, recoveryIdentifier));
@@ -227,14 +244,19 @@ export async function DELETE(request: Request) {
   const cookie = sessionCookie(request.headers);
   if (cookie) {
     const id = sessionId(cookie);
+    const { tenantId } = authConfiguration();
     const database = getDb();
     const [lease] = await database.select({ userId: sessions.userId }).from(sessions)
       .where(eq(sessions.id, id)).limit(1);
-    if (lease) {
-      const identifier = issuancePrefix + JSON.stringify([authConfiguration().tenantId, lease.userId]);
+    const predecessor = lease ? undefined : await findSuccessor(database, tenantId, id);
+    const userId = lease?.userId ?? predecessor?.identifier.slice(successorPrefix.length);
+    if (userId) {
+      const identifier = issuancePrefix + JSON.stringify([tenantId, userId]);
       const removed = await retryExchange(() => database.transaction(async (transaction) => {
         if (!await tryIssuanceLock(transaction, identifier)) return exchangeBusy;
-        await transaction.delete(sessions).where(and(eq(sessions.id, id), eq(sessions.userId, lease.userId)));
+        const successor = await findSuccessor(transaction, tenantId, id);
+        const related = successor?.identifier === successorPrefix + userId ? [id, successor.id] : [id];
+        await transaction.delete(sessions).where(and(inArray(sessions.id, related), eq(sessions.userId, userId)));
         return true;
       }));
       if (removed === exchangeBusy) {

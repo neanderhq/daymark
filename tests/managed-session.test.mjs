@@ -169,6 +169,15 @@ test('concurrent managed sign-ins respect both per-identity limits', async () =>
     assert.equal(leaseOwner(otherCookie), 'host-two');
     assert.equal(active('host-two'), 1);
 
+    const [predecessor] = await batch('predecessor-logout', 1, 1);
+    const [successor] = await batch('predecessor-logout', 1, 1, predecessor);
+    assert.equal(leaseOwner(predecessor), undefined);
+    assert.equal(leaseOwner(successor), 'predecessor-logout');
+    const logoutPredecessor = await DELETE(new Request(origin, { method: 'DELETE', headers: { origin, cookie: predecessor } }));
+    assert.equal(logoutPredecessor.status, 200);
+    assert.equal(leaseOwner(successor), undefined);
+    assert.deepEqual(lockKeys.splice(0), [[issuanceKey('predecessor-logout')]]);
+
     const expired = '2000-01-01';
     const insertVerification = sqlite.prepare(
       'insert into verification (id, identifier, value, expires_at, updated_at) values (?, ?, ?, ?, ?)',
