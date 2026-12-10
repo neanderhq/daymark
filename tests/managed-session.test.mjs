@@ -9,11 +9,15 @@ const tenantId = 'fictional-tenant';
 const origin = 'http://daymark.example.invalid';
 let database;
 const revocationTimes = new Map();
+const accountReads = new Map();
 
 export function getDb() { return database; }
 export function authConfiguration() { return { tenantId }; }
 export function tenantAuth() {
-  return { getUser: async uid => ({ tokensValidAfterTime: revocationTimes.get(uid) }), verifyIdToken: async token => {
+  return { getUser: async uid => {
+    await accountReads.get(uid)?.();
+    return { tokensValidAfterTime: revocationTimes.get(uid) };
+  }, verifyIdToken: async token => {
     const { uid, authenticatedAt = Math.floor(Date.now() / 1000) } = JSON.parse(token);
     return { uid, email: uid + '@example.invalid', auth_time: authenticatedAt };
   } };
@@ -355,8 +359,9 @@ test('concurrent managed sign-ins respect both per-identity limits', async () =>
 
     const revokedPredecessorHost = 'forgotten-replacement-after-revocation';
     const [revokedPredecessor] = await batch(revokedPredecessorHost, 1, 1);
-    const predecessorId = sessionId(revokedPredecessor.split('=')[1]);
-    sqlite.prepare('update session set created_at = ? where id = ?').run('2000-01-01T00:00:00.000Z',predecessorId);
+    const [revokedSuccessor] = await batch(revokedPredecessorHost, 1, 1, revokedPredecessor);
+    const successorId = sessionId(revokedSuccessor.split('=')[1]);
+    sqlite.prepare('update session set created_at = ? where id = ?').run('2000-01-01T00:00:00.000Z',successorId);
     revocationTimes.set(revokedPredecessorHost, new Date(Date.now()-1000).toUTCString());
     const fresh = await exchange(revokedPredecessorHost, revokedPredecessor);
     assert.equal(fresh.status, 200);
@@ -404,8 +409,39 @@ test('concurrent managed sign-ins respect both per-identity limits', async () =>
     assert.equal(ordinaryRetry.status, 401);
     assert.equal(ordinaryRetry.headers.get('set-cookie'), null);
     assert.equal(active(confirmedRotationHost), 4);
+    lockKeys.splice(0);
+
+    const evictedHost = 'confirmed-replacement-evicts-another-device';
+    const [evicted, kept] = await batch(evictedHost, 5, 5);
+    const evictedId = sessionId(evicted.split('=')[1]);
+    sqlite.prepare('update session set updated_at = ? where id = ?').run(expired, evictedId);
+    const changeDevice = await exchange(evictedHost);
+    assert.equal(changeDevice.status, 429);
+    const recoveryId = (await changeDevice.json()).deviceRecoveryId;
+    assert.equal((await exchange(evictedHost, undefined, recoveryId)).status, 200);
+    assert.equal(leaseOwner(evicted), undefined);
+    const reading = Promise.withResolvers(), finishRead = Promise.withResolvers();
+    accountReads.set(evictedHost, () => {
+      reading.resolve();
+      return finishRead.promise;
+    });
+    const pending = exchange(evictedHost, evicted, undefined, Math.floor(Date.now()/1000)-3);
+    try {
+      await reading.promise;
+      for (const cookie of [kept, evicted]) {
+        assert.equal((await DELETE(new Request(origin,{method:'DELETE',headers:{origin,cookie}}))).status, 200);
+      }
+    } finally {
+      accountReads.delete(evictedHost);
+      finishRead.resolve();
+    }
+    const denied = await pending;
+    assert.equal(denied.status, 401);
+    assert.equal(denied.headers.get('set-cookie'), null);
+    assert.equal(active(evictedHost), 4);
   } finally {
     revocationTimes.clear();
+    accountReads.clear();
     hooks.deregister();
     if (priorOrigin === undefined) delete process.env.DAYMARK_APP_URL;
     else process.env.DAYMARK_APP_URL = priorOrigin;

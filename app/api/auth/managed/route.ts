@@ -61,6 +61,14 @@ async function findPrunedOwner(database: DbTransaction | ReturnType<typeof getDb
   return entry?.identifier.startsWith(prunedPrefix) ? entry.identifier.slice(prunedPrefix.length) : undefined;
 }
 
+async function recordRemovedLeases(transaction: DbTransaction, tenantId: string, userId: string, leases: { id: string }[], now: Date) {
+  if (!leases.length) return;
+  await transaction.insert(verification).values(leases.map(({ id }) => ({
+    id: prunedKey(tenantId, id), identifier: prunedPrefix + userId, value: "pruned",
+    expiresAt: new Date(now.getTime() + expiresIn), createdAt: now, updatedAt: now,
+  }))).onConflictDoNothing();
+}
+
 async function relatedSessionIds(transaction: DbTransaction, tenantId: string, userId: string, id: string, now: Date) {
   const {rows}=await transaction.execute<{id:string}>(sql`
     WITH RECURSIVE rotations(id) AS (
@@ -84,9 +92,9 @@ async function endedBeforeExchange(transaction: DbTransaction, tenantId: string,
   return Boolean(signedOut);
 }
 
-async function findSuccessor(database: DbTransaction | ReturnType<typeof getDb>, tenantId: string, id: string) {
+async function findSuccessor(database: DbTransaction | ReturnType<typeof getDb>, tenantId: string, id: string, now: Date) {
   const [successor] = await database.select({ identifier: verification.identifier, id: verification.value }).from(verification)
-    .where(and(eq(verification.id, successorKey(tenantId, id)), gt(verification.expiresAt, new Date()))).limit(1);
+    .where(and(eq(verification.id, successorKey(tenantId, id)), gt(verification.expiresAt, now))).limit(1);
   return successor;
 }
 
@@ -144,6 +152,7 @@ export async function POST(request: Request) {
         ? await transaction.select({ id: sessions.id }).from(sessions).where(and(forUser, eq(sessions.id, previousSessionId)))
         : [];
       const predecessorOwned = previousSessionId && (predecessor ||
+        (await findSuccessor(transaction, tenantId, previousSessionId, now))?.identifier === successorPrefix + identity.uid ||
         await findPrunedOwner(transaction, tenantId, previousSessionId, now) === identity.uid);
       const expired = lte(sessions.expiresAt, now);
       const unusable = revocationCutoff
@@ -151,10 +160,7 @@ export async function POST(request: Request) {
         : expired;
       const pruned = await transaction.delete(sessions).where(and(forUser, unusable))
         .returning({ id: sessions.id });
-      if (pruned.length) await transaction.insert(verification).values(pruned.map((lease) => ({
-        id: prunedKey(tenantId, lease.id), identifier: prunedPrefix + identity.uid, value: "pruned",
-        expiresAt: new Date(now.getTime() + expiresIn), createdAt: now, updatedAt: now,
-      }))).onConflictDoNothing();
+      await recordRemovedLeases(transaction, tenantId, identity.uid, pruned, now);
 
       // A browser that missed the replacement response can retrieve the same live lease.
       if (recoveryProof && recoveryIdentifier) {
@@ -231,6 +237,8 @@ export async function POST(request: Request) {
         ? await transaction.delete(sessions).where(and(forUser, displaced))
           .returning({ id: sessions.id })
         : [];
+      await recordRemovedLeases(transaction, tenantId, identity.uid,
+        replaced.filter((lease) => lease.id !== previousSessionId), now);
 
       // Reclaim expired issuance and recovery records without waiting on another cleanup.
       const expiredIssuances = transaction.select({ id: verification.id }).from(verification)
@@ -323,9 +331,10 @@ export async function DELETE(request: Request) {
     const database = getDb();
     const [lease] = await database.select({ userId: sessions.userId }).from(sessions)
       .where(eq(sessions.id, id)).limit(1);
-    const predecessor = lease ? undefined : await findSuccessor(database, tenantId, id);
+    const now = new Date();
+    const predecessor = lease ? undefined : await findSuccessor(database, tenantId, id, now);
     const userId = lease?.userId ?? predecessor?.identifier.slice(successorPrefix.length)
-      ?? await findPrunedOwner(database, tenantId, id, new Date());
+      ?? await findPrunedOwner(database, tenantId, id, now);
     if (userId) {
       const identifier = issuancePrefix + JSON.stringify([tenantId, userId]);
       const removed = await retryExchange(() => database.transaction(async (transaction) => {
