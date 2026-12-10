@@ -123,6 +123,8 @@ def verify(pr, head):
         require_unambiguous(head, pulls_at(head))
         if verdict or time.monotonic() >= deadline:
             if verdict == "pass":
+                # Daymark's strict required checks require an update after main advances.
+                # The signed base and head are both checked again for the updated repair.
                 set_status(head, "success", "Codex reviewed this Daymark repair commit.")
                 return
             description = ("Codex found a blocking concern. See the private Clone Lab review."

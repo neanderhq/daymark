@@ -97,7 +97,10 @@ class ReviewGateTest(unittest.TestCase):
 
     def test_workflow_pins_manual_and_review_refreshes(self):
         workflow = Path(__file__).resolve().parents[1] / "workflows" / "codex-review-gate.yml"
-        script = yaml.load(workflow.read_text(), Loader=yaml.BaseLoader)["jobs"]["pin"]["steps"][0]["run"]
+        job = yaml.load(workflow.read_text(), Loader=yaml.BaseLoader)["jobs"]["pin"]
+        self.assertIn("github.event.workflow_run.event == 'pull_request_review'", job["if"])
+        self.assertIn("github.event.action == 'completed'", job["if"])
+        script = job["steps"][0]["run"]
         reply = json.dumps(self.fixture())
         script = (
             'gh() { if [[ "$2" == "--method" ]]; then printf "%s\\n" "$MATCHES"; '
@@ -106,21 +109,39 @@ class ReviewGateTest(unittest.TestCase):
         )
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "output"
-            for event, number, reviews, matches, passed in (
-                ("", "22", "", "", True),
-                ("pull_request_review", "", '[{"number":22}]', "", True),
-                ("pull_request_review", "", "[]", "22", True),
-                ("pull_request_review", "", "[]", "22\n23", False),
-                ("pull_request_review", "", '[{"number":22},{"number":23}]', "", False),
+            payload_file = Path(directory) / "event.json"
+            review_run = {
+                "event": "pull_request_review", "head_sha": BASE,
+                "head_branch": self.fixture()["head"]["ref"], "head_repository": {"full_name": gate.REPO},
+            }
+            for event, payload, matches, passed in (
+                ("workflow_dispatch", {"inputs": {"pr_number": "22"}}, "", True),
+                ("workflow_run", {"action": "completed", "workflow_run": review_run | {"pull_requests": [{"number": 22}]}}, "", True),
+                ("workflow_run", {"action": "completed", "workflow_run": review_run | {"pull_requests": []}}, "22", True),
+                ("workflow_run", {"action": "completed", "workflow_run": review_run | {"pull_requests": []}}, "22\n23", False),
+                ("workflow_run", {"action": "completed", "workflow_run": review_run | {"pull_requests": [{"number": 22}, {"number": 23}]}}, "", False),
+                ("workflow_run", {"action": "requested", "workflow_run": review_run | {"pull_requests": [{"number": 22}]}}, "", False),
+                ("workflow_run", {"action": "completed", "workflow_run": review_run | {"head_repository": {"full_name": "other/daymark"}}}, "", False),
             ):
-                with self.subTest(event=event, reviews=reviews, matches=matches):
+                with self.subTest(event=event, payload=payload, matches=matches):
                     output.write_text("")
-                    env = dict(os.environ, GITHUB_OUTPUT=str(output), PR_NUMBER=number, PR_HEAD=BASE,
-                               RUN_EVENT=event, REVIEW_PRS=reviews, REVIEW_BRANCH=self.fixture()["head"]["ref"],
-                               PR_REPLY=reply, MATCHES=matches)
+                    payload_file.write_text(json.dumps(payload))
+                    env = dict(os.environ, GITHUB_REPOSITORY=gate.REPO, GITHUB_OUTPUT=str(output),
+                               GITHUB_EVENT_NAME=event, GITHUB_EVENT_PATH=str(payload_file), PR_REPLY=reply, MATCHES=matches)
                     result = subprocess.run(["bash", "-euo", "pipefail", "-c", script], env=env, capture_output=True)
                     self.assertEqual(result.returncode == 0, passed, result.stderr)
                     self.assertEqual(output.read_text(), f"head={HEAD}\nnumber=22\n" if passed else "")
+                    if passed and event == "workflow_run":
+                        pinned = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                        with patch.dict(gate.os.environ, GITHUB_REPOSITORY=gate.REPO, GITHUB_REF="refs/heads/main",
+                                        PR_NUMBER=pinned["number"], PR_HEAD=pinned["head"]), patch.object(
+                                gate, "api", return_value=self.fixture()), patch.object(
+                                gate, "pulls_at", return_value=[self.fixture()]), patch.object(
+                                gate, "pages", return_value=[]), patch.object(
+                                gate, "verified_verdict", return_value="block"), patch.object(gate, "set_status") as status:
+                            with self.assertRaises(SystemExit):
+                                gate.main()
+                        self.assertEqual([call.args[:2] for call in status.call_args_list], [(HEAD, "pending"), (HEAD, "failure")])
 
     def test_retargeted_second_pull_request_revokes_a_shared_pr_head_status(self):
         workflow = Path(__file__).resolve().parents[1] / "workflows" / "check.yml"
