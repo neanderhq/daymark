@@ -95,6 +95,31 @@ async function checkSignOutDuringFirstSignIn() {
   }
 }
 
+async function checkBrowserLogoutGeneration() {
+  const credentials = { email: 'browser-logout-generation@example.invalid', password, browserId: randomUUID() };
+  const account = await authFixture.auth.createUser({ email: credentials.email, password });
+  const original = await browser.newContext();
+  let fresh, previous;
+  try {
+    await nativeLogin(original.request, origin.origin, credentials);
+    const predecessor = await original.storageState();
+    await nativeLogin(original.request, origin.origin, credentials);
+    await delay(1100);
+    await authFixture.auth.revokeRefreshTokens(account.uid);
+    await delay(1100);
+
+    fresh = await browser.newContext({ storageState: predecessor });
+    previous = await browser.newContext({ storageState: predecessor });
+    await nativeLogin(fresh.request, origin.origin, credentials);
+    assert.equal((await previous.request.delete(origin.origin + '/api/auth/managed', { headers: { origin: origin.origin } })).status(), 200);
+    assert.equal((await fresh.request.get(origin.origin + '/api/me')).status(), 200);
+  } finally {
+    await fresh?.close();
+    await previous?.close();
+    await original.close();
+  }
+}
+
 async function checkExpiredDeviceConfirmation() {
   const credentials={email:'expired-device-confirmation@example.invalid',password};
   const account=await authFixture.auth.createUser(credentials);
@@ -540,6 +565,7 @@ try {
   await checkSessionDuringCalendarDisconnect();
   await checkExpiredDeviceConfirmation();
   await checkSignOutDuringFirstSignIn();
+  await checkBrowserLogoutGeneration();
   for (let count = await issued(); count < 10; count++) {
     await nativeLogin(context.request, origin.origin, {email:DEMO_EMAIL,password});
   }

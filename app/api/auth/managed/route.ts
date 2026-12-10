@@ -169,7 +169,9 @@ export async function POST(request: Request) {
     const accountKey = JSON.stringify([tenantId, identity.uid]);
     const identifier = issuancePrefix + accountKey;
     const confirmationIdentifier = confirmationPrefix + accountKey;
-    const browserScope = browserId ? accountBrowserPrefix(accountKey) + sessionId(browserId) : undefined;
+    const browserScope = browserId
+      ? `${accountBrowserPrefix(accountKey)}${sessionId(browserId)}:${revocationCutoff?.toISOString() ?? 'initial'}`
+      : undefined;
     const previousCookie = sessionCookie(request.headers);
     const previousSessionId = previousCookie ? sessionId(previousCookie) : null;
     const recoveryProof = deviceId ? `device:${deviceId}` : previousCookie;
@@ -424,9 +426,11 @@ export async function DELETE(request: Request) {
         await transaction.delete(sessions).where(and(eq(sessions.userId, userId), or(
           inArray(sessions.id, related), browserLeases ? inArray(sessions.id, browserLeases) : undefined,
         )));
-        // Rotations still belong to this logout after their lease rows are removed.
-        await recordLogout(transaction, tenantId, userId, browserScope ? [...related, browserScope] : related,
-          now, new Date(now.getTime() + issuanceWindow));
+        // Keep rotation evidence for outstanding exchanges and the browser cutoff for old cookies.
+        await recordLogout(transaction, tenantId, userId, related, now, new Date(now.getTime() + issuanceWindow));
+        if (browserScope) {
+          await recordLogout(transaction, tenantId, userId, [browserScope], now, new Date(now.getTime() + expiresIn));
+        }
         return true;
       }));
       if (removed === exchangeBusy) {
