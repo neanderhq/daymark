@@ -25,15 +25,15 @@ CREATE TRIGGER "reserve_daymark_public_username"
 BEFORE INSERT OR UPDATE OF "username" ON "user"
 FOR EACH ROW EXECUTE FUNCTION "reserve_daymark_public_username"();
 --> statement-breakpoint
--- The original demo link was published before a seeded workspace could be renamed.
-INSERT INTO "verification" ("id", "identifier", "value", "expires_at")
-VALUES ('public-username:maya-chen', 'public-username', 'template-calendly-maya', 'infinity'::timestamp)
-ON CONFLICT ("id") DO NOTHING;
---> statement-breakpoint
 INSERT INTO "verification" ("id", "identifier", "value", "expires_at")
 SELECT 'public-username:' || "username", 'public-username', "id", 'infinity'::timestamp
 FROM "user"
 WHERE "username" IS NOT NULL
+ON CONFLICT ("id") DO NOTHING;
+--> statement-breakpoint
+-- Reserve the unused demo username while retaining any incumbent legacy owner.
+INSERT INTO "verification" ("id", "identifier", "value", "expires_at")
+VALUES ('public-username:maya-chen', 'public-username', 'template-calendly-maya', 'infinity'::timestamp)
 ON CONFLICT ("id") DO NOTHING;
 --> statement-breakpoint
 -- Backfill only when there is explicit evidence of local initialization.

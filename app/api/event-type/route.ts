@@ -3,11 +3,12 @@ import { and, eq } from "drizzle-orm";
 import { getAuth } from "../../../server/auth";
 import { getDb } from "../../../server/db";
 import { invalidSlugMessage, isReservedUsername, normalizeSlug, reservedUsernameMessage } from "../../../server/profile-validation";
-import { claimUsername, UsernameTakenError } from "../../../server/public-usernames";
+import { claimUsername, isRetiredDemoEvent, UsernameTakenError } from "../../../server/public-usernames";
 import { ensureSchedulingDefaults, hasOnlyKeys, invalidEventDetailsMessage, isUniqueViolation, readJsonBody, validateEventInput } from "../../../server/scheduling";
 import { eventType, user } from "../../../server/schema";
 
 const fields = ["name", "description", "durationMinutes", "location", "slug", "active"];
+const retiredEventResponse = () => Response.json({ error: "That event URL has been retired. Choose another.", field: "slug" }, { status: 409 });
 
 async function save(request: Request, create: boolean) {
   const session = await getAuth().api.getSession({ headers: request.headers });
@@ -44,6 +45,7 @@ async function save(request: Request, create: boolean) {
       if (!owner) return Response.json({ error: "Sign in to manage your booking pages." }, { status: 401 });
       if (create) {
         if (!owner.username) return Response.json({ error: "Set your public username on the default page first." }, { status: 409 });
+        if (isRetiredDemoEvent(owner.username, validated.value.slug, hostId)) return retiredEventResponse();
         const [page] = await transaction.insert(eventType).values({
           ...validated.value, id: crypto.randomUUID(), userId: hostId,
         }).returning();
@@ -59,6 +61,9 @@ async function save(request: Request, create: boolean) {
       if (!existing.isDefault && username !== undefined) {
         return Response.json({ error: "Edit the public username on the default page." }, { status: 400 });
       }
+      const nextUsername = username ?? owner.username;
+      if ((existing.slug !== validated.value.slug || nextUsername !== owner.username)
+          && isRetiredDemoEvent(nextUsername, validated.value.slug, hostId)) return retiredEventResponse();
       if (username !== undefined && username !== owner.username) {
         if (owner.username) {
           try {

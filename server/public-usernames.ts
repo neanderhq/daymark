@@ -9,6 +9,10 @@ export const retiredUsernameMessage = "This booking link has been retired. Conta
 
 export class UsernameTakenError extends Error {}
 
+export function isRetiredDemoEvent(username: string | null, eventSlug: string, ownerId: string | null) {
+  return username === "maya-chen" && eventSlug === "discovery-call" && ownerId !== "template-calendly-maya";
+}
+
 function usernameClaim(username: string) {
   return and(eq(verification.id, `${claimNamespace}:${username}`), eq(verification.identifier, claimNamespace));
 }
@@ -70,6 +74,7 @@ export async function getPublicEvent(username: string, eventSlug: string, execut
     .limit(1);
 
   if (result.claimedBy && !result.host) return { kind: "retired" } as const;
+  if (isRetiredDemoEvent(username, eventSlug, result.claimedBy)) return { kind: "retired" } as const;
   if (!result.host || !result.event) return { kind: "missing" } as const;
   return { kind: "event", host: result.host, event: result.event } as const;
 }

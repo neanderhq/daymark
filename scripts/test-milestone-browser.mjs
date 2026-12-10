@@ -82,6 +82,12 @@ async function restart() {
   await ready();
 }
 
+async function stopApp() {
+  if (!running) return;
+  await exec('docker', ['rm', '--force', name]);
+  running = false;
+}
+
 async function ownerSession(label) {
   const context = await request.newContext({ baseURL: origin.origin, extraHTTPHeaders: originHeader });
   const { user } = await nativeLogin(context, origin.origin, {name:'Taylor Morgan',email:email(label),password:'Fictional-'+randomUUID(),timezone:'UTC'}, true);
@@ -125,7 +131,7 @@ async function dates(page, day = date) {
   return page.locator(`[data-calendar-date="${day}"]`);
 }
 
-async function historicalMigration() {
+async function historicalMigration(startApp) {
   const isolated = `daymark_history_${suffix}`;
   const schemaDir = join(directory, 'historical-drizzle');
   await mkdir(join(schemaDir, 'meta'), { recursive: true });
@@ -158,7 +164,17 @@ async function historicalMigration() {
     await historical.query('DELETE FROM "user" WHERE id=$1', [DEMO_HOST_ID]);
     await historical.query('INSERT INTO "user" (id,name,email,username) VALUES ($1,$2,$3,$4)',
       ['other-legacy-owner', 'Unrelated fixture', 'unrelated@example.invalid', 'maya-chen']);
+    await historical.query(`
+      INSERT INTO event_type (id,user_id,name,slug,duration_minutes) VALUES
+        ('incumbent-page','other-legacy-owner','Incumbent studio visit','studio-visit',30)`);
+    await historical.query(`
+      INSERT INTO booking (id,host_id,event_type_id,invitee_name,invitee_email,invitee_timezone,start_utc,end_utc,confirmation_token)
+      VALUES ('incumbent-booking','other-legacy-owner','incumbent-page','Incumbent guest','incumbent@example.invalid','UTC',$1,$2,'incumbent-reschedule')`,
+    [at(0), end(at(0),30)]);
     await migrate(drizzle(historical), { migrationsFolder: 'drizzle' });
+    await historical.query(`
+      INSERT INTO event_type (id,user_id,name,slug,duration_minutes) VALUES
+        ('overlaps-demo-page','other-legacy-owner','Incumbent discovery','discovery-call',30)`);
     const result = await historical.query(`SELECT u.username, e.slug, e.is_default, b.id, b.confirmation_token
       FROM "user" u JOIN event_type e ON e.user_id=u.id JOIN booking b ON b.event_type_id=e.id
       WHERE u.id='legacy-host'`);
@@ -171,9 +187,22 @@ async function historicalMigration() {
     const originalDemoLink = await historical.query(`SELECT v.value AS owner_id, u.id AS active_owner
       FROM verification v LEFT JOIN "user" u ON u.id=v.value AND u.username='maya-chen'
       WHERE v.id='public-username:maya-chen'`);
-    assert.deepEqual(originalDemoLink.rows, [{ owner_id: DEMO_HOST_ID, active_owner: null }]);
+    assert.deepEqual(originalDemoLink.rows, [{ owner_id: 'other-legacy-owner', active_owner: 'other-legacy-owner' }]);
     assert.deepEqual((await historical.query('SELECT username FROM "user" WHERE id=$1', ['other-legacy-owner'])).rows,
       [{ username: 'maya-chen' }]);
+    try {
+      await startApp(url);
+      const incumbent = await fetch(new URL('/maya-chen/studio-visit', origin));
+      assert.equal(incumbent.status, 200);
+      assert.match(await incumbent.text(), /Incumbent studio visit/);
+      const reschedule = await fetch(new URL(`/api/public/availability?username=maya-chen&eventSlug=studio-visit&date=${date}&tz=UTC&rescheduleToken=incumbent-reschedule`, origin));
+      assert.equal(reschedule.status, 200, await reschedule.text());
+      const retired = await fetch(new URL(`/api/public/availability?username=maya-chen&eventSlug=discovery-call&date=${date}&tz=UTC`, origin));
+      assert.equal(retired.status, 410);
+      assert.match((await retired.json()).error, /has been retired/);
+    } finally {
+      await stopApp();
+    }
     await historical.query('DELETE FROM "user" WHERE id=$1', ['other-legacy-owner']);
     await assert.rejects(historical.query('UPDATE "user" SET username=$1 WHERE id=$2',
       ['maya-chen', 'legacy-host']), { code: '23505' });
@@ -193,6 +222,30 @@ async function historicalMigration() {
   } finally {
     await historical.end();
     await db.query(`DROP DATABASE "${isolated}"`);
+  }
+
+  const emptied = `daymark_emptied_${suffix}`;
+  await db.query(`CREATE DATABASE "${emptied}"`);
+  url.pathname = `/${emptied}`;
+  const legacy = new Client({ connectionString: url.href });
+  try {
+    await legacy.connect();
+    await migrate(drizzle(legacy), { migrationsFolder: schemaDir });
+    await legacy.query('INSERT INTO "user" (id,name,email,username) VALUES ($1,$2,$3,$4)',
+      [DEMO_HOST_ID, 'Retired demo', 'retired-demo@example.invalid', 'maya-chen']);
+    await legacy.query('DELETE FROM "user" WHERE id=$1', [DEMO_HOST_ID]);
+    await migrate(drizzle(legacy), { migrationsFolder: 'drizzle' });
+    assert.equal((await legacy.query("SELECT id FROM verification WHERE id='daymark-seed:workspace'")).rowCount, 0);
+    // Ordinary Neander Publish runs migrations and starts the new image without the initial seed command.
+    await startApp(url);
+    const retired = await fetch(new URL(`/api/public/availability?username=maya-chen&eventSlug=discovery-call&date=${date}&tz=UTC`, origin));
+    assert.equal(retired.status, 410);
+    assert.equal((await legacy.query('SELECT id FROM "user"')).rowCount, 0);
+    assert.deepEqual(await seed({ databaseUrl: url.href }), { created: false });
+  } finally {
+    await stopApp();
+    await legacy.end();
+    await db.query(`DROP DATABASE "${emptied}"`);
   }
 
   const unseeded = `daymark_unseeded_${suffix}`;
@@ -231,7 +284,6 @@ const assertCallback = async (result, expected) => {
 };
 
 try {
-  await check('historical-migration', historicalMigration);
   authFixture = await startAuthEmulator();
   const env = {
     ...authFixture.runtimeEnvironment,
@@ -255,6 +307,7 @@ try {
     await ready();
   }
 
+  await check('historical-migration', () => historicalMigration(startApp));
   browser = await chromium.launch();
   const databaseName = `daymark_first_use_${suffix}`;
   const firstUseUrl = new URL(databaseUrl);
@@ -272,10 +325,7 @@ try {
       assert.equal(measurements.filter(({state}) => state.startsWith('first-use')).length, 7);
     });
   } finally {
-    if (running) {
-      await exec('docker', ['rm', '--force', name]);
-      running = false;
-    }
+    await stopApp();
     await firstUseDb.end();
     await db.query(`DROP DATABASE "${databaseName}"`);
   }
