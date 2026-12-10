@@ -15,6 +15,7 @@ const issuanceLimit = 10;
 const issuancePrefix = "daymark.session-issuance:";
 const recoveryPrefix = issuancePrefix + "recovery:";
 const confirmationPrefix = issuancePrefix + "confirmation:";
+const browserLeasePrefix = issuancePrefix + "browser-lease:";
 const successorPrefix = issuancePrefix + "successor:";
 const logoutBoundaryPrefix = issuancePrefix + "logout-boundary:";
 const prunedPrefix = issuancePrefix + "pruned:";
@@ -23,6 +24,7 @@ const issuanceCleanupLimit = 100;
 const activeLeaseLimit = 5;
 const exchangeBusy = Symbol("exchange busy");
 const exchangeDelays = [25, 50, 75, 100, 150, 200, 250];
+const randomId = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 async function retryExchange<T>(attempt: () => Promise<T | typeof exchangeBusy>) {
   let result = await attempt();
@@ -53,6 +55,14 @@ function logoutBoundaryKey(tenantId: string, id: string) {
 
 function logoutKey(tenantId: string, id: string) {
   return logoutPrefix + sessionId(JSON.stringify([tenantId, id]));
+}
+
+function browserLeaseKey(tenantId: string, id: string) {
+  return browserLeasePrefix + sessionId(JSON.stringify([tenantId, id]));
+}
+
+function accountBrowserPrefix(accountKey: string) {
+  return browserLeasePrefix + accountKey + ':';
 }
 
 function prunedKey(tenantId: string, id: string) {
@@ -136,8 +146,12 @@ export async function POST(request: Request) {
   const input = await request.json().catch(() => null);
   if (!input || typeof input.idToken !== "string" || input.idToken.length > 20000) return Response.json({ error: "Sign in again." }, { status: 400 });
   const deviceId = input.deviceRecoveryId;
-  if (deviceId !== undefined && (typeof deviceId !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(deviceId))) {
+  if (deviceId !== undefined && (typeof deviceId !== "string" || !randomId.test(deviceId))) {
     return Response.json({ error: "Start device recovery again." }, { status: 400 });
+  }
+  const browserId = input.browserId;
+  if (browserId !== undefined && (typeof browserId !== "string" || !randomId.test(browserId))) {
+    return Response.json({ error: "Sign in again." }, { status: 400 });
   }
   try {
     const auth = tenantAuth();
@@ -155,6 +169,7 @@ export async function POST(request: Request) {
     const accountKey = JSON.stringify([tenantId, identity.uid]);
     const identifier = issuancePrefix + accountKey;
     const confirmationIdentifier = confirmationPrefix + accountKey;
+    const browserScope = browserId ? accountBrowserPrefix(accountKey) + sessionId(browserId) : undefined;
     const previousCookie = sessionCookie(request.headers);
     const previousSessionId = previousCookie ? sessionId(previousCookie) : null;
     const recoveryProof = deviceId ? `device:${deviceId}` : previousCookie;
@@ -166,7 +181,8 @@ export async function POST(request: Request) {
       const now = new Date();
       const related = previousSessionId ? await relatedSessionIds(transaction, tenantId, identity.uid, previousSessionId, now) : [];
       const previousLogout = related.length ? await latestLogout(transaction, tenantId, identity.uid, related, now) : undefined;
-      if (previousLogout && previousLogout.createdAt >= authenticatedAt) {
+      const browserLogout = browserScope ? await latestLogout(transaction, tenantId, identity.uid, [browserScope], now) : undefined;
+      if ([previousLogout, browserLogout].some(logout => logout && logout.createdAt >= authenticatedAt)) {
         return { kind: "signed-out" as const };
       }
       // Calendar disconnect locks the host before dropping pending authorizations linked to sessions.
@@ -297,6 +313,12 @@ export async function POST(request: Request) {
         id, token: id, userId: identity.uid, createdAt: authenticatedAt,
         expiresAt, updatedAt: now,
       });
+      if (browserScope) {
+        await transaction.insert(verification).values({
+          id: browserLeaseKey(tenantId, id), identifier: browserScope, value: id,
+          expiresAt, createdAt: now, updatedAt: now,
+        });
+      }
       if (previousSessionId && predecessorOwned) {
         if (previousLogout) {
           // Preserve the last logout before the predecessor starts pointing to a new lease.
@@ -385,14 +407,26 @@ export async function DELETE(request: Request) {
     const userId = lease?.userId ?? predecessor?.identifier.slice(successorPrefix.length)
       ?? await findPrunedOwner(database, tenantId, id, now);
     if (userId) {
-      const identifier = issuancePrefix + JSON.stringify([tenantId, userId]);
+      const accountKey = JSON.stringify([tenantId, userId]);
+      const identifier = issuancePrefix + accountKey;
       const removed = await retryExchange(() => database.transaction(async (transaction) => {
         if (!await tryIssuanceLock(transaction, identifier)) return exchangeBusy;
         const now = new Date();
         const related = await relatedSessionIds(transaction,tenantId,userId,id,now,true);
-        await transaction.delete(sessions).where(and(inArray(sessions.id, related), eq(sessions.userId, userId)));
+        const [binding] = await transaction.select({ identifier: verification.identifier, createdAt: verification.createdAt }).from(verification).where(and(
+          eq(verification.id, browserLeaseKey(tenantId, id)), gt(verification.expiresAt, now),
+        )).limit(1);
+        const scope = binding?.identifier.startsWith(accountBrowserPrefix(accountKey)) ? binding.identifier : undefined;
+        const previousLogout = scope ? await latestLogout(transaction, tenantId, userId, [scope], now) : undefined;
+        const browserScope = scope && binding && (!previousLogout || binding.createdAt > previousLogout.createdAt) ? scope : undefined;
+        const browserLeases = browserScope ? transaction.select({ id: verification.value }).from(verification)
+          .where(and(eq(verification.identifier, browserScope), gt(verification.expiresAt, now))) : undefined;
+        await transaction.delete(sessions).where(and(eq(sessions.userId, userId), or(
+          inArray(sessions.id, related), browserLeases ? inArray(sessions.id, browserLeases) : undefined,
+        )));
         // Rotations still belong to this logout after their lease rows are removed.
-        await recordLogout(transaction, tenantId, userId, related, now, new Date(now.getTime() + issuanceWindow));
+        await recordLogout(transaction, tenantId, userId, browserScope ? [...related, browserScope] : related,
+          now, new Date(now.getTime() + issuanceWindow));
         return true;
       }));
       if (removed === exchangeBusy) {

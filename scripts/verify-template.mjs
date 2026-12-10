@@ -50,6 +50,51 @@ async function json(response, status = 200) {
   return response.json();
 }
 
+async function checkSignOutDuringFirstSignIn() {
+  const credentials = { email: 'first-sign-in-logout@example.invalid', password };
+  await authFixture.auth.createUser(credentials);
+  const context = await browser.newContext();
+  const otherDevice = await browser.newContext();
+  const held = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  try {
+    await nativeLogin(otherDevice.request, origin.origin, credentials);
+    const first = await context.newPage();
+    const pending = await context.newPage();
+    const path = '**/api/auth/managed';
+    await pending.route(path, async route => {
+      if (route.request().method() === 'POST') {
+        held.resolve(route.request().postDataJSON().browserId);
+        await release.promise;
+      }
+      await route.continue();
+    });
+    await Promise.all([first.goto(origin.origin + '/login'), pending.goto(origin.origin + '/login')]);
+    for (const page of [first, pending]) {
+      await page.getByLabel('Email address').fill(credentials.email);
+      await page.getByLabel('Password').fill(password);
+    }
+    await pending.getByRole('button', { name: 'Log in', exact: true }).click();
+    const browserId = await Promise.race([
+      held.promise, delay(10_000, undefined, { ref: false }).then(() => assert.fail('The pending sign-in did not reach its exchange')),
+    ]);
+    assert.ok(browserId);
+    const firstExchange = first.waitForRequest(request => request.url().endsWith('/api/auth/managed') && request.method() === 'POST');
+    await first.getByRole('button', { name: 'Log in', exact: true }).click();
+    assert.equal((await firstExchange).postDataJSON().browserId, browserId);
+    await first.getByRole('button', { name: 'Log out', exact: true }).click();
+    await expect(first).toHaveURL(origin.origin + '/login');
+    release.resolve();
+    await expect(pending.getByText('This device signed out. Sign in again.')).toBeVisible();
+    assert.equal((await context.request.get(origin.origin + '/api/me')).status(), 401);
+    assert.equal((await otherDevice.request.get(origin.origin + '/api/me')).status(), 200);
+  } finally {
+    release.resolve();
+    await context.close();
+    await otherDevice.close();
+  }
+}
+
 async function checkExpiredDeviceConfirmation() {
   const credentials={email:'expired-device-confirmation@example.invalid',password};
   const account=await authFixture.auth.createUser(credentials);
@@ -494,6 +539,7 @@ try {
   }
   await checkSessionDuringCalendarDisconnect();
   await checkExpiredDeviceConfirmation();
+  await checkSignOutDuringFirstSignIn();
   for (let count = await issued(); count < 10; count++) {
     await nativeLogin(context.request, origin.origin, {email:DEMO_EMAIL,password});
   }

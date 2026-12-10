@@ -7,6 +7,24 @@ type Credentials = { email: string; password: string; name?: string; timezone?: 
 type AuthResult = { error: { message: string; code?: string; replacementCount?: number; deviceRecoveryId?: string } | null };
 
 const replacementKey = "daymark.confirmed-device-replacement";
+const browserKey = "daymark.session-browser";
+let temporaryBrowserId: string | undefined;
+
+function sessionBrowserId() {
+  const readOrCreate = () => {
+    try {
+      const existing = window.localStorage.getItem(browserKey);
+      if (existing) return existing;
+      const id = window.crypto.randomUUID();
+      window.localStorage.setItem(browserKey, id);
+      return id;
+    } catch {
+      return temporaryBrowserId ??= window.crypto.randomUUID();
+    }
+  };
+  // Initial sign-ins in separate tabs must agree before either gets a session cookie.
+  return navigator.locks ? navigator.locks.request(browserKey, readOrCreate) : readOrCreate();
+}
 
 function confirmedReplacement(uid: string, replacement?: string | null) {
   try {
@@ -21,6 +39,7 @@ function confirmedReplacement(uid: string, replacement?: string | null) {
 
 async function authenticate(input: Credentials, create: boolean): Promise<AuthResult> {
   try {
+    const browserId = await sessionBrowserId();
     const response = await fetch("/api/auth/managed", { cache: "no-store" });
     if (!response.ok) return { error: { message: "Sign-in is still being prepared. Try again shortly." } };
     const config = await response.json();
@@ -39,7 +58,7 @@ async function authenticate(input: Credentials, create: boolean): Promise<AuthRe
       const recoveryId = create ? undefined : input.deviceRecoveryId ?? confirmedReplacement(uid);
       const result = await fetch("/api/auth/managed", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ idToken: await signed.user.getIdToken(create), name: input.name, deviceRecoveryId: recoveryId,
+        body: JSON.stringify({ idToken: await signed.user.getIdToken(create), name: input.name, deviceRecoveryId: recoveryId, browserId,
           timezone: input.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? "UTC" }),
       });
       if (!result.ok && create) return recoveryAfterSignup();
