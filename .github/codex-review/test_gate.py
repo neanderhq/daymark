@@ -134,13 +134,21 @@ class ReviewGateTest(unittest.TestCase):
         pr = self.fixture()
         approved = self.trusted_status(gate.APPROVED)
         dispatch = f"repos/{gate.REPO}/actions/workflows/codex-review-gate.yml/dispatches"
-        with patch.object(gate, "pages", side_effect=lambda path: [pr] if "state=open" in path else []), patch.object(
-                gate, "api", side_effect=[{"statuses": [approved]}, {}]) as api, patch.object(
-                gate, "verified_verdict", return_value="block") as verdict:
-            gate.reconcile_shared_heads(HEAD, unmatched_review=True)
-        verdict.assert_called_once_with([],pr["number"],BASE,HEAD)
-        self.assertEqual(api.call_args_list[-1],call(dispatch,{"ref":"main","inputs":{
-            "pr_number":str(pr["number"]),"expected_head":HEAD}}))
+        for outcome in ("block", None):
+            with self.subTest(outcome=outcome), patch.object(
+                    gate, "pages", side_effect=lambda path: [pr] if "state=open" in path else []), patch.object(
+                    gate, "api", side_effect=[{"statuses": [approved]}, {}]) as api, patch.object(
+                    gate, "verified_verdict", return_value=outcome) as verdict:
+                gate.reconcile_shared_heads("c" * 40, unmatched_review=True)
+                verdict.assert_called_once_with([], pr["number"], BASE, HEAD)
+                self.assertEqual(api.call_args_list[-1], call(dispatch, {"ref": "main", "inputs": {
+                    "pr_number": str(pr["number"]), "expected_head": HEAD}}))
+        with patch.object(gate, "pulls_at", return_value=[pr]), patch.object(gate, "pages", return_value=[]), patch.object(
+                gate, "api", return_value=pr), patch.object(gate.time, "monotonic", side_effect=[0, 2701]), patch.object(
+                gate, "set_status") as status:
+            with self.assertRaises(SystemExit):
+                gate.verify(pr, HEAD)
+        self.assertEqual(status.call_args_list, [call(HEAD, "pending", gate.WAITING), call(HEAD, "failure", gate.UNAVAILABLE)])
 
     def test_refresh_revokes_a_previous_pass_on_the_exact_head(self):
         pr = self.fixture()

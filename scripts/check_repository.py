@@ -48,8 +48,11 @@ def main():
                             'The verifier must serialize writes to the exact commit')
                 else:
                     permissions.update({'actions': 'write', 'statuses': 'read'})
-                    require(job.get('if') == "github.event_name == 'workflow_run' && github.event.action == 'completed' && github.event.workflow_run.event == 'pull_request'",
-                            'Reconciliation must follow completion of a pull request workflow')
+                    reconcile_when = " ".join(job.get('if', '').split())
+                    require(reconcile_when == (
+                        "github.event_name == 'workflow_run' && github.event.action == 'completed' && "
+                        "(github.event.workflow_run.event == 'pull_request' || needs.pin.outputs.unmatched_review == 'true')"
+                    ), 'Reconciliation must follow a completed pull request or pinned review signal')
                 require(job.get('permissions') == permissions,
                         'The verifier owns status writes and reconciliation owns workflow dispatches')
                 require(set(data['on']) == {'workflow_run', 'workflow_dispatch'} and

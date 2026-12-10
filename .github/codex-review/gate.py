@@ -179,12 +179,13 @@ def reconcile_shared_heads(trigger_head, unmatched_review=False):
         statuses = api(f"repos/{REPO}/commits/{head}/status")["statuses"]
         trusted = next((status for status in statuses if trusted_status(status)), None)
         formerly_shared = trusted and trusted.get("description") == AMBIGUOUS
+        previously_approved = trusted and trusted.get("description") == APPROVED
         needs_review_refresh = False
-        if unmatched_review and (not trusted or trusted.get("description") == APPROVED):
+        if unmatched_review and (not trusted or previously_approved):
             number, base = pr["number"], pr["base"]["sha"]
             reports = list(pages(f"repos/{REPO}/pulls/{number}/reviews"))
             verdict = verified_verdict(reports, number, base, head)
-            needs_review_refresh = verdict == "block" or (verdict == "pass" and not trusted)
+            needs_review_refresh = verdict != "pass" if previously_approved else verdict is not None
         if formerly_shared or needs_review_refresh:
             # The dispatched verifier holds the concurrency group for the SHA it writes.
             api(f"repos/{REPO}/actions/workflows/codex-review-gate.yml/dispatches", {
