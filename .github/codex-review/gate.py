@@ -13,6 +13,7 @@ import time
 REPO = "neanderhq/daymark"
 CONTEXT = "Codex code review"
 PRINCIPAL = "daymark-codex-review"
+PUBLISHER_USER_ID = 364375185  # neander-clone-lab[bot]
 MARKER = re.compile(r"<!-- codex-review-v1 (pass|block) ([A-Za-z0-9+/=]{1,1000}) -->")
 REPAIR = re.compile(r"codex/daymark-fix-[0-9a-f]{16}")
 GENERATED_SUBJECT = "Apply a Daymark maintenance fix"
@@ -50,7 +51,8 @@ def message(number, base, head, verdict):
 def verified_verdict(reviews, number, base, head):
     accepted = False
     for review in reviews:
-        if review.get("commit_id") != head or review.get("state") != "COMMENTED":
+        if (review.get("commit_id") != head or review.get("state") != "COMMENTED"
+                or (review.get("user") or {}).get("id") != PUBLISHER_USER_ID):
             continue
         match = MARKER.search(review.get("body") or "")
         if not match:
@@ -178,10 +180,11 @@ def reconcile_shared_heads(trigger_head, unmatched_review=False):
         pr = matches[0]
         statuses = api(f"repos/{REPO}/commits/{head}/status")["statuses"]
         trusted = next((status for status in statuses if trusted_status(status)), None)
-        formerly_shared = trusted and trusted.get("description") == AMBIGUOUS
-        previously_approved = trusted and trusted.get("description") == APPROVED
+        description = trusted.get("description") if trusted else None
+        formerly_shared = description == AMBIGUOUS
+        previously_approved = description == APPROVED
         needs_review_refresh = False
-        if unmatched_review and (not trusted or previously_approved):
+        if unmatched_review and description in {None, APPROVED, UNAVAILABLE}:
             number, base = pr["number"], pr["base"]["sha"]
             reports = list(pages(f"repos/{REPO}/pulls/{number}/reviews"))
             verdict = verified_verdict(reports, number, base, head)

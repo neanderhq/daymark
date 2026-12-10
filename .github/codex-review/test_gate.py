@@ -28,7 +28,8 @@ class ReviewGateTest(unittest.TestCase):
                     input=gate.message(22, BASE, HEAD, verdict), stderr=subprocess.DEVNULL,
                 )
                 marker = f"<!-- codex-review-v1 {verdict} {base64.b64encode(signature).decode()} -->"
-                return {"commit_id": HEAD, "state": "COMMENTED", "body": marker}
+                return {"commit_id": HEAD, "state": "COMMENTED", "body": marker,
+                        "user": {"id": gate.PUBLISHER_USER_ID}}
 
             accepted, blocked = record("pass"), record("block")
             with patch.object(gate, "SIGNERS", signers):
@@ -37,6 +38,15 @@ class ReviewGateTest(unittest.TestCase):
                 self.assertEqual(gate.verified_verdict([blocked, accepted], 22, BASE, HEAD), "block")
                 self.assertIsNone(gate.verified_verdict([accepted], 23, BASE, HEAD))
                 self.assertIsNone(gate.verified_verdict([accepted], 22, "c" * 40, HEAD))
+                withdrawn = accepted | {"body": "Codex review withdrawn."}
+                copied = accepted | {"user": {"id": 1}}
+                self.assertIsNone(gate.verified_verdict([withdrawn, copied], 22, BASE, HEAD))
+                with patch.object(gate, "pulls_at", return_value=[self.fixture()]), patch.object(
+                        gate, "pages", return_value=[withdrawn, copied]), patch.object(gate, "api", return_value=self.fixture()), patch.object(
+                        gate.time, "monotonic", side_effect=[0, 2701]), patch.object(gate, "set_status") as status:
+                    with self.assertRaises(SystemExit):
+                        gate.verify(self.fixture(), HEAD)
+                    self.assertEqual(status.call_args_list, [call(HEAD, "pending", gate.WAITING), call(HEAD, "failure", gate.UNAVAILABLE)])
 
     def fixture(self, number=22, branch="codex/daymark-fix-0123456789abcdef"):
         return {"number": number, "state": "open", "head": {
@@ -164,6 +174,17 @@ class ReviewGateTest(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 gate.main()
         self.assertEqual([call.args[:2] for call in status.call_args_list], [(HEAD, "pending"), (HEAD, "failure")])
+
+    def test_unmatched_late_pass_refreshes_an_unavailable_review(self):
+        pr = self.fixture()
+        unavailable = self.trusted_status(gate.UNAVAILABLE)
+        dispatch = f"repos/{gate.REPO}/actions/workflows/codex-review-gate.yml/dispatches"
+        with patch.object(gate, "pages", side_effect=lambda path: [pr] if "state=open" in path else []), patch.object(
+                gate, "api", side_effect=[{"statuses": [unavailable]}, {}]) as api, patch.object(
+                gate, "verified_verdict", return_value="pass"):
+            gate.reconcile_shared_heads("c" * 40, unmatched_review=True)
+        self.assertEqual(api.call_args_list[-1], call(dispatch, {"ref": "main", "inputs": {
+            "pr_number": str(pr["number"]), "expected_head": HEAD}}))
 
     def test_numbered_refresh_verifies_the_open_repair_at_its_pinned_head(self):
         survivor = self.fixture(23)
