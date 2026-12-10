@@ -225,6 +225,10 @@ export function createZonedWallCalendar(timezone: string) {
   }
 
   return {
+    hasFold(date: string) {
+      const segments = day(date);
+      return segments.some((segment, index) => index > 0 && segment.startMinute < segments[index - 1].endMinute);
+    },
     start(date: string, minute: number) {
       const segment = day(date).find(part => part.startMinute <= minute && minute < part.endMinute);
       return segment ? new Date(segment.startUtc + (minute - segment.startMinute) * minuteMs) : null;

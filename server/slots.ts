@@ -104,6 +104,16 @@ function blockedUtcIntervals(blocked: { date: string; startMinute: number; endMi
   return merged.flatMap(({ date, startMinute, endMinute }) => calendar.intervals(date, startMinute, endMinute));
 }
 
+function continuousUtcCoverage(intervals: { start: Date; end: Date }[]) {
+  const merged: typeof intervals = [];
+  for (const interval of intervals.sort((left, right) => +left.start - +right.start)) {
+    const previous = merged.at(-1);
+    if (!previous || interval.start > previous.end) merged.push({ ...interval });
+    else if (interval.end > previous.end) previous.end = interval.end;
+  }
+  return merged;
+}
+
 export async function getAvailableSlots(query: {
   hostId: string;
   hostTimezone: string;
@@ -202,19 +212,28 @@ export async function getAvailableSlots(query: {
       }
     }
 
-    for (const range of effectiveRanges) {
-      const availableIntervals = calendar.intervals(hostDate, range.startMinute, range.endMinute)
-        .filter(interval => interval.end.getTime() - interval.start.getTime() >= durationMs);
+    if (!effectiveRanges.length) continue;
+    const ranges = effectiveRanges.map(range => ({ ...range, intervals: calendar.intervals(hostDate, range.startMinute, range.endMinute) }));
+    // A repeated hour can move between adjacent wall ranges mid-booking. Keep their original start grids.
+    const longEnough = (interval: { start: Date; end: Date }) => +interval.end - +interval.start >= durationMs;
+    const foldCoverage = calendar.hasFold(hostDate)
+      ? continuousUtcCoverage(ranges.flatMap(range => range.intervals)).filter(longEnough)
+      : undefined;
+    const checkedFoldMinutes = foldCoverage && new Set<number>();
+    for (const range of ranges) {
+      const availableIntervals = foldCoverage ?? range.intervals.filter(longEnough);
       if (!availableIntervals.length) continue;
       const increment = applySchedulingLimits
         ? rules.startTimeIncrementMinutes ?? query.durationMinutes
         : query.durationMinutes;
       for (let minute = range.startMinute; minute < range.endMinute; minute += increment) {
+        if (checkedFoldMinutes?.has(minute)) continue;
+        checkedFoldMinutes?.add(minute);
         const start = calendar.start(hostDate, minute);
         if (!start) continue;
-        if (getDateInTimezone(start, query.timezone) !== query.date) continue;
         const end = new Date(start.getTime() + durationMs);
         if (!availableIntervals.some(interval => start >= interval.start && end <= interval.end) ||
+          getDateInTimezone(start, query.timezone) !== query.date ||
           blockedIntervals.some(blocked => intervalsOverlap({ start, end }, blocked))) continue;
         candidates.set(start.getTime(), start);
       }

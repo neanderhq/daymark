@@ -168,6 +168,24 @@ test('availability and booking writes honor elapsed meeting time across a clock 
   const betweenOccurrences = new Date(fall + 'T05:30:00Z');
   assert.ok((await getAvailableSlots({ ...fallQuery, durationMinutes: 60 })).some(slot => +slot === +betweenOccurrences));
 
+  const publicFall = async () => {
+    const response = await monthAvailability(new Request(
+      `http://127.0.0.1:3000/api/public/availability?username=fixture&eventSlug=review&date=${fall}&tz=UTC`,
+    ));
+    assert.equal(response.status, 200);
+    return (await response.json()).slots;
+  };
+  const lateRange = { weekday: 0, startMinute: 90, endMinute: 150 };
+  rows.set(availabilityRange, [{ weekday: 0, startMinute: 0, endMinute: 90 }, lateRange]);
+  assert.ok((await publicFall()).includes(betweenOccurrences.toISOString()));
+  const foldedBooking = await create(betweenOccurrences);
+  assert.deepEqual(inserted.at(-1).startUtc, betweenOccurrences);
+  assert.equal(inserted.at(-1).id, foldedBooking.id);
+  rows.set(availabilityRange, [{ weekday: 0, startMinute: 0, endMinute: 80 }, lateRange]);
+  assert.ok(!(await publicFall()).includes(betweenOccurrences.toISOString()));
+  await assert.rejects(create(betweenOccurrences), StaleBookingDetailsError);
+  rows.set(availabilityRange, [{ weekday: 0, startMinute: 0, endMinute: 120 }]);
+
   blocked.push({ date: fall, startMinute: 75, endMinute: 90 });
   const firstBlocked = new Date(fall + 'T05:15:00Z');
   const secondBlocked = new Date(fall + 'T06:15:00Z');
