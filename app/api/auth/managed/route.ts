@@ -49,6 +49,15 @@ function logoutKey(tenantId: string, id: string) {
   return logoutPrefix + sessionId(JSON.stringify([tenantId, id]));
 }
 
+async function endedBeforeExchange(transaction: DbTransaction, tenantId: string, accountKey: string, id: string, authenticatedAt: Date, now: Date) {
+  const [signedOut] = await transaction.select({ id: verification.id }).from(verification).where(and(
+    eq(verification.id, logoutKey(tenantId, id)),
+    eq(verification.identifier, logoutPrefix + accountKey), gt(verification.expiresAt, now),
+    gte(verification.createdAt, authenticatedAt),
+  )).limit(1);
+  return Boolean(signedOut);
+}
+
 async function findSuccessor(database: DbTransaction | ReturnType<typeof getDb>, tenantId: string, id: string) {
   const [successor] = await database.select({ identifier: verification.identifier, id: verification.value }).from(verification)
     .where(and(eq(verification.id, successorKey(tenantId, id)), gt(verification.expiresAt, new Date()))).limit(1);
@@ -97,12 +106,8 @@ export async function POST(request: Request) {
     const session = await retryExchange(() => getDb().transaction(async (transaction) => {
       if (!await tryIssuanceLock(transaction, identifier)) return exchangeBusy;
       const now = new Date();
-      if (previousSessionId) {
-        const [signedOut] = await transaction.select({ id: verification.id }).from(verification).where(and(
-          eq(verification.id, logoutKey(tenantId, previousSessionId)),
-          eq(verification.identifier, logoutPrefix + accountKey), gt(verification.expiresAt, now),
-        )).limit(1);
-        if (signedOut) return { kind: "signed-out" as const };
+      if (previousSessionId && await endedBeforeExchange(transaction, tenantId, accountKey, previousSessionId, authenticatedAt, now)) {
+        return { kind: "signed-out" as const };
       }
       // Calendar disconnect locks the host before dropping pending authorizations linked to sessions.
       const [profile] = await transaction.select({ username: user.username }).from(user)
@@ -122,8 +127,12 @@ export async function POST(request: Request) {
           .orderBy(desc(verification.createdAt), desc(verification.id)).limit(1);
         if (recovery) {
           const cookie = replacementCookie(recoveryProof, recovery.nonce);
+          const recoveredId = sessionId(cookie);
+          if (await endedBeforeExchange(transaction, tenantId, accountKey, recoveredId, authenticatedAt, now)) {
+            return { kind: "signed-out" as const };
+          }
           const [lease] = await transaction.select({ expiresAt: sessions.expiresAt }).from(sessions)
-            .where(and(forUser, eq(sessions.id, sessionId(cookie))));
+            .where(and(forUser, eq(sessions.id, recoveredId)));
           if (lease) return { kind: "session" as const, cookie, expiresAt: lease.expiresAt };
           staleRecovery = true;
         }
