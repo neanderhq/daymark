@@ -177,6 +177,23 @@ test('concurrent managed sign-ins respect both per-identity limits', async () =>
     assert.equal(logoutPredecessor.status, 200);
     assert.equal(leaseOwner(successor), undefined);
     assert.deepEqual(lockKeys.splice(0), [[issuanceKey('predecessor-logout')]]);
+    for (const signedOutCookie of [predecessor, successor]) {
+      const deferred = await exchange('predecessor-logout', signedOutCookie);
+      assert.equal(deferred.status, 401);
+      assert.equal(deferred.headers.get('set-cookie'), null);
+      assert.equal(active('predecessor-logout'), 0);
+    }
+    assert.deepEqual(lockKeys.splice(0), [[issuanceKey('predecessor-logout')], [issuanceKey('predecessor-logout')]]);
+
+    const [endLease] = await batch('logout-first', 1, 1);
+    const ended = await DELETE(new Request(origin, { method: 'DELETE', headers: { origin, cookie: endLease } }));
+    assert.equal(ended.status, 200);
+    const queued = await exchange('logout-first', endLease);
+    assert.equal(queued.status, 401);
+    assert.equal(queued.headers.get('set-cookie'), null);
+    assert.equal(active('logout-first'), 0);
+    assert.deepEqual(lockKeys.splice(0), [[issuanceKey('logout-first')], [issuanceKey('logout-first')]]);
+    await batch('logout-first', 1, 1);
 
     const expired = '2000-01-01';
     const insertVerification = sqlite.prepare(

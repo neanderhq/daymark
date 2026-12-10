@@ -16,6 +16,7 @@ const issuancePrefix = "daymark.session-issuance:";
 const recoveryPrefix = issuancePrefix + "recovery:";
 const confirmationPrefix = issuancePrefix + "confirmation:";
 const successorPrefix = issuancePrefix + "successor:";
+const logoutPrefix = issuancePrefix + "logout:";
 const issuanceCleanupLimit = 100;
 const activeLeaseLimit = 5;
 const exchangeBusy = Symbol("exchange busy");
@@ -42,6 +43,10 @@ function replacementCookie(previousCookie: string, nonce: string) {
 
 function successorKey(tenantId: string, id: string) {
   return successorPrefix + sessionId(JSON.stringify([tenantId, id]));
+}
+
+function logoutKey(tenantId: string, id: string) {
+  return logoutPrefix + sessionId(JSON.stringify([tenantId, id]));
 }
 
 async function findSuccessor(database: DbTransaction | ReturnType<typeof getDb>, tenantId: string, id: string) {
@@ -91,10 +96,17 @@ export async function POST(request: Request) {
       : null;
     const session = await retryExchange(() => getDb().transaction(async (transaction) => {
       if (!await tryIssuanceLock(transaction, identifier)) return exchangeBusy;
+      const now = new Date();
+      if (previousSessionId) {
+        const [signedOut] = await transaction.select({ id: verification.id }).from(verification).where(and(
+          eq(verification.id, logoutKey(tenantId, previousSessionId)),
+          eq(verification.identifier, logoutPrefix + accountKey), gt(verification.expiresAt, now),
+        )).limit(1);
+        if (signedOut) return { kind: "signed-out" as const };
+      }
       // Calendar disconnect locks the host before dropping pending authorizations linked to sessions.
       const [profile] = await transaction.select({ username: user.username }).from(user)
         .where(eq(user.id, identity.uid)).for("no key update");
-      const now = new Date();
       const forUser = eq(sessions.userId, identity.uid);
       const expired = lte(sessions.expiresAt, now);
       const unusable = revocationCutoff
@@ -214,6 +226,7 @@ export async function POST(request: Request) {
     }, { isolationLevel: "read committed" }));
     if (session === exchangeBusy) return Response.json({ error: "Sign-in is busy. Try again shortly." }, { status: 503 });
     if (!session) return Response.json({ error: "Too many recent sign-ins. Try again shortly." }, { status: 429 });
+    if (session.kind === "signed-out") return Response.json({ error: "This device signed out. Sign in again." }, { status: 401 });
     if (session.kind === "device-limit") {
       const oldest = session.replacementCount === 1 ? "oldest session" : `${session.replacementCount} oldest sessions`;
       return Response.json({
@@ -257,6 +270,12 @@ export async function DELETE(request: Request) {
         const successor = await findSuccessor(transaction, tenantId, id);
         const related = successor?.identifier === successorPrefix + userId ? [id, successor.id] : [id];
         await transaction.delete(sessions).where(and(inArray(sessions.id, related), eq(sessions.userId, userId)));
+        // Fence exchanges already carrying either cookie until their recent sign-in proof expires.
+        const now = new Date();
+        await transaction.insert(verification).values(related.map(leaseId => ({
+          id: logoutKey(tenantId, leaseId), identifier: logoutPrefix + JSON.stringify([tenantId, userId]),
+          value: "signed-out", expiresAt: new Date(now.getTime() + issuanceWindow), createdAt: now, updatedAt: now,
+        }))).onConflictDoNothing();
         return true;
       }));
       if (removed === exchangeBusy) {
