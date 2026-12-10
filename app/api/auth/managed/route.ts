@@ -34,8 +34,9 @@ export async function POST(request: Request) {
   if (!input || typeof input.idToken !== "string" || input.idToken.length > 20000) return Response.json({ error: "Sign in again." }, { status: 400 });
   try {
     const identity = await tenantAuth().verifyIdToken(input.idToken, true);
-    if (!identity.email || Date.now() / 1000 - identity.auth_time > 300) return Response.json({ error: "Sign in again." }, { status: 401 });
-    const name = normalizeUserName(input.name ?? identity.name ?? identity.email.split("@")[0]);
+    const email = identity.email;
+    if (!email || Date.now() / 1000 - identity.auth_time > 300) return Response.json({ error: "Sign in again." }, { status: 401 });
+    const name = normalizeUserName(input.name ?? identity.name ?? email.split("@")[0]);
     if (!name || !isIanaTimezone(input.timezone)) return Response.json({ error: "Enter a valid name and time zone." }, { status: 400 });
     const tenantId = authConfiguration().tenantId;
     const identifier = issuancePrefix + JSON.stringify([tenantId, identity.uid]);
@@ -85,7 +86,7 @@ export async function POST(request: Request) {
 
       // Never link a native UID to a different existing host based on email alone.
       await transaction.insert(user).values({
-        id: identity.uid, name, email: identity.email.toLowerCase(),
+        id: identity.uid, name, email: email.toLowerCase(),
         emailVerified: Boolean(identity.email_verified), timezone: input.timezone,
         username: "host-" + createHash("sha256").update(identity.uid).digest("hex").slice(0, 12),
       }).onConflictDoNothing({ target: user.id });
