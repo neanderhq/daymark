@@ -212,13 +212,17 @@ test('concurrent managed sign-ins respect both per-identity limits', async () =>
     const [current]=await batch('double-rotation',1,1,intermediate);
     assert.equal(active('double-rotation'),1);
     assert.equal(leaseOwner(current),'double-rotation');
+    const delayedOriginalBeforeLogout=await exchange('double-rotation',original,undefined,Math.floor(Date.now()/1000)-2);
+    assert.equal(delayedOriginalBeforeLogout.status,401);
+    assert.equal(delayedOriginalBeforeLogout.headers.get('set-cookie'),null);
+    assert.equal(active('double-rotation'),1);
     assert.equal((await DELETE(new Request(origin,{method:'DELETE',headers:{origin,cookie:original}}))).status,200);
     assert.equal(leaseOwner(current),undefined);
     const delayedOriginal=await exchange('double-rotation',original,undefined,Math.floor(Date.now()/1000)-2);
     assert.equal(delayedOriginal.status,401);
     assert.equal(delayedOriginal.headers.get('set-cookie'),null);
     assert.equal(active('double-rotation'),0);
-    assert.deepEqual(lockKeys.splice(0),[[issuanceKey('double-rotation')],[issuanceKey('double-rotation')]]);
+    assert.deepEqual(lockKeys.splice(0),Array.from({length:3},()=>[issuanceKey('double-rotation')]));
 
     const expired = '2000-01-01';
     const insertVerification = sqlite.prepare(

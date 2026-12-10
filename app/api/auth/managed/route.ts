@@ -148,6 +148,12 @@ export async function POST(request: Request) {
           const [lease] = await transaction.select({ expiresAt: sessions.expiresAt }).from(sessions)
             .where(and(forUser, eq(sessions.id, recoveredId)));
           if (lease) return { kind: "session" as const, cookie, expiresAt: lease.expiresAt };
+          if (previousSessionId) {
+            const related=await relatedSessionIds(transaction,tenantId,identity.uid,previousSessionId,now);
+            const [replacement]=await transaction.select({id:sessions.id}).from(sessions)
+              .where(and(forUser,inArray(sessions.id,related))).limit(1);
+            if(replacement)return {kind:"stale-exchange" as const};
+          }
           staleRecovery = true;
         }
       }
@@ -250,6 +256,7 @@ export async function POST(request: Request) {
     if (session === exchangeBusy) return Response.json({ error: "Sign-in is busy. Try again shortly." }, { status: 503 });
     if (!session) return Response.json({ error: "Too many recent sign-ins. Try again shortly." }, { status: 429 });
     if (session.kind === "signed-out") return Response.json({ error: "This device signed out. Sign in again." }, { status: 401 });
+    if (session.kind === "stale-exchange") return Response.json({ error: "This sign-in was replaced. Use your current session." }, { status: 401 });
     if (session.kind === "device-limit") {
       const oldest = session.replacementCount === 1 ? "oldest session" : `${session.replacementCount} oldest sessions`;
       return Response.json({
