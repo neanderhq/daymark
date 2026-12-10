@@ -296,12 +296,23 @@ try {
       .find(cookie => cookie.name.startsWith('daymark.') && cookie.name.endsWith('.session')).value;
     const formerLease = await leaseCookie();
     await db.query('DELETE FROM session WHERE id=$1',[createHash('sha256').update(formerLease).digest('hex')]);
-    await nativeLogin(retryDevice.request,origin.origin,{email:DEMO_EMAIL,password,deviceRecoveryId});
+    const filler = await browser.newContext();
+    try { await nativeLogin(filler.request,origin.origin,{email:DEMO_EMAIL,password}); }
+    finally { await filler.close(); }
+    const liveIds = async () => (await db.query('SELECT id FROM session WHERE user_id=$1 ORDER BY id',[DEMO_HOST_ID])).rows;
+    const beforeStaleRetry = await liveIds();
+    const staleRetry = await nativeLogin(retryDevice.request,origin.origin,{
+      email:DEMO_EMAIL,password,deviceRecoveryId,expectedStatus:429,
+    });
+    assert.equal(staleRetry.code,'DEVICE_RECOVERY_EXPIRED');
+    assert.deepEqual(await liveIds(),beforeStaleRetry);
+    const confirmedAgain = randomUUID();
+    await nativeLogin(retryDevice.request,origin.origin,{email:DEMO_EMAIL,password,deviceRecoveryId:confirmedAgain});
     const recoveredLease = await leaseCookie();
     assert.notEqual(recoveredLease,formerLease);
-    await nativeLogin(retryDevice.request,origin.origin,{email:DEMO_EMAIL,password,deviceRecoveryId});
+    await nativeLogin(retryDevice.request,origin.origin,{email:DEMO_EMAIL,password,deviceRecoveryId:confirmedAgain});
     assert.equal(await leaseCookie(),recoveredLease);
-    assert.equal(await issued(),beforeRecovery+2);
+    assert.equal(await issued(),beforeRecovery+3);
     assert.equal(await sessionCount(),5);
   } finally {
     await Promise.all([oldDevice.close(),replacementDevice.close(),retryDevice.close()]);

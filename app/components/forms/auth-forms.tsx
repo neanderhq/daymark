@@ -88,7 +88,10 @@ export function LoginForm() {
         deviceRecoveryId: replaceDevice ? recoveryId.current ?? undefined : undefined,
       });
       if (result.error) {
-        if (result.error.code === "DEVICE_LIMIT") setReplacementCount(result.error.replacementCount ?? 1);
+        if (result.error.code === "DEVICE_RECOVERY_EXPIRED") {
+          recoveryId.current = null;
+          setReplacementCount(result.error.replacementCount ?? 1);
+        } else if (result.error.code === "DEVICE_LIMIT") setReplacementCount(result.error.replacementCount ?? 1);
         else if (!replaceDevice) setReplacementCount(0);
         setError(result.error.message || "We couldn’t sign you in. Please try again.");
         return;

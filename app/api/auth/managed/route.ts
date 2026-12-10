@@ -82,6 +82,7 @@ export async function POST(request: Request) {
       await transaction.delete(sessions).where(and(forUser, unusable));
 
       // A browser that missed the replacement response can retrieve the same live lease.
+      let staleRecovery = false;
       if (recoveryProof && recoveryIdentifier) {
         const [recovery] = await transaction.select({ nonce: verification.value }).from(verification)
           .where(and(eq(verification.identifier, recoveryIdentifier), gt(verification.expiresAt, now)))
@@ -91,6 +92,7 @@ export async function POST(request: Request) {
           const [lease] = await transaction.select({ expiresAt: sessions.expiresAt }).from(sessions)
             .where(and(forUser, eq(sessions.id, sessionId(cookie))));
           if (lease) return { kind: "session" as const, cookie, expiresAt: lease.expiresAt };
+          staleRecovery = true;
         }
       }
 
@@ -104,7 +106,9 @@ export async function POST(request: Request) {
           ) : undefined));
       if (issued.total >= issuanceLimit) return null;
       const replacementCount = Math.max(0, leases.total + 1 - activeLeaseLimit);
-      if (replacementCount && !deviceId) return { kind: "device-limit" as const, replacementCount };
+      if (replacementCount && (!deviceId || staleRecovery)) {
+        return { kind: "device-limit" as const, replacementCount, staleRecovery };
+      }
 
       const oldest = replacementCount
         ? transaction.select({ id: sessions.id }).from(sessions).where(otherLeases)
@@ -172,8 +176,11 @@ export async function POST(request: Request) {
     if (session.kind === "device-limit") {
       const oldest = session.replacementCount === 1 ? "oldest session" : `${session.replacementCount} oldest sessions`;
       return Response.json({
-        code: "DEVICE_LIMIT", replacementCount: session.replacementCount,
-        error: `Sign out on another device or replace the ${oldest}.`,
+        code: session.staleRecovery ? "DEVICE_RECOVERY_EXPIRED" : "DEVICE_LIMIT",
+        replacementCount: session.replacementCount,
+        error: session.staleRecovery
+          ? `Your previous replacement has ended. Confirm again to replace the ${oldest}.`
+          : `Sign out on another device or replace the ${oldest}.`,
       }, { status: 429 });
     }
     const response = NextResponse.json({ ok: true });
