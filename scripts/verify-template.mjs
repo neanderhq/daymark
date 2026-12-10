@@ -50,6 +50,44 @@ async function json(response, status = 200) {
   return response.json();
 }
 
+async function checkBookingDuringRename(visitor, booking, replacement) {
+  const counts = () => db.query(`SELECT
+    (SELECT count(*) FROM booking WHERE host_id=$1) AS bookings,
+    (SELECT count(*) FROM contact WHERE host_id=$1) AS contacts,
+    (SELECT count(*) FROM booking_email JOIN booking ON booking.id=booking_email.booking_id
+      WHERE booking.host_id=$1) AS outbox`, [DEMO_HOST_ID]);
+  const before = (await counts()).rows;
+  let response;
+  await db.query('BEGIN');
+  try {
+    await db.query('UPDATE "user" SET username=$1 WHERE id=$2', [replacement, DEMO_HOST_ID]);
+    // The anonymous lookup sees the old committed name. The booking writer must
+    // wait behind this transaction's host-row lock before it can recheck the link.
+    response = visitor.post(`${origin.origin}/api/public/bookings`, { data: booking, timeout: 20_000 });
+    const remaining = Date.now() + 10_000;
+    let waiting = false;
+    while (Date.now() < remaining) {
+      await db.query('SELECT pg_stat_clear_snapshot()');
+      const result = await db.query(`SELECT true FROM pg_stat_activity
+        WHERE datname=current_database() AND $1::int = ANY(pg_blocking_pids(pid))
+          AND query ILIKE '%for no key update%'`, [db.processID]);
+      if (result.rowCount) {
+        waiting = true;
+        break;
+      }
+      await delay(50);
+    }
+    assert.ok(waiting, 'The booking resolved its old URL and reached the locked write');
+    await db.query('COMMIT');
+  } catch (error) {
+    await db.query('ROLLBACK');
+    await response?.catch(() => {});
+    throw error;
+  }
+  await json(await response, 410);
+  assert.deepEqual((await counts()).rows, before);
+}
+
 try {
   authFixture = await startAuthEmulator();
   Object.assign(environment, authFixture.runtimeEnvironment);
@@ -105,6 +143,89 @@ try {
   const availability = await json(await anonymous.request.get(`${origin.origin}/api/public/availability?username=maya-chen&eventSlug=discovery-call&date=${date}&tz=UTC`));
   assert.ok(availability.slots.length > 0, 'Seeded hours must offer real bookable slots');
   const booking = { username: 'maya-chen', eventSlug: 'discovery-call', startUtc: availability.slots[0], timezone: 'UTC', name: 'Casey Morgan', email: 'casey.morgan@example.invalid', answers: [] };
+  const replacement = `maya-${randomUUID().slice(0, 8)}`;
+  const [event] = (await db.query(`SELECT name, coalesce(description, '') AS description, duration_minutes AS "durationMinutes",
+    location, slug, active FROM event_type WHERE user_id=$1 AND slug=$2 AND is_default`, [DEMO_HOST_ID, booking.eventSlug])).rows;
+  assert.ok(event, 'The seeded event is the default booking page');
+  const signupHost = `signup-${randomUUID()}`;
+  const signupEmail = `${signupHost}@example.invalid`;
+  const retiredOwner = `retired-${randomUUID()}`;
+  const conflictingOwner = `conflicting-${randomUUID()}`;
+  const collisionName = 'host-' + createHash('sha256').update(signupHost).digest('hex').slice(0, 12);
+  const collisionId = `public-username:${collisionName}`;
+  const signup = await browser.newContext({ extraHTTPHeaders: { origin: origin.origin } });
+  async function assertRetiredLink() {
+    await publicPage.goto(`${origin.origin}/${booking.username}/${booking.eventSlug}`);
+    await expect(publicPage.getByText(/This booking link has been retired/)).toBeVisible();
+    assert.equal((await anonymous.request.get(`${origin.origin}/api/public/availability?username=${booking.username}&eventSlug=${booking.eventSlug}&date=${date}&tz=UTC`)).status(), 410);
+    assert.equal((await anonymous.request.post(`${origin.origin}/api/public/bookings`, { data: booking })).status(), 410);
+  }
+  try {
+    await checkBookingDuringRename(anonymous.request, booking, replacement);
+    await json(await context.request.patch(`${origin.origin}/api/event-type`, { data: { ...event, username: booking.username } }));
+    await json(await context.request.patch(`${origin.origin}/api/event-type`, { data: { ...event, username: replacement } }));
+    await assertRetiredLink();
+    const replacementAvailability = await json(await anonymous.request.get(`${origin.origin}/api/public/availability?username=${replacement}&eventSlug=${booking.eventSlug}&date=${date}&tz=UTC`));
+    assert.ok(replacementAvailability.slots.length > 0, 'The new booking link remains bookable');
+
+    await db.query("INSERT INTO verification (id,identifier,value,expires_at) VALUES ($1,'public-username',$2,'infinity')", [collisionId, retiredOwner]);
+    await authFixture.auth.createUser({ uid: signupHost, email: signupEmail, password, emailVerified: true });
+    await nativeLogin(signup.request, origin.origin, { email: signupEmail, password, name: 'Signup fixture' });
+    const [created] = (await db.query('SELECT username FROM "user" WHERE id=$1', [signupHost])).rows;
+    assert.match(created.username, /^host-[a-f0-9]{12}$/);
+    assert.notEqual(created.username, collisionName);
+    assert.deepEqual((await db.query('SELECT value FROM verification WHERE id=$1', [collisionId])).rows, [{ value: retiredOwner }]);
+    assert.equal((await signup.request.patch(`${origin.origin}/api/event-type`, {
+      data: { ...event, username: booking.username },
+    })).status(), 409, 'A different host cannot take a retired booking name');
+    // Load an inconsistent legacy record in this disposable fixture without exposing it between transactions.
+    await db.query('BEGIN');
+    try {
+      const id = `public-username:${booking.username}`;
+      await db.query('DELETE FROM verification WHERE id=$1 AND value=$2', [id, DEMO_HOST_ID]);
+      await db.query('INSERT INTO "user" (id,name,email,username) VALUES ($1,$2,$3,$4)',
+        [conflictingOwner, 'Conflicting fixture', `${conflictingOwner}@example.invalid`, booking.username]);
+      await db.query('UPDATE verification SET value=$1 WHERE id=$2', [DEMO_HOST_ID, id]);
+      await db.query('COMMIT');
+    } catch (error) {
+      await db.query('ROLLBACK');
+      throw error;
+    }
+    await db.query('INSERT INTO event_type (id,user_id,name,slug,duration_minutes,active,is_default) VALUES ($1,$2,$3,$4,30,true,true)',
+      [`${conflictingOwner}-page`, conflictingOwner, 'Fixture event', booking.eventSlug]);
+    await assertRetiredLink();
+    assert.equal((await db.query('SELECT id FROM booking WHERE host_id=$1', [conflictingOwner])).rowCount, 0);
+    const recovered = `recovered-${randomUUID().slice(0, 8)}`;
+    const conflictingEmail = `${conflictingOwner}@example.invalid`;
+    await authFixture.auth.createUser({ uid: conflictingOwner, email: conflictingEmail, password, emailVerified: true });
+    const recovery = await browser.newContext({ extraHTTPHeaders: { origin: origin.origin } });
+    try {
+      await nativeLogin(recovery.request, origin.origin, { email: conflictingEmail, password });
+      await json(await recovery.request.patch(`${origin.origin}/api/event-type`, { data: { ...event, username: recovered } }));
+      assert.deepEqual((await db.query('SELECT username FROM "user" WHERE id=$1', [conflictingOwner])).rows,
+        [{ username: recovered }]);
+      assert.deepEqual((await db.query('SELECT value FROM verification WHERE id=$1',
+        [`public-username:${booking.username}`])).rows, [{ value: DEMO_HOST_ID }]);
+      const unclaimed = `unclaimed-${randomUUID().slice(0, 8)}`;
+      await db.query('UPDATE "user" SET username=$1 WHERE id=$2', [unclaimed, conflictingOwner]);
+      await db.query('DELETE FROM verification WHERE id=$1 AND value=$2', [`public-username:${unclaimed}`, conflictingOwner]);
+      assert.equal((await anonymous.request.get(`${origin.origin}/api/public/availability?username=${unclaimed}&eventSlug=${booking.eventSlug}&date=${date}&tz=UTC`)).status(), 404);
+    } finally {
+      await recovery.close();
+    }
+
+    const fallbackClaim = `public-username:${created.username}`;
+    assert.deepEqual((await db.query('SELECT value FROM verification WHERE id=$1', [fallbackClaim])).rows, [{ value: signupHost }]);
+    await db.query('DELETE FROM "user" WHERE id=$1', [signupHost]);
+    assert.deepEqual((await db.query('SELECT value FROM verification WHERE id=$1', [fallbackClaim])).rows, [{ value: signupHost }]);
+  } finally {
+    await signup.close();
+    await db.query('DELETE FROM "user" WHERE id=$1', [conflictingOwner]);
+    await json(await context.request.patch(`${origin.origin}/api/event-type`, { data: { ...event, username: booking.username } }));
+    await db.query('DELETE FROM "user" WHERE id=$1', [signupHost]);
+    await db.query('DELETE FROM verification WHERE id=$1 OR (identifier=$2 AND value IN ($3,$4)) OR (id=$5 AND value=$6)',
+      [collisionId, 'public-username', signupHost, conflictingOwner, `public-username:${replacement}`, DEMO_HOST_ID]);
+  }
   await json(await anonymous.request.post(`${origin.origin}/api/public/bookings`, { data: booking }), 201);
   assert.equal((await anonymous.request.post(`${origin.origin}/api/public/bookings`, { data: booking })).status(), 409, 'Booking a taken slot must be rejected');
   await json(await context.request.patch(`${origin.origin}/api/profile`, { data: { name: 'Maya Updated', email: DEMO_EMAIL, timezone: 'UTC' } }));
@@ -142,6 +263,16 @@ try {
   const replacementDevice = await browser.newContext();
   const retryDevice = await browser.newContext();
   try {
+    const legacyId = 'legacy-extra-' + randomUUID();
+    await db.query(`INSERT INTO session (id, token, user_id, expires_at, created_at, updated_at)
+      VALUES ($1,$1,$2,now()+interval '1 day',now(),now())`,[legacyId,DEMO_HOST_ID]);
+    try {
+      const refusal = await nativeLogin(replacementDevice.request,origin.origin,{
+        email:DEMO_EMAIL,password,deviceRecoveryId:randomUUID(),expectedStatus:429,
+      });
+      assert.equal(refusal.code,'DEVICE_SIGNOUT_REQUIRED');
+      assert.equal(await sessionCount(),6);
+    } finally { await db.query('DELETE FROM session WHERE id=$1',[legacyId]); }
     assert.equal((await nativeLogin(replacementDevice.request,origin.origin,{email:DEMO_EMAIL,password,expectedStatus:429})).code,'DEVICE_LIMIT');
     const loginPage = await replacementDevice.newPage();
     await loginPage.goto(origin.origin+'/login');
@@ -162,6 +293,17 @@ try {
     assert.equal((await retryDevice.request.get(origin.origin+'/api/me')).status(),200);
     assert.equal(await issued(),beforeRecovery+1,'Retrying an unseen recovery response reuses its lease');
     assert.equal(await sessionCount(),5);
+    const leaseCookie = async () => (await retryDevice.cookies(origin.origin))
+      .find(cookie => cookie.name.startsWith('daymark.') && cookie.name.endsWith('.session')).value;
+    const formerLease = await leaseCookie();
+    await db.query('DELETE FROM session WHERE id=$1',[createHash('sha256').update(formerLease).digest('hex')]);
+    await nativeLogin(retryDevice.request,origin.origin,{email:DEMO_EMAIL,password,deviceRecoveryId});
+    const recoveredLease = await leaseCookie();
+    assert.notEqual(recoveredLease,formerLease);
+    await nativeLogin(retryDevice.request,origin.origin,{email:DEMO_EMAIL,password,deviceRecoveryId});
+    assert.equal(await leaseCookie(),recoveredLease);
+    assert.equal(await issued(),beforeRecovery+2);
+    assert.equal(await sessionCount(),5);
   } finally {
     await Promise.all([oldDevice.close(),replacementDevice.close(),retryDevice.close()]);
   }
@@ -171,6 +313,7 @@ try {
   assert.equal(await issued(), 10, 'The previous native session exhausted this issuance window');
   await delay(1100);
   await authFixture.auth.revokeRefreshTokens(DEMO_HOST_ID);
+  await db.query('UPDATE verification SET created_at=now() WHERE identifier=$1',[issuanceIdentifier]);
   assert.equal((await context.request.get(`${origin.origin}/api/me`)).status(), 401, 'Native revocation must deny an existing app session');
   const freshDevice = await browser.newContext();
   const lostReplacement = await browser.newContext({ storageState: predecessorState });

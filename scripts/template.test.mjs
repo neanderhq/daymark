@@ -6,6 +6,7 @@ import { availabilityDates, availabilityPayload } from '../server/calendar-avail
 import { getDateInTimezone, isIanaTimezone, zonedWallTimeToUtc } from '../server/timezone.ts';
 import { futureWeekday, samplePollDates, seed } from '../.neander/seed.mjs';
 import '../tests/managed-session.test.mjs';
+import { requireCurrentPublicBooking, RetiredPublicBookingLinkError, runLockedBookingWrite, StalePublicBookingDetailsError } from '../server/public-booking-identity.ts';
 
 test('credential forms require client readiness and use POST', async () => {
   const source = await readFile(new URL('../app/components/forms/auth-forms.tsx', import.meta.url), 'utf8');
@@ -23,9 +24,59 @@ test('seed rejects missing configuration before contacting a database', async ()
   await assert.rejects(seed({}), /DATABASE_URL/);
 });
 
+test('public usernames retain their claim and use one booking lookup', async () => {
+  const files = [
+    'server/public-usernames.ts',
+    'app/api/event-type/route.ts',
+    'app/api/auth/managed/route.ts',
+    'app/[username]/[eventSlug]/page.tsx',
+    'app/api/public/availability/route.ts',
+    'app/api/public/bookings/route.ts',
+  ];
+  const [claims, rename, signup, page, availability, bookings] = await Promise.all(
+    files.map(file => readFile(new URL(`../${file}`, import.meta.url), 'utf8')),
+  );
+  assert.match(claims, /'infinity'::timestamp/);
+  assert.match(claims, /onConflictDoNothing\(\{ target: verification.id \}\)/);
+  assert.match(claims, /if \(claim\?\.ownerId !== ownerId\) throw new UsernameTakenError/);
+  assert.match(claims, /leftJoin\(user, and\(eq\(user.username, username\), eq\(user.id, verification.value\)\)/);
+  assert.match(claims, /if \(result.claimedBy && !result.host\) return \{ kind: "retired" \}/);
+  assert.match(rename, /transaction\(async \(transaction\)[\s\S]*claimUsername\(transaction, owner.username, hostId\)[\s\S]*claimUsername\(transaction, username, hostId\)[\s\S]*transaction.update\(user\)/);
+  assert.match(signup, /transaction\(async \(transaction\)[\s\S]*claimAvailableUsername\(transaction, identity.uid\)[\s\S]*transaction.insert\(user\)/);
+  assert.match(page, /await getPublicEvent\(publicUsername, publicEventSlug\)/);
+  assert.match(page, /result\?\.kind === "retired"/);
+  for (const route of [availability, bookings]) {
+    assert.match(route, /await getPublicEvent\(username, eventSlug\)/);
+    assert.match(route, /if \(result.kind === "retired"\).*status: 410/);
+  }
+});
+
 test('sample meetings use UTC workdays across weekends and year boundaries', () => {
   assert.equal(futureWeekday(2, new Date('2026-12-31T23:59:00-08:00')).toISOString(), '2027-01-04T10:00:00.000Z');
   assert.equal(futureWeekday(2, new Date('2026-11-06T23:00:00Z')).toISOString(), '2026-11-09T10:00:00.000Z');
+});
+
+test('a booking write requires the original public owner and event', () => {
+  const current = { kind: 'event', host: { id: 'fixture-host' }, event: { id: 'fixture-event', active: true } };
+  assert.doesNotThrow(() => requireCurrentPublicBooking(current, 'fixture-host', 'fixture-event'));
+  for (const result of [{ kind: 'missing' }, { ...current, host: { id: 'another-host' } },
+    { ...current, event: { id: 'another-event', active: true } },
+    { ...current, event: { ...current.event, active: false } }]) {
+    assert.throws(() => requireCurrentPublicBooking(result, 'fixture-host', 'fixture-event'), StalePublicBookingDetailsError);
+  }
+});
+
+test('the booking write stops when its locked lookup reports retirement', async () => {
+  const calls = [];
+  await assert.rejects(runLockedBookingWrite(
+    async () => { calls.push('lock'); },
+    {
+      hostId: 'fixture-host', eventId: 'fixture-event',
+      load: async () => { calls.push('lookup'); return { kind: 'retired' }; },
+    },
+    async () => { calls.push('write'); },
+  ), RetiredPublicBookingLinkError);
+  assert.deepEqual(calls, ['lock', 'lookup']);
 });
 
 test('sample poll options stay distinct when the first option rolls past a weekend', () => {
@@ -130,7 +181,10 @@ test('availability and booking writes honor elapsed meeting time across a clock 
   const inserted = [];
   const executor = {
     select: fields => ({ from: table => {
-      const selection = { innerJoin: () => selection, where: () => {
+      const selection = { innerJoin: () => selection, leftJoin: () => selection, limit: () => {
+        assert.ok(fields?.host && fields?.event && fields?.claimedBy);
+        return [{ claimedBy: hostId, host: rows.get(user)[0], event: rows.get(eventType)[0] }];
+      }, where: () => {
         const result = table === booking ? (fields?.startUtc ? [] : [existing]) : rows.get(table);
         assert.ok(result, 'Expected a scheduling fixture for the selected table');
         return Object.assign(Promise.resolve(result), { limit: () => result, for: () => result });

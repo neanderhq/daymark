@@ -35,4 +35,4 @@ commands:
   test: [pnpm, run, test]
   verify: [pnpm, run, test:template]
 seed:
-  command: [pnpm, run, db:seed]
+  command: [pnpm, run, db:seed, --initialize]

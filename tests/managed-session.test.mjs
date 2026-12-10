@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { registerHooks } from 'node:module';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
@@ -20,6 +20,9 @@ export function tenantAuth() {
 }
 export function sessionId(cookie) { return createHash('sha256').update(cookie).digest('hex'); }
 export function sessionCookieName() { return 'daymark.' + tenantId + '.session'; }
+export class UsernameTakenError extends Error {}
+export async function claimUsername() {}
+export async function claimAvailableUsername(_transaction, id) { return 'host-' + id; }
 export function sessionCookie(headers) { return headers.get('cookie')?.split('=')[1]; }
 
 test('concurrent managed sign-ins respect both per-identity limits', async () => {
@@ -40,7 +43,7 @@ test('concurrent managed sign-ins respect both per-identity limits', async () =>
   function querySqlite(query, params) {
     const text = typeof query === 'string' ? query : query.text;
     const statement = sqlite.prepare(text.replace(/\$\d+/g, '?').replace(/\bdefault\b/g, 'null')
-      .replace(' for update skip locked', ''));
+      .replace(' for update skip locked', '').replace(' for no key update', ''));
     statement.setReturnArrays(query.rowMode === 'array');
     return { rows: statement.all(...params.map(value => typeof value === 'boolean' ? Number(value) : value)) };
   }
@@ -81,7 +84,7 @@ test('concurrent managed sign-ins respect both per-identity limits', async () =>
   const hooks = registerHooks({
     resolve(specifier, context, nextResolve) {
       if (context.parentURL === routeUrl) {
-        if (specifier.endsWith('/server/auth') || specifier.endsWith('/server/db')) {
+        if (specifier.endsWith('/server/auth') || specifier.endsWith('/server/db') || specifier.endsWith('/server/public-usernames')) {
           return { url: import.meta.url, shortCircuit: true };
         }
         if (specifier.startsWith('.')) return nextResolve(specifier + '.ts', context);
@@ -94,9 +97,9 @@ test('concurrent managed sign-ins respect both per-identity limits', async () =>
   try {
     const { DELETE, POST } = await import(routeUrl);
     let tokenSequence = 0;
-    const exchange = (id, cookie) => POST(new Request(origin, {
+    const exchange = (id, cookie, deviceRecoveryId) => POST(new Request(origin, {
       method: 'POST', headers: cookie ? { origin, cookie } : { origin },
-      body: JSON.stringify({ idToken: JSON.stringify({ uid: id, sequence: ++tokenSequence }), timezone: 'UTC' }),
+      body: JSON.stringify({ idToken: JSON.stringify({ uid: id, sequence: ++tokenSequence }), timezone: 'UTC', deviceRecoveryId }),
     }));
     const issuanceKey = id => 'daymark.session-issuance:' + JSON.stringify([tenantId, id]);
     const active = id => sqlite.prepare('select count(*) as total from session where user_id = ?').get(id).total;
@@ -195,7 +198,8 @@ test('concurrent managed sign-ins respect both per-identity limits', async () =>
       for (let remaining=4; remaining>0; remaining--) [installed] = await batch(uid, 1, 1, installed);
       assert.equal(issued(uid), 10);
       sqlite.prepare('update session set created_at = ? where user_id = ?').run(expired, uid);
-      sqlite.prepare('update verification set created_at = ? where identifier = ?').run(expired, issuanceKey(uid));
+      sqlite.prepare('update verification set value = ?, created_at = ? where identifier = ?')
+        .run('2000-01-01T00:00:00.000Z',new Date().toISOString(),issuanceKey(uid));
       revocationTimes.set(uid, new Date(Date.now() - 5000).toUTCString());
       assert.equal(active(uid), 5);
       const [current] = await batch(uid, 1, 1, withPredecessor ? predecessor : undefined);
@@ -204,6 +208,32 @@ test('concurrent managed sign-ins respect both per-identity limits', async () =>
       assert.equal(leaseOwner(revokedCookie), undefined);
       assert.equal(active(uid), 1);
     }
+
+    const legacy = 'over-capacity-host';
+    await batch(legacy, 5, 5);
+    const insertLegacyLease = sqlite.prepare('insert into session (id,token,user_id,created_at,expires_at,updated_at) values (?,?,?,?,?,?)');
+    const now = new Date().toISOString(), future = new Date(Date.now()+60_000).toISOString();
+    insertLegacyLease.run('legacy-extra', 'legacy-extra', legacy, now, future, now);
+    const recovery = randomUUID();
+    const refused = await exchange(legacy, undefined, recovery);
+    assert.equal(refused.status, 429);
+    assert.equal((await refused.json()).code, 'DEVICE_SIGNOUT_REQUIRED');
+    assert.equal(active(legacy), 6);
+    assert.equal(issued(legacy), 5);
+    sqlite.prepare("delete from session where id='legacy-extra'").run();
+    const first = await exchange(legacy, undefined, recovery);
+    assert.equal(first.status, 200);
+    const firstCookie = responseCookie(first);
+    sqlite.prepare('delete from session where id = ?').run(sessionId(firstCookie.split('=')[1]));
+    const replacement = await exchange(legacy, undefined, recovery);
+    assert.equal(replacement.status, 200);
+    const replacementCookie = responseCookie(replacement);
+    assert.notEqual(replacementCookie, firstCookie);
+    const afterReplacement = await exchange(legacy, undefined, recovery);
+    assert.equal(afterReplacement.status, 200);
+    assert.equal(responseCookie(afterReplacement), replacementCookie);
+    assert.equal(active(legacy), 5);
+    assert.equal(issued(legacy), 7);
   } finally {
     revocationTimes.clear();
     hooks.deregister();

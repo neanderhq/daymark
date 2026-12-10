@@ -1,11 +1,12 @@
-import { createHash, createHmac, randomBytes } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { NextResponse } from "next/server";
-import { and, count, eq, gt, gte, inArray, like, lt, lte, ne, or, sql } from "drizzle-orm";
+import { and, count, desc, eq, gt, gte, inArray, like, lt, lte, ne, or, sql } from "drizzle-orm";
 import { authConfiguration, sessionCookie, sessionCookieName, sessionId, tenantAuth } from "../../../../server/auth";
 import { getDb } from "../../../../server/db";
 import { session as sessions, user, verification } from "../../../../server/auth-schema";
 import { normalizeUserName } from "../../../../server/profile-validation";
+import { claimAvailableUsername, claimUsername, UsernameTakenError } from "../../../../server/public-usernames";
 import { isIanaTimezone } from "../../../../server/timezone";
 
 const expiresIn = 5 * 24 * 60 * 60 * 1000;
@@ -17,6 +18,7 @@ const issuanceCleanupLimit = 100;
 const activeLeaseLimit = 5;
 const exchangeBusy = Symbol("exchange busy");
 const deviceLimit = Symbol("device limit");
+const signOutRequired = Symbol("sign out required");
 const exchangeDelays = [25, 50, 75, 100, 150, 200, 250];
 
 async function retryExchange<T>(attempt: () => Promise<T | typeof exchangeBusy>) {
@@ -70,7 +72,7 @@ export async function POST(request: Request) {
     const recoveryIdentifier = recoveryProof
       ? recoveryPrefix + JSON.stringify([tenantId, identity.uid, sessionId(recoveryProof)])
       : null;
-    const session = await retryExchange(() => getDb().transaction(async transaction => {
+    const session = await retryExchange(() => getDb().transaction(async (transaction) => {
       const { rows: [lock] } = await transaction.execute<{ acquired: boolean }>(sql`select pg_try_advisory_xact_lock(hashtextextended(${identifier}, 0)) as acquired`);
       if (!lock.acquired) return exchangeBusy;
       const now = new Date();
@@ -85,7 +87,7 @@ export async function POST(request: Request) {
       if (recoveryProof && recoveryIdentifier) {
         const [recovery] = await transaction.select({ nonce: verification.value }).from(verification)
           .where(and(eq(verification.identifier, recoveryIdentifier), gt(verification.expiresAt, now)))
-          .limit(1);
+          .orderBy(desc(verification.createdAt), desc(verification.id)).limit(1);
         if (recovery) {
           const cookie = replacementCookie(recoveryProof, recovery.nonce);
           const [lease] = await transaction.select({ expiresAt: sessions.expiresAt }).from(sessions)
@@ -98,17 +100,21 @@ export async function POST(request: Request) {
       const [leases] = await transaction.select({ total: count() }).from(sessions).where(otherLeases);
       const [issued] = await transaction.select({ total: count() }).from(verification)
         .where(and(eq(verification.identifier, identifier), gt(verification.expiresAt, now),
-          revocationCutoff ? gte(verification.createdAt, revocationCutoff) : undefined));
+          revocationCutoff ? or(
+            and(eq(verification.value, "session-issued"), gte(verification.createdAt, revocationCutoff)),
+            and(ne(verification.value, "session-issued"), gte(verification.value, revocationCutoff.toISOString())),
+          ) : undefined));
       if (issued.total >= issuanceLimit) return null;
-      if (leases.total >= activeLeaseLimit && !deviceId) return deviceLimit;
+      if (leases.total > activeLeaseLimit) return signOutRequired;
+      if (leases.total === activeLeaseLimit && !deviceId) return deviceLimit;
 
-      const [oldest] = leases.total >= activeLeaseLimit
-        ? await transaction.select({ id: sessions.id }).from(sessions).where(forUser)
+      const [oldest] = leases.total === activeLeaseLimit
+        ? await transaction.select({ id: sessions.id }).from(sessions).where(otherLeases)
           .orderBy(sessions.updatedAt, sessions.id).limit(1)
         : [];
-      const displacedId = oldest?.id ?? previousSessionId;
-      const [replaced] = displacedId
-        ? await transaction.delete(sessions).where(and(forUser, eq(sessions.id, displacedId)))
+      const displacedIds = [previousSessionId, oldest?.id].filter((id): id is string => Boolean(id));
+      const [replaced] = displacedIds.length
+        ? await transaction.delete(sessions).where(and(forUser, inArray(sessions.id, displacedIds)))
           .returning({ id: sessions.id })
         : [];
 
@@ -121,11 +127,20 @@ export async function POST(request: Request) {
       await transaction.delete(verification).where(inArray(verification.id, expiredIssuances));
 
       // Never link a native UID to a different existing host based on email alone.
-      await transaction.insert(user).values({
-        id: identity.uid, name, email: email.toLowerCase(),
-        emailVerified: Boolean(identity.email_verified), timezone: input.timezone,
-        username: "host-" + createHash("sha256").update(identity.uid).digest("hex").slice(0, 12),
-      }).onConflictDoNothing({ target: user.id });
+      const [profile] = await transaction.select({ username: user.username }).from(user)
+        .where(eq(user.id, identity.uid)).for("no key update");
+      if (profile) {
+        if (profile.username) {
+          try { await claimUsername(transaction, profile.username, identity.uid); }
+          catch (error) { if (!(error instanceof UsernameTakenError)) throw error; }
+        }
+      } else {
+        const username = await claimAvailableUsername(transaction, identity.uid);
+        await transaction.insert(user).values({
+          id: identity.uid, name, email: email.toLowerCase(),
+          emailVerified: Boolean(identity.email_verified), timezone: input.timezone, username,
+        }).onConflictDoNothing({ target: user.id });
+      }
       const nonce = randomBytes(32).toString("base64url");
       const recoverable = recoveryProof && (replaced || deviceId);
       const cookie = recoverable ? replacementCookie(recoveryProof, nonce) : nonce;
@@ -137,7 +152,8 @@ export async function POST(request: Request) {
         expiresAt, updatedAt: now,
       });
       if (recoverable && recoveryIdentifier) {
-        // The original browser proof and a server-only nonce identify a replacement retry.
+        // Replace stale mappings under the same issuance lock.
+        await transaction.delete(verification).where(eq(verification.identifier, recoveryIdentifier));
         await transaction.insert(verification).values({
           id: recoveryPrefix + id, identifier: recoveryIdentifier, value: nonce, expiresAt,
           createdAt: now, updatedAt: now,
@@ -145,12 +161,13 @@ export async function POST(request: Request) {
       }
       // Issuance is tracked even after a device signs out and its lease is deleted.
       await transaction.insert(verification).values({
-        id, identifier, value: "session-issued", expiresAt: new Date(now.getTime() + issuanceWindow),
+        id, identifier, value: authenticatedAt.toISOString(), expiresAt: new Date(now.getTime() + issuanceWindow),
         createdAt: now, updatedAt: now,
       });
       return { cookie, expiresAt };
     }, { isolationLevel: "read committed" }));
     if (session === exchangeBusy) return Response.json({ error: "Sign-in is busy. Try again shortly." }, { status: 503 });
+    if (session === signOutRequired) return Response.json({ code: "DEVICE_SIGNOUT_REQUIRED", error: "More than five devices are signed in. Sign out on an older device, then try again." }, { status: 429 });
     if (session === deviceLimit) return Response.json({ code: "DEVICE_LIMIT", error: "Five devices are signed in. Sign out on another device or replace the oldest session." }, { status: 429 });
     if (!session) return Response.json({ error: "Too many recent sign-ins. Try again shortly." }, { status: 429 });
     const response = NextResponse.json({ ok: true });
