@@ -201,7 +201,13 @@ export async function getAvailableSlots(query: {
       }
     }
 
+    const localMidnight = zonedWallTimeToUtc(hostDate, 0, query.hostTimezone, "earliest");
+    const nextMidnight = zonedWallTimeToUtc(addDaysToDateString(hostDate, 1), 0, query.hostTimezone, "earliest");
+    const repeatedMinutes = localMidnight && nextMidnight
+      ? Math.max(0, (nextMidnight.getTime() - localMidnight.getTime()) / 60_000 - 1440)
+      : Infinity;
     for (const range of effectiveRanges) {
+      if (range.endMinute - range.startMinute + repeatedMinutes < query.durationMinutes) continue;
       const availableIntervals = zonedWallTimeIntervals(hostDate, range.startMinute, range.endMinute, query.hostTimezone);
       if (!availableIntervals.length) continue;
       const increment = applySchedulingLimits

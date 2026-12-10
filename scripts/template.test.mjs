@@ -205,6 +205,26 @@ test('availability and booking writes honor elapsed meeting time across a clock 
   assert.equal(overlapping.status, 200);
   assert.deepEqual(await overlapping.json(), await merged.json());
   assert.equal(formatCalls.mock.callCount() - mergedConversions, mergedConversions);
+
+  t.mock.timers.setTime(new Date('2030-01-01T00:00:00Z').getTime());
+  blocked.length = 0;
+  rows.set(availabilityRange, []);
+  const january = () => monthAvailability(new Request(
+    'http://127.0.0.1:3000/api/public/availability?username=fixture&eventSlug=review&month=2030-01&tz=UTC',
+  ));
+  const noRangesStart = formatCalls.mock.callCount();
+  const noRanges = await january();
+  assert.equal(noRanges.status, 200);
+  const noRangeConversions = formatCalls.mock.callCount() - noRangesStart;
+  const fragmented = Array.from({ length: 7 }, (_, weekday) => Array.from({ length: 40 }, (_, index) => ({
+    weekday, startMinute: index * 30, endMinute: index * 30 + 15,
+  }))).flat();
+  rows.set(availabilityRange, fragmented);
+  const fragmentedStart = formatCalls.mock.callCount();
+  const fragmentedMonth = await january();
+  assert.equal(fragmentedMonth.status, 200);
+  assert.deepEqual(await fragmentedMonth.json(), await noRanges.json());
+  assert.equal(formatCalls.mock.callCount() - fragmentedStart, noRangeConversions);
 });
 
 test('calendar snapshots escape event fields and fold UTF-8 lines', async () => {
