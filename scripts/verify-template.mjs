@@ -326,23 +326,22 @@ try {
       const outgoingId = createHash('sha256').update(recoveredLease).digest('hex');
       const otherIds = (await liveIds()).map(row=>row.id).filter(id=>id!==outgoingId);
       assert.equal(otherIds.length,4);
+      const signOut = () => retryDevice.request.delete(origin.origin+'/api/auth/managed',{headers:{origin:origin.origin},timeout:5000});
       await db.query('SELECT pg_advisory_lock(hashtextextended($1, 0))', [issuanceIdentifier]);
-      const logout = retryDevice.request.delete(origin.origin+'/api/auth/managed',{headers:{origin:origin.origin}});
-      let waiting = false;
       try {
-        const deadline = Date.now()+10_000;
-        while (!waiting && Date.now()<deadline) {
-          const result = await db.query(`SELECT true FROM pg_stat_activity
-            WHERE datname=current_database() AND $1::int=ANY(pg_blocking_pids(pid))
-              AND query LIKE 'select pg_advisory_xact_lock%'`, [db.processID]);
-          waiting = result.rowCount>0;
-          if (!waiting) await delay(25);
+        const logouts = Promise.all(Array.from({length:8},signOut));
+        await delay(75);
+        await json(await anonymous.request.get(`${origin.origin}/api/public/availability?username=maya-chen&eventSlug=discovery-call&date=${date}&tz=UTC`,{timeout:3000}));
+        for(const failure of await logouts){
+          assert.equal(failure.status(),503);
+          assert.equal(failure.headers()['retry-after'],'1');
+          assert.equal(failure.headers()['set-cookie'],undefined);
         }
+        assert.equal((await retryDevice.request.get(origin.origin+'/api/me')).status(),200);
       } finally {
         await db.query('SELECT pg_advisory_unlock(hashtextextended($1, 0))', [issuanceIdentifier]);
-        await json(await logout);
       }
-      assert.ok(waiting,'Sign-out waits on the same per-account lock as session issuance');
+      await json(await signOut());
       await nativeLogin(afterLogout.request,origin.origin,{email:DEMO_EMAIL,password,deviceRecoveryId:confirmation.deviceRecoveryId});
       assert.equal(await sessionCount(),5);
       assert.equal((await retryDevice.request.get(origin.origin+'/api/me')).status(),401);

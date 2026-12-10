@@ -57,11 +57,9 @@ test('concurrent managed sign-ins respect both per-identity limits', async () =>
       const tx = drizzle({ client: { async query(query, params = []) {
         const text = typeof query === 'string' ? query : query.text;
         if (text === 'begin isolation level read committed' || text === 'begin') return { rows: [] };
-        const tryLock = text.startsWith('select pg_try_advisory_xact_lock(');
-        if (tryLock || text.startsWith('select pg_advisory_xact_lock(')) {
+        if (text.startsWith('select pg_try_advisory_xact_lock(')) {
           lockKeys.push(params);
-          if (tryLock && held) return { rows: [{ acquired: false }] };
-          assert.ok(!held, 'This fixture signs out without a concurrent write');
+          if (held) return { rows: [{ acquired: false }] };
           held = true;
           unlock = () => { held = false; };
           sqlite.exec('begin');

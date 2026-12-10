@@ -3,7 +3,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { NextResponse } from "next/server";
 import { and, count, desc, eq, gt, gte, inArray, like, lt, lte, ne, notInArray, or, sql } from "drizzle-orm";
 import { authConfiguration, sessionCookie, sessionCookieName, sessionId, tenantAuth } from "../../../../server/auth";
-import { getDb } from "../../../../server/db";
+import { getDb, type DbTransaction } from "../../../../server/db";
 import { session as sessions, user, verification } from "../../../../server/auth-schema";
 import { normalizeUserName } from "../../../../server/profile-validation";
 import { claimAvailableUsername, claimUsername, UsernameTakenError } from "../../../../server/public-usernames";
@@ -28,6 +28,11 @@ async function retryExchange<T>(attempt: () => Promise<T | typeof exchangeBusy>)
     result = await attempt();
   }
   return result;
+}
+
+async function tryIssuanceLock(transaction: DbTransaction, identifier: string) {
+  const { rows: [lock] } = await transaction.execute<{ acquired: boolean }>(sql`select pg_try_advisory_xact_lock(hashtextextended(${identifier}, 0)) as acquired`);
+  return lock.acquired;
 }
 
 function replacementCookie(previousCookie: string, nonce: string) {
@@ -74,8 +79,7 @@ export async function POST(request: Request) {
       ? recoveryPrefix + JSON.stringify([tenantId, identity.uid, sessionId(recoveryProof)])
       : null;
     const session = await retryExchange(() => getDb().transaction(async (transaction) => {
-      const { rows: [lock] } = await transaction.execute<{ acquired: boolean }>(sql`select pg_try_advisory_xact_lock(hashtextextended(${identifier}, 0)) as acquired`);
-      if (!lock.acquired) return exchangeBusy;
+      if (!await tryIssuanceLock(transaction, identifier)) return exchangeBusy;
       const now = new Date();
       const forUser = eq(sessions.userId, identity.uid);
       const expired = lte(sessions.expiresAt, now);
@@ -227,10 +231,14 @@ export async function DELETE(request: Request) {
       .where(eq(sessions.id, id)).limit(1);
     if (lease) {
       const identifier = issuancePrefix + JSON.stringify([authConfiguration().tenantId, lease.userId]);
-      await database.transaction(async (transaction) => {
-        await transaction.execute(sql`select pg_advisory_xact_lock(hashtextextended(${identifier}, 0))`);
+      const removed = await retryExchange(() => database.transaction(async (transaction) => {
+        if (!await tryIssuanceLock(transaction, identifier)) return exchangeBusy;
         await transaction.delete(sessions).where(and(eq(sessions.id, id), eq(sessions.userId, lease.userId)));
-      });
+        return true;
+      }));
+      if (removed === exchangeBusy) {
+        return Response.json({ error: "Sign-out is busy. Try again shortly." }, { status: 503, headers: { "Retry-After": "1" } });
+      }
     }
   }
   const response = NextResponse.json({ ok: true });
