@@ -228,6 +228,8 @@ test('concurrent managed sign-ins respect both per-identity limits', async () =>
     assert.equal(delayedAfterRefresh.headers.get('set-cookie'),null);
     assert.equal(leaseOwner(refreshedCookie),'successor-first');
     assert.equal(active('successor-first'),1);
+    assert.equal((await DELETE(new Request(origin,{method:'DELETE',headers:{origin,cookie:olderCookie}}))).status,200);
+    assert.equal(leaseOwner(refreshedCookie),'successor-first');
     lockKeys.splice(0);
 
     const [original]=await batch('double-rotation',1,1);

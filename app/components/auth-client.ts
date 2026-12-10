@@ -48,7 +48,9 @@ async function authenticate(input: Credentials, create: boolean): Promise<AuthRe
         return { error: null };
       }
       const { error: message, code, replacementCount, deviceRecoveryId } = await result.json();
-      if (code === "DEVICE_RECOVERY_EXPIRED" || code === "DEVICE_LIMIT") confirmedReplacement(uid, null);
+      if (code === "DEVICE_RECOVERY_EXPIRED" || code === "DEVICE_LIMIT" || code === "DEVICE_RECOVERY_UNUSABLE") {
+        confirmedReplacement(uid, null);
+      }
       return { error: { message, code, replacementCount, deviceRecoveryId } };
     } catch (error) {
       if (create) return recoveryAfterSignup();

@@ -90,7 +90,7 @@ export function LoginForm() {
         if (result.error.code === "DEVICE_RECOVERY_EXPIRED" || result.error.code === "DEVICE_LIMIT") {
           recoveryId.current = result.error.deviceRecoveryId ?? null;
           setReplacementCount(recoveryId.current ? result.error.replacementCount ?? 1 : 0);
-        } else if (!replaceDevice) clearRecovery();
+        } else if (!replaceDevice || result.error.code === "DEVICE_RECOVERY_UNUSABLE") clearRecovery();
         setError(result.error.message || "We couldn’t sign you in. Please try again.");
         return;
       }

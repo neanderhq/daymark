@@ -50,6 +50,60 @@ async function json(response, status = 200) {
   return response.json();
 }
 
+async function checkExpiredDeviceConfirmation() {
+  const credentials={email:'expired-device-confirmation@example.invalid',password};
+  const account=await authFixture.auth.createUser(credentials);
+  const devices=[];
+  let context;
+  try {
+    for(let count=0;count<5;count++){
+      const device=await browser.newContext();
+      devices.push(device);
+      await nativeLogin(device.request,origin.origin,credentials);
+    }
+    context=await browser.newContext();
+    const page=await context.newPage();
+    const login=async()=>{
+      await page.getByLabel('Email address').fill(credentials.email);
+      await page.getByLabel('Password').fill(password);
+      await page.getByRole('button',{name:'Log in',exact:true}).click();
+    };
+    await page.goto(origin.origin+'/login');
+    await login();
+    const replace=page.getByRole('button',{name:'Replace oldest session',exact:true});
+    await expect(replace).toBeVisible();
+    const path='**/api/auth/managed';
+    await page.route(path,route=>route.request().method()==='POST'?route.abort('failed'):route.continue());
+    const attempted=page.waitForRequest(req=>req.method()==='POST'&&req.url().endsWith('/api/auth/managed'));
+    await replace.click();
+    const deviceRecoveryId=(await attempted).postDataJSON().deviceRecoveryId;
+    assert.ok(deviceRecoveryId);
+    await expect(page.getByText('Sign-in could not complete. Try again shortly.',{exact:true})).toBeVisible();
+    const savedConfirmation=()=>page.evaluate(()=>JSON.parse(sessionStorage.getItem('daymark.confirmed-device-replacement')??'null')?.id);
+    assert.equal(await savedConfirmation(),deviceRecoveryId);
+    const expired=await db.query("UPDATE verification SET expires_at=(now() AT TIME ZONE 'UTC')-interval '1 second' WHERE id=$1",
+      ['daymark.session-issuance:confirmation:'+createHash('sha256').update(deviceRecoveryId).digest('hex')]);
+    assert.equal(expired.rowCount,1);
+    await db.query('DELETE FROM session WHERE id=(SELECT id FROM session WHERE user_id=$1 ORDER BY updated_at,id LIMIT 1)',[account.uid]);
+    await page.unroute(path);
+    await page.reload();
+    assert.equal(await savedConfirmation(),deviceRecoveryId);
+    const exchange=page.waitForResponse(response=>response.request().method()==='POST'&&response.url().endsWith('/api/auth/managed'));
+    await login();
+    const response=await exchange;
+    assert.equal(response.request().postDataJSON().deviceRecoveryId,deviceRecoveryId);
+    assert.equal(response.status(),401,await response.text());
+    await expect(page.getByText('This device confirmation expired. Log in again.',{exact:true})).toBeVisible();
+    assert.equal(await savedConfirmation(),undefined);
+    await page.getByRole('button',{name:'Log in',exact:true}).click();
+    await page.waitForURL('**/dashboard');
+    assert.equal((await context.request.get(origin.origin+'/api/me')).status(),200);
+  } finally {
+    await context?.close();
+    await Promise.all(devices.map(device=>device.close()));
+  }
+}
+
 async function checkSessionDuringCalendarDisconnect() {
   const credentials={email:'calendar-session-order@example.invalid',password};
   const host=await authFixture.auth.createUser(credentials);
@@ -382,7 +436,7 @@ try {
     const formerId = createHash('sha256').update(formerLease).digest('hex');
     await db.query('DELETE FROM session WHERE id=$1',[formerId]);
     const recoveryRow = 'daymark.session-issuance:recovery:' + formerId;
-    await db.query("UPDATE verification SET expires_at=now()-interval '1 second' WHERE id=$1",[recoveryRow]);
+    await db.query("UPDATE verification SET expires_at=(now() AT TIME ZONE 'UTC')-interval '1 second' WHERE id=$1",[recoveryRow]);
     await db.query('DELETE FROM verification WHERE id=$1 AND expires_at<=now()',[recoveryRow]);
     const filler = await browser.newContext();
     try { await nativeLogin(filler.request,origin.origin,{email:DEMO_EMAIL,password}); }
@@ -439,6 +493,7 @@ try {
     await Promise.all([oldDevice.close(),replacementDevice.close(),retryDevice.close()]);
   }
   await checkSessionDuringCalendarDisconnect();
+  await checkExpiredDeviceConfirmation();
   for (let count = await issued(); count < 10; count++) {
     await nativeLogin(context.request, origin.origin, {email:DEMO_EMAIL,password});
   }

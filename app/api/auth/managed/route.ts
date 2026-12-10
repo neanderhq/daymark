@@ -303,22 +303,20 @@ export async function POST(request: Request) {
           await recordLogout(transaction, tenantId, identity.uid, [previousSessionId],
             previousLogout.createdAt, previousLogout.expiresAt);
         }
-        if (revocationCutoff) {
-          const boundaryId = logoutBoundaryKey(tenantId, previousSessionId);
-          const boundaryIdentifier = logoutBoundaryPrefix + identity.uid;
-          const [pastRevocation] = await transaction.select({ id: verification.id }).from(verification).where(and(
+        const boundaryId = logoutBoundaryKey(tenantId, previousSessionId);
+        const boundaryIdentifier = logoutBoundaryPrefix + identity.uid;
+        const boundary = previousLogout || (await transaction.select({ id: verification.id }).from(verification).where(and(
             gt(verification.expiresAt, now),
             or(and(eq(verification.id, boundaryId), eq(verification.identifier, boundaryIdentifier)),
-              and(inArray(verification.id, related.map(leaseId => prunedKey(tenantId, leaseId))),
+              revocationCutoff ? and(inArray(verification.id, related.map(leaseId => prunedKey(tenantId, leaseId))),
                 eq(verification.identifier, prunedPrefix + identity.uid), like(verification.value, "%T%Z"),
-                lt(verification.value, revocationCutoff.toISOString()))),
-          )).limit(1);
-          if (pastRevocation) {
-            await transaction.insert(verification).values({
-              id: boundaryId, identifier: boundaryIdentifier, value: "native-revocation",
-              expiresAt, createdAt: now, updatedAt: now,
-            }).onConflictDoUpdate({ target: verification.id, set: { expiresAt, updatedAt: now } });
-          }
+                lt(verification.value, revocationCutoff.toISOString())) : undefined),
+        )).limit(1))[0];
+        if (boundary) {
+          await transaction.insert(verification).values({
+            id: boundaryId, identifier: boundaryIdentifier, value: "reauthenticated",
+            expiresAt, createdAt: now, updatedAt: now,
+          }).onConflictDoUpdate({ target: verification.id, set: { expiresAt, updatedAt: now } });
         }
         await transaction.insert(verification).values({
           id: successorKey(tenantId, previousSessionId), identifier: successorPrefix + identity.uid, value: id,
@@ -344,7 +342,10 @@ export async function POST(request: Request) {
     if (session === exchangeBusy) return Response.json({ error: "Sign-in is busy. Try again shortly." }, { status: 503 });
     if (!session) return Response.json({ error: "Too many recent sign-ins. Try again shortly." }, { status: 429 });
     if (session.kind === "signed-out") return Response.json({ error: "This device signed out. Sign in again." }, { status: 401 });
-    if (session.kind === "stale-exchange") return Response.json({ error: "This sign-in was replaced. Use your current session." }, { status: 401 });
+    if (session.kind === "stale-exchange") return Response.json(deviceId
+      ? { code: "DEVICE_RECOVERY_UNUSABLE", error: "This device confirmation expired. Log in again." }
+      : { error: "This sign-in was replaced. Use your current session." },
+    { status: 401 });
     if (session.kind === "device-limit") {
       const oldest = session.replacementCount === 1 ? "oldest session" : `${session.replacementCount} oldest sessions`;
       return Response.json({
