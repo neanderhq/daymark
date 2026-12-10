@@ -186,6 +186,31 @@ export function zonedWallTimeToUtc(
   return new Date(after * 60_000);
 }
 
+/** Return the actual instants covered by a local interval, including both occurrences during a fold. */
+export function zonedWallTimeIntervals(date: string, startMinute: number, endMinute: number, timezone: string) {
+  const start = zonedWallTimeToUtc(date, startMinute, timezone, "earliest");
+  const end = endMinute === 1440
+    ? zonedWallTimeToUtc(addDaysToDateString(date, 1), 0, timezone, "latest")
+    : zonedWallTimeToUtc(date, endMinute, timezone, "latest");
+  if (!start || !end || start >= end) return [];
+  const minuteMs = 60_000;
+  if (end.getTime() - start.getTime() === (endMinute - startMinute) * minuteMs) return [{ start, end }];
+
+  // On a transition day the ordinary duration shortcut may include unrelated wall times.
+  const intervals: { start: Date; end: Date }[] = [];
+  for (let time = start.getTime(); time < end.getTime(); time += minuteMs) {
+    const instant = new Date(time);
+    const wall = readZonedWallTime(instant, timezone);
+    const wallMinute = wall.hour * 60 + wall.minute;
+    if (formatDateParts(wall.year, wall.month, wall.day) !== date || wallMinute < startMinute || wallMinute >= endMinute) continue;
+    const afterMinute = new Date(time + minuteMs);
+    const previous = intervals.at(-1);
+    if (previous?.end.getTime() === time) previous.end = afterMinute;
+    else intervals.push({ start: instant, end: afterMinute });
+  }
+  return intervals;
+}
+
 export function formatInstant(instant: Date, timezone: string): string {
   const formatted = new Intl.DateTimeFormat("en-US", {
     timeZone: timezone,

@@ -97,7 +97,7 @@ test('availability and booking writes honor elapsed meeting time across a clock 
   t.after(() => hooks.deregister());
 
   const { availabilityRange, availabilityOverride, availabilityRule, blockedTime, booking, eventType, user } = await import('../server/schema.ts');
-  const { getAvailableSlots } = await import('../server/slots.ts');
+  const { getAvailableSlots, getAvailableProposedStarts } = await import('../server/slots.ts');
   const { createBooking, rescheduleBookingAsHost, StaleBookingDetailsError } = await import('../server/bookings.ts');
   const { setDb } = await import(database);
   const hostId = 'fixture-host';
@@ -149,6 +149,24 @@ test('availability and booking writes honor elapsed meeting time across a clock 
   assert.ok((await list()).some(slot => slot.getTime() === inside.getTime()));
   const created = await create(inside);
   assert.deepEqual(inserted.map(row => [row.id, row.startUtc]), [[created.id, inside]]);
+
+  t.mock.timers.setTime(new Date('2030-11-01T00:00:00Z').getTime());
+  const fall = '2030-11-03';
+  rows.set(availabilityRange, [{ weekday: 0, startMinute: 0, endMinute: 120 }]);
+  blocked.length = 0;
+  const fallQuery = { hostId, hostTimezone, date: fall, timezone: 'UTC' };
+  const betweenOccurrences = new Date(fall + 'T05:30:00Z');
+  assert.ok((await getAvailableSlots({ ...fallQuery, durationMinutes: 60 })).some(slot => +slot === +betweenOccurrences));
+
+  blocked.push({ date: fall, startMinute: 75, endMinute: 90 });
+  const firstBlocked = new Date(fall + 'T05:15:00Z');
+  const secondBlocked = new Date(fall + 'T06:15:00Z');
+  const availableFall = await getAvailableSlots({ ...fallQuery, durationMinutes: 15 });
+  assert.ok(availableFall.some(slot => +slot === +betweenOccurrences));
+  assert.ok(!availableFall.some(slot => +slot === +firstBlocked));
+  assert.deepEqual(await getAvailableProposedStarts({
+    hostId, hostTimezone, durationMinutes: 15, starts: [firstBlocked, betweenOccurrences, secondBlocked],
+  }), [betweenOccurrences]);
 });
 
 test('calendar snapshots escape event fields and fold UTF-8 lines', async () => {
