@@ -123,7 +123,16 @@ export function addDaysToDateString(date: string, days: number): string {
   return formatDateParts(parsed.getUTCFullYear(), parsed.getUTCMonth() + 1, parsed.getUTCDate());
 }
 
-export function zonedWallTimeToUtc(date: string, minuteOfDay: number, timezone: string): Date | null {
+const minuteMs = 60_000;
+
+// Starts skip gaps and use the first occurrence of a repeated time. Range
+// boundaries in a gap snap to the transition, so skipped minutes have no extent.
+export function zonedWallTimeToUtc(
+  date: string,
+  minuteOfDay: number,
+  timezone: string,
+  boundary?: "earliest" | "latest",
+): Date | null {
   if (!isIanaTimezone(timezone) || !Number.isInteger(minuteOfDay) || minuteOfDay < 0 || minuteOfDay > 1439) {
     return null;
   }
@@ -135,14 +144,18 @@ export function zonedWallTimeToUtc(date: string, minuteOfDay: number, timezone: 
     return null;
   }
 
+  return wallTimestampToUtc(dateTimestamp + minuteOfDay * minuteMs, timezone, boundary);
+}
+
+function wallTimestampToUtc(wallTimeAsUtc: number, timezone: string, boundary?: "earliest" | "latest"): Date | null {
+  const wallTime = new Date(wallTimeAsUtc);
   const expected = {
-    year: new Date(dateTimestamp).getUTCFullYear(),
-    month: new Date(dateTimestamp).getUTCMonth() + 1,
-    day: new Date(dateTimestamp).getUTCDate(),
-    hour: Math.floor(minuteOfDay / 60),
-    minute: minuteOfDay % 60,
+    year: wallTime.getUTCFullYear(),
+    month: wallTime.getUTCMonth() + 1,
+    day: wallTime.getUTCDate(),
+    hour: wallTime.getUTCHours(),
+    minute: wallTime.getUTCMinutes(),
   };
-  const wallTimeAsUtc = Date.UTC(expected.year, expected.month - 1, expected.day, expected.hour, expected.minute);
   const firstOffset = getTimezoneOffsetMs(new Date(wallTimeAsUtc), timezone);
   const firstCandidate = new Date(wallTimeAsUtc - firstOffset);
   const secondOffset = getTimezoneOffsetMs(firstCandidate, timezone);
@@ -155,10 +168,97 @@ export function zonedWallTimeToUtc(date: string, minuteOfDay: number, timezone: 
     secondCandidate,
     ...adjacentOffsets.map((offset) => new Date(wallTimeAsUtc - offset)),
   ];
-  const validCandidates = candidates.filter((candidate) => wallTimeMatches(candidate, timezone, expected));
-  if (validCandidates.length === 0) return null;
+  const validCandidates = candidates
+    .filter((candidate) => wallTimeMatches(candidate, timezone, expected))
+    .map((candidate) => candidate.getTime());
+  if (validCandidates.length > 0) {
+    return new Date(boundary === "latest" ? Math.max(...validCandidates) : Math.min(...validCandidates));
+  }
+  if (!boundary) return null;
 
-  return new Date(Math.min(...validCandidates.map((candidate) => candidate.getTime())));
+  const candidateMinutes = candidates.map((candidate) => candidate.getTime() / 60_000);
+  let before = Math.min(...candidateMinutes);
+  let after = Math.max(...candidateMinutes);
+  const wallTimeAt = (minute: number) => {
+    const instant = new Date(minute * 60_000);
+    return instant.getTime() + getTimezoneOffsetMs(instant, timezone);
+  };
+  if (wallTimeAt(before) >= wallTimeAsUtc || wallTimeAt(after) <= wallTimeAsUtc) return null;
+  while (after - before > 1) {
+    const middle = Math.floor((before + after) / 2);
+    if (wallTimeAt(middle) < wallTimeAsUtc) before = middle;
+    else after = middle;
+  }
+  return new Date(after * 60_000);
+}
+
+type WallSegment = { startUtc: number; startMinute: number; endMinute: number };
+
+function wallSegments(date: string, timezone: string): WallSegment[] {
+  const start = zonedWallTimeToUtc(date, 0, timezone, "earliest");
+  if (!start) return [];
+  // The next midnight is an internal boundary, which can fall outside the public date format.
+  const end = wallTimestampToUtc(parseDateString(date) + 1440 * minuteMs, timezone, "latest");
+  if (!end || start >= end) return [];
+  if (end.getTime() - start.getTime() === 1440 * minuteMs) {
+    return [{ startUtc: start.getTime(), startMinute: 0, endMinute: 1440 }];
+  }
+
+  const segments: WallSegment[] = [];
+  for (let time = start.getTime(); time < end.getTime(); time += minuteMs) {
+    const wall = readZonedWallTime(new Date(time), timezone);
+    if (formatDateParts(wall.year, wall.month, wall.day) !== date) continue;
+    const minute = wall.hour * 60 + wall.minute;
+    const previous = segments.at(-1);
+    if (previous?.endMinute === minute && previous.startUtc + (minute - previous.startMinute) * minuteMs === time) {
+      previous.endMinute++;
+    } else {
+      segments.push({ startUtc: time, startMinute: minute, endMinute: minute + 1 });
+    }
+  }
+  return segments;
+}
+
+export function createZonedWallCalendar(timezone: string) {
+  const dates = new Map<string, WallSegment[]>();
+  function day(date: string) {
+    let segments = dates.get(date);
+    if (!segments) {
+      segments = wallSegments(date, timezone);
+      dates.set(date, segments);
+    }
+    return segments;
+  }
+
+  return {
+    hasFold(date: string) {
+      const segments = day(date);
+      return segments.some((segment, index) => index > 0 && segment.startMinute < segments[index - 1].endMinute);
+    },
+    start(date: string, minute: number) {
+      const segment = day(date).find(part => part.startMinute <= minute && minute < part.endMinute);
+      return segment ? new Date(segment.startUtc + (minute - segment.startMinute) * minuteMs) : null;
+    },
+    intervals(date: string, startMinute: number, endMinute: number) {
+      const intervals: { start: Date; end: Date }[] = [];
+      for (const segment of day(date)) {
+        const from = Math.max(startMinute, segment.startMinute);
+        const to = Math.min(endMinute, segment.endMinute);
+        if (from >= to) continue;
+        const start = segment.startUtc + (from - segment.startMinute) * minuteMs;
+        const end = new Date(segment.startUtc + (to - segment.startMinute) * minuteMs);
+        const previous = intervals.at(-1);
+        if (previous?.end.getTime() === start) previous.end = end;
+        else intervals.push({ start: new Date(start), end });
+      }
+      return intervals;
+    },
+  };
+}
+
+/** Return the actual instants covered by a local interval, including both occurrences during a fold. */
+export function zonedWallTimeIntervals(date: string, startMinute: number, endMinute: number, timezone: string) {
+  return createZonedWallCalendar(timezone).intervals(date, startMinute, endMinute);
 }
 
 export function formatInstant(instant: Date, timezone: string): string {

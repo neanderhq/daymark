@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { registerHooks } from 'node:module';
 import test from 'node:test';
 import { availabilityDates, availabilityPayload } from '../server/calendar-availability.ts';
 import { getDateInTimezone, isIanaTimezone, zonedWallTimeToUtc } from '../server/timezone.ts';
@@ -69,7 +70,214 @@ test('repeated time-zone lookups preserve local dates and daylight-saving rules'
     assert.equal(getDateInTimezone(instant, 'Asia/Kolkata'), '2026-12-14');
     assert.equal(zonedWallTimeToUtc('2026-03-08', 150, 'America/New_York'), null);
     assert.equal(zonedWallTimeToUtc('2026-11-01', 90, 'America/New_York').toISOString(), '2026-11-01T05:30:00.000Z');
+    assert.equal(zonedWallTimeToUtc('2026-03-08', 150, 'America/New_York', 'earliest').toISOString(), '2026-03-08T07:00:00.000Z');
+    assert.equal(zonedWallTimeToUtc('2026-11-01', 90, 'America/New_York', 'latest').toISOString(), '2026-11-01T06:30:00.000Z');
   }
+});
+
+test('availability and booking writes honor elapsed meeting time across a clock change', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2030-03-01T00:00:00Z') });
+  const server = new URL('../server/', import.meta.url).href;
+  const publicRoute = new URL('../app/api/public/availability/route.ts', import.meta.url);
+  const moduleUrl = source => `data:text/javascript,${encodeURIComponent(source)}`;
+  const database = moduleUrl('export let database; export const setDb = value => { database = value; }; export const getDb = () => database;');
+  const fixtures = new Map([
+    ['./db', database],
+    ['./google-calendar', moduleUrl('export const googleBusyTimes = () => []; export const googleBusyForDates = () => []; export const calendarErrorResponse = () => null; export const recordCalendarFailure = () => {};')],
+    ['./auth', moduleUrl('export const getAuth = () => { throw new Error("Public availability does not need a session"); };')],
+    ['./booking-email', moduleUrl('export const queueBookingEmail = () => null; export const deliverBookingEmail = () => {};')],
+    ['./booking-reminders', moduleUrl('export const reconcileBookingReminder = () => {};')],
+    ['./contacts', moduleUrl('export const upsertBookingContact = () => {};')],
+  ]);
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (context.parentURL === publicRoute.href && specifier.startsWith('../../../../server/')) {
+        const module = specifier.split('/').at(-1);
+        return nextResolve(fixtures.get('./' + module) ?? new URL(module + '.ts', server).href, context);
+      }
+      if (context.parentURL?.startsWith(server) && /^\.\/[^.]+$/.test(specifier)) {
+        return nextResolve(fixtures.get(specifier) ?? `${specifier}.ts`, context);
+      }
+      return nextResolve(specifier, context);
+    },
+  });
+  t.after(() => hooks.deregister());
+
+  const { availabilityRange, availabilityOverride, availabilityRule, blockedTime, booking, bookingLink, eventType, user } = await import('../server/schema.ts');
+  const { getAvailableSlots, getAvailableProposedStarts } = await import('../server/slots.ts');
+  const { GET: monthAvailability } = await import(publicRoute.href);
+  const { createBooking, rescheduleBookingAsHost, StaleBookingDetailsError } = await import('../server/bookings.ts');
+  const { setDb } = await import(database);
+  const hostId = 'fixture-host';
+  const eventTypeId = 'fixture-event';
+  const bookingId = 'fixture-booking';
+  const hostTimezone = 'America/New_York';
+  const date = '2030-03-10';
+  const durationMinutes = 60;
+  const blocked = [];
+  const existing = {
+    hostId, eventTypeId, status: 'active', inviteeTimezone: 'UTC',
+    startUtc: new Date('2030-03-11T12:00:00Z'), endUtc: new Date('2030-03-11T13:00:00Z'),
+  };
+  const rows = new Map([
+    [user, [{ id: hostId, timezone: hostTimezone }]],
+    [eventType, [{ id: eventTypeId, userId: hostId, hostId, hostTimezone, active: true, durationMinutes }]],
+    [availabilityRange, [{ weekday: 0, startMinute: 0, endMinute: 210 }]],
+    [availabilityOverride, []],
+    [availabilityRule, [{ startTimeIncrementMinutes: 15 }]],
+    [blockedTime, blocked],
+  ]);
+  const inserted = [];
+  const executor = {
+    select: fields => ({ from: table => {
+      const selection = { innerJoin: () => selection, where: () => {
+        const result = table === booking ? (fields?.startUtc ? [] : [existing]) : rows.get(table);
+        assert.ok(result, 'Expected a scheduling fixture for the selected table');
+        return Object.assign(Promise.resolve(result), { limit: () => result, for: () => result });
+      } };
+      return selection;
+    } }),
+    insert: table => ({ values: row => { assert.equal(table, booking); inserted.push(row); } }),
+    transaction: run => run(executor),
+  };
+  setDb(executor);
+  const list = () => getAvailableSlots({ hostId, hostTimezone, durationMinutes, date, timezone: 'UTC' });
+  const create = startUtc => createBooking({
+    hostId, eventTypeId, startUtc,
+    endUtc: new Date(startUtc.getTime() + durationMinutes * 60_000),
+    inviteeName: 'Casey Example', inviteeEmail: 'casey@example.invalid', inviteeTimezone: 'UTC', answers: [],
+  });
+  const assertUnavailable = async start => {
+    assert.ok(!(await list()).some(slot => slot.getTime() === start.getTime()));
+    await assert.rejects(create(start), StaleBookingDetailsError);
+    await assert.rejects(rescheduleBookingAsHost({ hostId, bookingId, startUtc: start }), StaleBookingDetailsError);
+  };
+  await assertUnavailable(new Date(`${date}T06:45:00Z`));
+  blocked.push({ date, startMinute: 170, endMinute: 190 });
+  await assertUnavailable(new Date(`${date}T06:15:00Z`));
+
+  const inside = new Date(`${date}T06:00:00Z`);
+  assert.ok((await list()).some(slot => slot.getTime() === inside.getTime()));
+  const created = await create(inside);
+  assert.deepEqual(inserted.map(row => [row.id, row.startUtc]), [[created.id, inside]]);
+
+  t.mock.timers.setTime(new Date('2030-11-01T00:00:00Z').getTime());
+  const fall = '2030-11-03';
+  rows.set(availabilityRange, [{ weekday: 0, startMinute: 0, endMinute: 120 }]);
+  blocked.length = 0;
+  const fallQuery = { hostId, hostTimezone, date: fall, timezone: 'UTC' };
+  const betweenOccurrences = new Date(fall + 'T05:30:00Z');
+  assert.ok((await getAvailableSlots({ ...fallQuery, durationMinutes: 60 })).some(slot => +slot === +betweenOccurrences));
+
+  const publicFall = async () => {
+    const response = await monthAvailability(new Request(
+      `http://127.0.0.1:3000/api/public/availability?username=fixture&eventSlug=review&date=${fall}&tz=UTC`,
+    ));
+    assert.equal(response.status, 200);
+    return (await response.json()).slots;
+  };
+  const lateRange = { weekday: 0, startMinute: 90, endMinute: 150 };
+  rows.set(availabilityRange, [{ weekday: 0, startMinute: 0, endMinute: 90 }, lateRange]);
+  assert.ok((await publicFall()).includes(betweenOccurrences.toISOString()));
+  const foldedBooking = await create(betweenOccurrences);
+  assert.deepEqual(inserted.at(-1).startUtc, betweenOccurrences);
+  assert.equal(inserted.at(-1).id, foldedBooking.id);
+  rows.set(availabilityRange, [{ weekday: 0, startMinute: 0, endMinute: 80 }, lateRange]);
+  assert.ok(!(await publicFall()).includes(betweenOccurrences.toISOString()));
+  await assert.rejects(create(betweenOccurrences), StaleBookingDetailsError);
+  rows.set(availabilityRange, [{ weekday: 0, startMinute: 0, endMinute: 120 }]);
+
+  blocked.push({ date: fall, startMinute: 75, endMinute: 90 });
+  const firstBlocked = new Date(fall + 'T05:15:00Z');
+  const secondBlocked = new Date(fall + 'T06:15:00Z');
+  const availableFall = await getAvailableSlots({ ...fallQuery, durationMinutes: 15 });
+  assert.ok(availableFall.some(slot => +slot === +betweenOccurrences));
+  assert.ok(!availableFall.some(slot => +slot === +firstBlocked));
+  assert.deepEqual(await getAvailableProposedStarts({
+    hostId, hostTimezone, durationMinutes: 15, starts: [firstBlocked, betweenOccurrences, secondBlocked],
+  }), [betweenOccurrences]);
+
+  blocked.length = 0;
+  rows.set(availabilityRange, [{ weekday: 0, startMinute: 75, endMinute: 135 }]);
+  existing.startUtc = new Date('2030-11-04T12:00:00Z');
+  existing.endUtc = new Date('2030-11-04T13:00:00Z');
+  const crossesClosedTime = new Date(fall + 'T05:45:00Z');
+  assert.ok(!(await getAvailableSlots({ ...fallQuery, durationMinutes })).some(slot => +slot === +crossesClosedTime));
+  await assert.rejects(create(crossesClosedTime), StaleBookingDetailsError);
+  await assert.rejects(rescheduleBookingAsHost({ hostId, bookingId, startUtc: crossesClosedTime }), StaleBookingDetailsError);
+
+  const formatToParts = Intl.DateTimeFormat.prototype.formatToParts;
+  const formatCalls = t.mock.method(Intl.DateTimeFormat.prototype, 'formatToParts', function (instant) {
+    return formatToParts.call(this, instant);
+  });
+  const monthRequest = () => monthAvailability(new Request(
+    'http://127.0.0.1:3000/api/public/availability?username=fixture&eventSlug=review&month=2030-11&tz=UTC',
+  ));
+  blocked.push({ date: fall, startMinute: 60, endMinute: 125 });
+  const merged = await monthRequest();
+  assert.equal(merged.status, 200);
+  const mergedConversions = formatCalls.mock.callCount();
+  blocked.splice(0, blocked.length, ...Array.from({ length: 30 }, (_, index) => ({
+    date: fall, startMinute: 60 + index, endMinute: 96 + index,
+  })));
+  const overlapping = await monthRequest();
+  assert.equal(overlapping.status, 200);
+  assert.deepEqual(await overlapping.json(), await merged.json());
+  assert.equal(formatCalls.mock.callCount() - mergedConversions, mergedConversions);
+
+  blocked.length = 0;
+  const retained = { weekday: 0, startMinute: 75, endMinute: 135 };
+  rows.set(availabilityRange, [retained]);
+  const fallBaselineStart = formatCalls.mock.callCount();
+  const unfragmentedFall = await monthRequest();
+  assert.equal(unfragmentedFall.status, 200);
+  const fallBaselineCalls = formatCalls.mock.callCount() - fallBaselineStart;
+  const shortSundayRanges = Array.from({ length: 600 }, (_, index) => ({
+    weekday: 0, startMinute: 150 + index * 2, endMinute: 151 + index * 2,
+  }));
+  rows.set(availabilityRange, [retained, ...shortSundayRanges]);
+  const fallFragmentedStart = formatCalls.mock.callCount();
+  const fragmentedFall = await monthRequest();
+  assert.equal(fragmentedFall.status, 200);
+  assert.deepEqual(await fragmentedFall.json(), await unfragmentedFall.json());
+  assert.equal(formatCalls.mock.callCount() - fallFragmentedStart, fallBaselineCalls);
+  assert.ok(fallBaselineCalls < 3000, "the fall-back host date is converted once during the monthly request");
+
+  const endOfYear = '9999-12-31';
+  const blockedStart = new Date(endOfYear+'T15:00:00Z');
+  const availableStart = new Date(endOfYear+'T16:00:00Z');
+  const proposedStarts = [blockedStart, availableStart];
+  blocked.splice(0, blocked.length, {date:endOfYear,startMinute:600,endMinute:630});
+  const oneOff = {id:'fixture-one-off',hostId,kind:'one_off',status:'active',durationMinutes:30,proposedStarts};
+  rows.set(bookingLink, [oneOff]);
+  assert.deepEqual(await getAvailableProposedStarts({hostId,hostTimezone,durationMinutes:30,starts:proposedStarts}), [availableStart]);
+  const writes = inserted.length;
+  await assert.rejects(createBooking({
+    hostId,bookingLinkId:oneOff.id,startUtc:blockedStart,endUtc:new Date(blockedStart.getTime()+30*60_000),
+    inviteeName:'Casey Example',inviteeEmail:'casey@example.invalid',inviteeTimezone:'UTC',answers:[],
+  }), StaleBookingDetailsError);
+  assert.equal(inserted.length, writes);
+  assert.equal(oneOff.status, 'active');
+
+  t.mock.timers.setTime(new Date('2030-01-01T00:00:00Z').getTime());
+  blocked.length = 0;
+  rows.set(availabilityRange, []);
+  const january = () => monthAvailability(new Request(
+    'http://127.0.0.1:3000/api/public/availability?username=fixture&eventSlug=review&month=2030-01&tz=UTC',
+  ));
+  const noRangesStart = formatCalls.mock.callCount();
+  const noRanges = await january();
+  assert.equal(noRanges.status, 200);
+  const noRangeConversions = formatCalls.mock.callCount() - noRangesStart;
+  const fragmented = Array.from({ length: 7 }, (_, weekday) => Array.from({ length: 40 }, (_, index) => ({
+    weekday, startMinute: index * 30, endMinute: index * 30 + 15,
+  }))).flat();
+  rows.set(availabilityRange, fragmented);
+  const fragmentedStart = formatCalls.mock.callCount();
+  const fragmentedMonth = await january();
+  assert.equal(fragmentedMonth.status, 200);
+  assert.deepEqual(await fragmentedMonth.json(), await noRanges.json());
+  assert.ok(formatCalls.mock.callCount() - fragmentedStart <= noRangeConversions + 1000);
 });
 
 test('calendar snapshots escape event fields and fold UTF-8 lines', async () => {
