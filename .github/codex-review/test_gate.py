@@ -145,6 +145,23 @@ class ReviewGateTest(unittest.TestCase):
                 gate.main()
         self.assertEqual([call.args[:2] for call in status.call_args_list], [(HEAD, "pending"), (HEAD, "failure")])
 
+    def test_numbered_refresh_verifies_the_open_repair_at_its_pinned_head(self):
+        survivor = self.fixture(23)
+        environment = {
+            "GITHUB_REPOSITORY": gate.REPO, "GITHUB_REF": "refs/heads/main",
+            "PR_NUMBER": "22", "PR_HEAD": HEAD,
+        }
+        with patch.dict(gate.os.environ, environment, clear=True), patch.object(
+                gate, "api", return_value=survivor) as api, patch.object(
+                gate, "pulls_at", return_value=[survivor]), patch.object(
+                gate, "pages", return_value=[]), patch.object(
+                gate, "verified_verdict", return_value="block") as verdict, patch.object(gate, "set_status") as status:
+            with self.assertRaises(SystemExit):
+                gate.main()
+        api.assert_called_once_with(f"repos/{gate.REPO}/pulls/23")
+        verdict.assert_called_once_with([], 23, BASE, HEAD)
+        self.assertEqual(status.call_args_list, [call(HEAD, "pending", gate.WAITING), call(HEAD, "failure", gate.BLOCKED)])
+
     def test_refresh_marks_the_exact_head_pending_before_waiting(self):
         pr = self.fixture()
         environment = {

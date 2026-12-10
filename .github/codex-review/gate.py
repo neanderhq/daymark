@@ -192,15 +192,14 @@ def main():
     if os.environ.get("RECONCILE_SHARED_HEADS") == "true":
         reconcile_shared_heads(head)
         return
-    if PR_NUMBER.fullmatch(number):
-        verify(api(f"repos/{REPO}/pulls/{number}"), head)
-    elif not number:
-        matches = pulls_at(head)
-        require_unambiguous(head, matches)
-        if matches:
-            verify(next((pr for pr in matches if is_repair(pr)), matches[0]), head)
-    else:
+    if number and not PR_NUMBER.fullmatch(number):
         raise ValueError("The gate requires a pull request or its exact head.")
+    # The numbered PR may move or close after the workflow enters the SHA's concurrency group.
+    matches = pulls_at(head)
+    require_unambiguous(head, matches)
+    if matches:
+        preferred = next((pr for pr in matches if str(pr["number"]) == number), matches[0])
+        verify(next((pr for pr in matches if is_repair(pr)), preferred), head)
 
 
 if __name__ == "__main__":
