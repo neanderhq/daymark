@@ -127,6 +127,10 @@ export async function POST(request: Request) {
       const [profile] = await transaction.select({ username: user.username }).from(user)
         .where(eq(user.id, identity.uid)).for("no key update");
       const forUser = eq(sessions.userId, identity.uid);
+      // Remember this browser's same-account lease before removing expired or revoked leases.
+      const [predecessor] = previousSessionId
+        ? await transaction.select({ id: sessions.id }).from(sessions).where(and(forUser, eq(sessions.id, previousSessionId)))
+        : [];
       const expired = lte(sessions.expiresAt, now);
       const unusable = revocationCutoff
         ? or(expired, lt(sessions.createdAt, revocationCutoff))
@@ -231,7 +235,7 @@ export async function POST(request: Request) {
         }).onConflictDoNothing({ target: user.id });
       }
       const nonce = randomBytes(32).toString("base64url");
-      const recoverable = recoveryProof && (replaced.length > 0 || deviceId);
+      const recoverable = recoveryProof && (replaced.length > 0 || predecessor || deviceId);
       const cookie = recoverable ? replacementCookie(recoveryProof, nonce) : nonce;
       const id = sessionId(cookie);
       const expiresAt = new Date(now.getTime() + expiresIn);
@@ -240,9 +244,9 @@ export async function POST(request: Request) {
         id, token: id, userId: identity.uid, createdAt: authenticatedAt,
         expiresAt, updatedAt: now,
       });
-      if (previousSessionId && replaced.some(lease => lease.id === previousSessionId)) {
+      if (predecessor) {
         await transaction.insert(verification).values({
-          id: successorKey(tenantId, previousSessionId), identifier: successorPrefix + identity.uid, value: id,
+          id: successorKey(tenantId, predecessor.id), identifier: successorPrefix + identity.uid, value: id,
           expiresAt, createdAt: now, updatedAt: now,
         });
       }
