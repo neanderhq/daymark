@@ -26,7 +26,7 @@ The organization ruleset applies the pinned shared workflow to Daymark's
 protected `main` branch. The workflow verifies a signature over the repository,
 PR number, base SHA, head SHA and verdict. The workflow's source and pin are
 public. [Effective branch rules](https://api.github.com/repos/neanderhq/daymark/rules/branches/main)
-· [Pinned verifier](https://github.com/neanderhq/starter-nextjs/blob/bd1b78f22bbfd777184b28ca3af270914f7ef8d3/.github/workflows/clone-codex-review.yml)
+· [Pinned verifier](https://github.com/neanderhq/starter-nextjs/blob/1b324e573b3d228c5bba698bdd9bc7643dff12b8/.github/workflows/clone-codex-review.yml)
 
 The [verification evidence](daymark-review-evidence.md) records the exact
 pinned workflow, Daymark’s effective rules and the same-commit test results.
@@ -55,7 +55,8 @@ workflow. Its verifier checks a fresh signature bound to both new commits.
 
 The shared verifier recognizes the standard Daymark repair branch. Outside
 that branch it checks the head and the PR’s commit messages for generated
-repair markers. In a second live routing test draft, GitHub’s required workflow
+repair markers. It blocks a review that cannot establish the full history for
+the current PR, base and head. In a second live routing test draft, GitHub’s required workflow
 rejected an unsigned generated repair marker below the tip of an ordinary
 branch. A local replay of the workflow entry point also rejected generated
 Daymark and Clone Lab markers on an ordinary branch, and accepted an ordinary

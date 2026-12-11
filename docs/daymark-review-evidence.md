@@ -5,7 +5,7 @@ rules used for the December 11, 2026 migration verification.
 
 ## Pinned workflow source
 
-The workflow comes from `neanderhq/starter-nextjs` at `bd1b78f22bbfd777184b28ca3af270914f7ef8d3`. [Source](https://github.com/neanderhq/starter-nextjs/blob/bd1b78f22bbfd777184b28ca3af270914f7ef8d3/.github/workflows/clone-codex-review.yml)
+The workflow comes from `neanderhq/starter-nextjs` at `1b324e573b3d228c5bba698bdd9bc7643dff12b8`. [Source](https://github.com/neanderhq/starter-nextjs/blob/1b324e573b3d228c5bba698bdd9bc7643dff12b8/.github/workflows/clone-codex-review.yml)
 
 ```yaml
 name: Required clone Codex review
@@ -98,13 +98,18 @@ jobs:
               )
               if (event["head"]["repo"] or {}).get("full_name") != repository or not repair_branch:
                   subject = api(f"repos/{repository}/commits/{head}")["commit"]["message"].split("\n", 1)[0]
-                  if subject in GENERATED_SUBJECTS or (
-                      repository == "neanderhq/daymark" and any(
-                          item["commit"]["message"].split("\n", 1)[0] in GENERATED_SUBJECTS
-                          for item in pages(path, "commits", limit=3)
-                      )
-                  ):
+                  if subject in GENERATED_SUBJECTS:
                       raise SystemExit("Open the generated fix from its Clone Lab repair branch.")
+                  if repository == "neanderhq/daymark":
+                      commits = pages(path, "commits", limit=3)
+                      current = api(path)
+                      if (current["head"]["sha"], current["base"]["sha"], current["state"]) != (
+                          head, event["base"]["sha"], "open"
+                      ) or len(commits) != current["commits"]:
+                          raise SystemExit("Could not verify the complete Daymark pull request history.")
+                      if any(item["commit"]["message"].split("\n", 1)[0] in GENERATED_SUBJECTS
+                             for item in commits):
+                          raise SystemExit("Open the generated fix from its Clone Lab repair branch.")
                   return
 
               with tempfile.TemporaryDirectory() as directory:
@@ -178,7 +183,7 @@ and the parameters returned for that ruleset on Daymark’s protected branch.
         {
           "repository_id": 1362186329,
           "path": ".github/workflows/clone-codex-review.yml",
-          "sha": "bd1b78f22bbfd777184b28ca3af270914f7ef8d3"
+          "sha": "1b324e573b3d228c5bba698bdd9bc7643dff12b8"
         }
       ]
     },
@@ -196,9 +201,25 @@ and the parameters returned for that ruleset on Daymark’s protected branch.
 }
 ```
 
+## Complete commit history
+
+The current verifier compares the number of commits it receives with GitHub’s
+commit count for the same open PR, base and head. The Starter CI job executed
+these cases through the pinned verifier’s workflow entry point.
+
+| GitHub reports | Commits returned | Result |
+| --- | --- | --- |
+| 250 commits | 250 ordinary commits | Pass |
+| 251 commits | 250 commits | Blocked because the history is incomplete |
+| 2 commits | A generated repair followed by an ordinary commit | Blocked because the repair needs a signed verdict |
+
+[App Starter fix](https://github.com/neanderhq/starter-nextjs/pull/6)
+· [Verifier test job](https://github.com/neanderhq/starter-nextjs/actions/runs/48695873563/job/149682748888)
+
 ## Separate verdicts at the same commit
 
-The second test PR was ready for review with all other required CI passing.
+The original migration tests used the initial verifier at
+`bd1b78f22bbfd777184b28ca3af270914f7ef8d3`. The second test PR was ready for review with all other required CI passing.
 Its Codex job was pending and GitHub reported the PR as blocked while the
 first PR already had a signed pass for the same head and base. The second
 job passed after it received its own signed verdict. The test PRs were closed.
