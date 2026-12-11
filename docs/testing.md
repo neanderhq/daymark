@@ -58,6 +58,17 @@ branch. A local replay of the workflow entry point also rejected generated
 Daymark and Clone Lab markers on an ordinary branch, and accepted an ordinary
 documentation change. [Live routing test](https://github.com/neanderhq/daymark/actions/runs/48692671642)
 
+Two disposable Daymark repair PRs were also opened against `main` at the same
+base and head, with auto-merge off. GitHub started a distinct required run for
+each branch. After the first received a signed pass and all other required CI
+passed, GitHub still reported the second PR as blocked while its required run
+waited for a verdict. That second run passed only after Clone Lab signed a
+verdict for the second PR itself. GitHub then reported both as mergeable. The
+test PRs were closed without merging. [First test PR](https://github.com/neanderhq/daymark/pull/53)
+· [Second test PR](https://github.com/neanderhq/daymark/pull/55)
+· [First verifier run](https://github.com/neanderhq/daymark/actions/runs/48693052390)
+· [Second verifier run](https://github.com/neanderhq/daymark/actions/runs/48693059156)
+
 ## Production smoke coverage
 
 Host login, scheduling pages, public bookings/conflicts, seed retries, preserved
