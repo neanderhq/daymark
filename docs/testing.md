@@ -13,7 +13,7 @@ TypeScript is the existing static gate; this migration does not introduce a new 
   scans it with checksum-verified Trivy, initializes a disposable PostgreSQL
   service and runs `pnpm test:production`. The alias preserves `test:template`.
 - **Dependency audit**, **Dependency review** and GitHub CodeQL remain required.
-  Runtime and dependency scans also run daily. Existing additional deployment
+  Runtime security and dependency scans also run daily. Existing additional deployment
   checks remain in their separate workflow where present.
 
 ## Production smoke coverage
