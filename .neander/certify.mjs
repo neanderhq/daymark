@@ -24,6 +24,13 @@ async function data(response, expected, operation) {
 }
 
 let cookie;
+const edgeRetryDelays = [1000, 2000, 4000, 8000, 15000, 15000];
+
+function isEdgeFallback(response) {
+  return response.status === 404 &&
+    /^neutral-edge-[a-z0-9-]+-v1$/.test(response.headers.get('x-neander-route-proof') ?? '');
+}
+
 async function app(path, method = 'GET', body, authenticated = false) {
   const headers = { Origin: origin.origin };
   if (authenticated) {
@@ -34,7 +41,17 @@ async function app(path, method = 'GET', body, authenticated = false) {
     headers['Content-Type'] = 'application/json';
     body = JSON.stringify(body);
   }
-  return web(new URL(path, origin), { method, headers, body });
+  const url = new URL(path, origin);
+  const options = { method, headers, body };
+  let response = await web(url, options);
+  if (method !== 'GET') return response;
+  for (const wait of edgeRetryDelays) {
+    if (!isEdgeFallback(response)) break;
+    await response.body?.cancel();
+    await delay(wait);
+    response = await web(url, options);
+  }
+  return response;
 }
 
 async function signIn() {
