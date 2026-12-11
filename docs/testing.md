@@ -69,6 +69,16 @@ test PRs were closed without merging. [First test PR](https://github.com/neander
 · [First verifier run](https://github.com/neanderhq/daymark/actions/runs/48693052390)
 · [Second verifier run](https://github.com/neanderhq/daymark/actions/runs/48693059156)
 
+Clone Lab publishes one valid verdict per repository, PR, base and head. Its
+publisher returns when it finds an existing valid verdict for that tuple. A
+rerun can recheck the existing verdict. An update to the base or head requires
+a new verdict. GitHub rejected an administrator’s attempt to dismiss the
+disposable PR’s signed comment review. To stop a passing PR at the same
+commit, move it to draft. In the live test, the previously passing test PR
+became blocked in draft with its base and head unchanged.
+[GitHub review APIs](https://docs.github.com/en/rest/pulls/reviews)
+· [Draft PR behavior](https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/proposing-changes-to-your-work-with-pull-requests/about-pull-requests#draft-pull-requests)
+
 ## Production smoke coverage
 
 Host login, scheduling pages, public bookings/conflicts, seed retries, preserved
