@@ -28,6 +28,25 @@ PR number, base SHA, head SHA and verdict. The workflow's source and pin are
 public. [Effective branch rules](https://api.github.com/repos/neanderhq/daymark/rules/branches/main)
 · [Pinned verifier](https://github.com/neanderhq/starter-nextjs/blob/bd1b78f22bbfd777184b28ca3af270914f7ef8d3/.github/workflows/clone-codex-review.yml)
 
+The pinned YAML has SHA-256
+`390189e5158cfe103b59e709d0e6f52f0be0469352deb5eae08ce238ab430b89`.
+Its sole job runs one inline Python step on a GitHub-hosted runner. The
+workflow grants `contents: read` and `pull-requests: read`. The verification
+step reads GitHub’s generated event and PR metadata through `gh api`. It
+writes the allowed-signers file in its own temporary directory from a literal
+public key in the pinned script, then invokes `ssh-keygen -Y verify`.
+
+```python
+PUBLIC_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJSEhzIfdxLtF3pXw67u23WW6oZR+srfFYdLd8iXzezf"
+# In the verifier's temporary directory:
+(scratch / "allowed_signers").write_text(f"{PRINCIPAL} {PUBLIC_KEY}\n")
+```
+
+The live organization rule was checked against the pinned workflow repository,
+path and SHA. A YAML and Python parse confirmed the verifier's inputs. It has one `run` step and no checkout, third-party
+action or source-file import. Changing workflow or key files in a Daymark PR
+therefore leaves the required verifier and its signing key unchanged.
+
 On December 11, 2026, GitHub ran the required workflow on two Daymark pull
 requests targeting `main`. It waited when the test draft had no verdict, passed
 after Clone Lab signed a verdict for that exact draft and commit, and failed on
