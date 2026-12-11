@@ -20,6 +20,27 @@ TypeScript is the existing static gate; this migration does not introduce a new 
   repair pull request, its base and its head. GitHub enforces it through the
   organization ruleset.
 
+### Shared review gate verification
+
+The organization ruleset applies the pinned shared workflow to Daymark's
+protected `main` branch. The workflow verifies a signature over the repository,
+PR number, base SHA, head SHA and verdict. The workflow's source and pin are
+public. [Effective branch rules](https://api.github.com/repos/neanderhq/daymark/rules/branches/main)
+· [Pinned verifier](https://github.com/neanderhq/starter-nextjs/blob/bd1b78f22bbfd777184b28ca3af270914f7ef8d3/.github/workflows/clone-codex-review.yml)
+
+On December 11, 2026, GitHub ran the required workflow on two Daymark pull
+requests targeting `main`. It waited when the test draft had no verdict, passed
+after Clone Lab signed a verdict for that exact draft and commit, and failed on
+the migration PR's signed block. The test draft had auto-merge disabled.
+[Signed pass](https://github.com/neanderhq/daymark/actions/runs/48691609373)
+· [Signed block](https://github.com/neanderhq/daymark/actions/runs/48691154180)
+
+A local replay of the pinned workflow's verification step used disposable test
+keys and simulated GitHub responses. Only a valid signature for the full
+current tuple produced a pass. No signature, an invalid signature, or a
+signature for a different repository, PR, base or head failed. A valid block
+took precedence over a valid pass for the same tuple.
+
 ## Production smoke coverage
 
 Host login, scheduling pages, public bookings/conflicts, seed retries, preserved
