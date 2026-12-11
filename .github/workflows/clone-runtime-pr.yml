@@ -1,0 +1,13 @@
+name: Clone runtime pull request
+
+on: pull_request
+
+permissions:
+  contents: read
+
+jobs:
+  packaging:
+    name: Pre-merge container
+    uses: neanderhq/starter-nextjs/.github/workflows/clone-runtime-pr.yml@ae6925d70153ab87be1bc29c87a46eee74027f77
+    with:
+      app_prefix: DAYMARK
