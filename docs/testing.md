@@ -41,6 +41,15 @@ current tuple produced a pass. No signature, an invalid signature, or a
 signature for a different repository, PR, base or head failed. A valid block
 took precedence over a valid pass for the same tuple.
 
+The same active ruleset requires `app` as a strict required check
+(`strict_required_status_checks_policy: true`). Daymark’s repository ruleset
+also uses strict checks. After a merge through GitHub advances `main` beyond a
+repair’s branch, GitHub blocks that repair until the branch incorporates the
+new base. That update changes the repair head and starts a new required
+workflow. Its verifier checks a fresh signature bound to both new commits.
+[Daymark’s effective rules](https://api.github.com/repos/neanderhq/daymark/rules/branches/main)
+· [GitHub’s strict check requirements](https://docs.github.com/en/enterprise-cloud@latest/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets#require-status-checks-to-pass-before-merging)
+
 ## Production smoke coverage
 
 Host login, scheduling pages, public bookings/conflicts, seed retries, preserved
