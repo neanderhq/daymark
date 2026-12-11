@@ -7,7 +7,7 @@ import { Input as FoundationInput } from "../../components/ui/input";
 type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & { variant?: "primary" | "secondary" };
 
 export function Button({ className = "", variant = "primary", ...props }: ButtonProps) {
-  return <FoundationButton size="lg" variant={variant === "secondary" ? "outline" : "default"} className={`button ${className}`} {...props} />;
+  return <FoundationButton variant={variant === "secondary" ? "outline" : "default"} className={`button ${className}`} {...props} />;
 }
 
 type InputProps = InputHTMLAttributes<HTMLInputElement> & { label: string; error?: string; hint?: string };

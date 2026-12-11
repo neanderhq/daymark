@@ -30,16 +30,20 @@ Scheduling framework for this template.
 
 - Main job: hosts publish availability and invitees book, reschedule or cancel
   meetings.
-- Theme: the stock shadcn `neutral` theme (new-york-v4, upstream `4aaea19d`),
-  the system font at 16px and a `0.625rem` radius. The tokens live at the top of
+- Theme: the Neander template family spec — the stock shadcn `neutral` theme
+  (new-york-v4, upstream `4aaea19d`), Inter at 14px/20px and a `0.625rem` radius. The tokens live at the top of
   the app-owned `app/style.css`. The foundation's `app/globals.css` and
   `components/ui/*` stay unchanged.
 - Daymark's own color names (`--green`, `--green-dark`, `--green-soft`, `--ink`,
   `--paper`, `--line`, `--danger`) point at stock tokens, so existing classes keep
-  working. Do not add brand colors or raw color values in app code.
+  working. Daymark's sage (`--logo`, `#48685b`) appears only in the logo mark. Do not
+  add other brand colors or raw color values in app code.
 - Status shows as text in a stock `Badge`. `destructive` is the only color.
-- Page titles are 24px, section titles 18px, nothing is smaller than 12px, and
-  text is sentence case.
+- Page titles are 24px/32px, section titles 16px/24px, body 14px/20px, nothing is
+  smaller than 12px, and text is sentence case.
+- Buttons and inputs are 36px (32px small), cards have a 14px radius and 24px
+  padding, dialogs a 16px radius. The header is 56px with a 28px logo mark and a
+  15px name. Pages use 24px side padding (16px on phones).
 - On phones (under 768px), buttons, inputs and tabs are at least 44px tall.
   Calendar days, month arrows and checkboxes get an invisible 44px touch area.
 - Exception: the landing page hero title is 36px (30px on phones).
