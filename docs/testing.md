@@ -16,6 +16,10 @@ TypeScript is the existing static gate; this migration does not introduce a new 
   Runtime and dependency scans also run daily. Existing additional deployment
   checks remain in their separate workflow where present.
 
+- **Required clone Codex review** verifies the signed verdict for the exact
+  repair pull request, its base and its head. GitHub enforces it through the
+  organization ruleset.
+
 ## Production smoke coverage
 
 Host login, scheduling pages, public bookings/conflicts, seed retries, preserved

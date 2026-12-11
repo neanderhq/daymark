@@ -1,7 +1,6 @@
 name: Project checks
 on:
   pull_request:
-    types: [opened, reopened, synchronize, edited]
   push:
     branches: [main]
   schedule:
@@ -24,9 +23,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: python3 -m pip install PyYAML==6.0.3
-      - run: |
-          python3 scripts/check_repository.py
-          python3 -m unittest discover -s .github/codex-review
+      - run: python3 scripts/check_repository.py
   app:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
