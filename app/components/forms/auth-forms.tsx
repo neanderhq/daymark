@@ -56,7 +56,7 @@ export function SignupForm() {
       <Input name="password" label="Password" type="password" autoComplete="new-password" minLength={8} required hint="Use at least 8 characters." />
       {error && <ErrorField>{error}</ErrorField>}
       <Button type="submit" disabled={!ready || pending}>{pending ? "Creating your account…" : "Create account"}</Button>
-      <p className="form-switch">Already have an account? <Link href="/login">Log in</Link></p>
+      <div className="auth-alternatives"><Link className="auth-secondary" href="/login">Log in</Link></div>
     </form>
   );
 }
@@ -112,7 +112,7 @@ export function LoginForm() {
       {replacementCount > 0 && <Button type="submit" name="replace-device" variant="secondary" disabled={!ready || pending}>
         {replacementCount === 1 ? "Replace oldest session" : `Replace ${replacementCount} oldest sessions`}
       </Button>}
-      <p className="form-switch">New to Daymark? <Link href="/signup">Create an account</Link></p>
+      <div className="auth-alternatives"><Link className="auth-secondary" href="/signup">Create an account</Link></div>
     </form>
   );
 }
