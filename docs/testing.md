@@ -50,6 +50,14 @@ workflow. Its verifier checks a fresh signature bound to both new commits.
 [Daymark’s effective rules](https://api.github.com/repos/neanderhq/daymark/rules/branches/main)
 · [GitHub’s strict check requirements](https://docs.github.com/en/enterprise-cloud@latest/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets#require-status-checks-to-pass-before-merging)
 
+The shared verifier recognizes the standard Daymark repair branch. Outside
+that branch it checks the head and the PR’s commit messages for generated
+repair markers. In a second live routing test draft, GitHub’s required workflow
+rejected an unsigned generated repair marker below the tip of an ordinary
+branch. A local replay of the workflow entry point also rejected generated
+Daymark and Clone Lab markers on an ordinary branch, and accepted an ordinary
+documentation change. [Live routing test](https://github.com/neanderhq/daymark/actions/runs/48692671642)
+
 ## Production smoke coverage
 
 Host login, scheduling pages, public bookings/conflicts, seed retries, preserved
