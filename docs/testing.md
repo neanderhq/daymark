@@ -16,6 +16,73 @@ TypeScript is the existing static gate; this migration does not introduce a new 
   Runtime and dependency scans also run daily. Existing additional deployment
   checks remain in their separate workflow where present.
 
+- **Required clone Codex review** verifies the signed verdict for the exact
+  repair pull request, its base and its head. GitHub enforces it through the
+  organization ruleset.
+
+### Shared review gate verification
+
+The organization ruleset applies the pinned shared workflow to Daymark's
+protected `main` branch. The workflow verifies a signature over the repository,
+PR number, base SHA, head SHA and verdict. The workflow's source and pin are
+public. [Effective branch rules](https://api.github.com/repos/neanderhq/daymark/rules/branches/main)
+· [Pinned verifier](https://github.com/neanderhq/starter-nextjs/blob/1b324e573b3d228c5bba698bdd9bc7643dff12b8/.github/workflows/clone-codex-review.yml)
+
+The [verification evidence](daymark-review-evidence.md) records the exact
+pinned workflow, Daymark’s effective rules and the same-commit test results.
+
+On December 11, 2026, GitHub ran the required workflow on two Daymark pull
+requests targeting `main`. It waited when the test draft had no verdict, passed
+after Clone Lab signed a verdict for that exact draft and commit, and failed on
+the migration PR's signed block. The test draft had auto-merge disabled.
+[Signed pass](https://github.com/neanderhq/daymark/actions/runs/48691609373)
+· [Signed block](https://github.com/neanderhq/daymark/actions/runs/48691154180)
+
+A local replay of the pinned workflow's verification step used disposable test
+keys and simulated GitHub responses. Only a valid signature for the full
+current tuple produced a pass. No signature, an invalid signature, or a
+signature for a different repository, PR, base or head failed. A valid block
+took precedence over a valid pass for the same tuple.
+
+The same active ruleset requires `app` as a strict required check
+(`strict_required_status_checks_policy: true`). Daymark’s repository ruleset
+also uses strict checks. After a merge through GitHub advances `main` beyond a
+repair’s branch, GitHub blocks that repair until the branch incorporates the
+new base. That update changes the repair head and starts a new required
+workflow. Its verifier checks a fresh signature bound to both new commits.
+[Daymark’s effective rules](https://api.github.com/repos/neanderhq/daymark/rules/branches/main)
+· [GitHub’s strict check requirements](https://docs.github.com/en/enterprise-cloud@latest/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets#require-status-checks-to-pass-before-merging)
+
+The shared verifier recognizes the standard Daymark repair branch. Outside
+that branch it checks the head and the PR’s commit messages for generated
+repair markers. It blocks a review that cannot establish the full history for
+the current PR, base and head. In a second live routing test draft, GitHub’s required workflow
+rejected an unsigned generated repair marker below the tip of an ordinary
+branch. A local replay of the workflow entry point also rejected generated
+Daymark and Clone Lab markers on an ordinary branch, and accepted an ordinary
+documentation change. [Live routing test](https://github.com/neanderhq/daymark/actions/runs/48692671642)
+
+Two disposable Daymark repair PRs were also opened against `main` at the same
+base and head, with auto-merge off. GitHub started a distinct required run for
+each branch. After the first received a signed pass and all other required CI
+passed, GitHub still reported the second PR as blocked while its required run
+waited for a verdict. That second run passed only after Clone Lab signed a
+verdict for the second PR itself. GitHub then reported both as mergeable. The
+test PRs were closed without merging. [First test PR](https://github.com/neanderhq/daymark/pull/53)
+· [Second test PR](https://github.com/neanderhq/daymark/pull/55)
+· [First verifier run](https://github.com/neanderhq/daymark/actions/runs/48693052390)
+· [Second verifier run](https://github.com/neanderhq/daymark/actions/runs/48693059156)
+
+Clone Lab publishes one valid verdict per repository, PR, base and head. Its
+publisher returns when it finds an existing valid verdict for that tuple. A
+rerun can recheck the existing verdict. An update to the base or head requires
+a new verdict. GitHub rejected an administrator’s attempt to dismiss the
+disposable PR’s signed comment review. To stop a passing PR at the same
+commit, move it to draft. In the live test, the previously passing test PR
+became blocked in draft with its base and head unchanged.
+[GitHub review APIs](https://docs.github.com/en/rest/pulls/reviews)
+· [Draft PR behavior](https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/proposing-changes-to-your-work-with-pull-requests/about-pull-requests#draft-pull-requests)
+
 ## Production smoke coverage
 
 Host login, scheduling pages, public bookings/conflicts, seed retries, preserved
