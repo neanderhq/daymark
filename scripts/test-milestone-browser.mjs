@@ -722,15 +722,17 @@ try {
 
   await check('booking-receipt-after-scheduler-rejection', async () => {
     // At the end of the suite, replace the Scheduler endpoint while keeping the SES fixture healthy.
+    const providerCode = 'ValidationException';
+    const requestId = 'fixture-create-schedule-rejection';
     const schedulerCalls = [];
     const scheduler = createServer((request, response) => {
       schedulerCalls.push([request.method, request.url]);
       request.resume();
       response.writeHead(400, {
         'Content-Type': 'application/json',
-        'x-amzn-requestid': 'fixture-create-schedule-rejection',
+        'x-amzn-requestid': requestId,
       });
-      response.end(JSON.stringify({ __type: 'ValidationException', message: 'Fictional Scheduler rejection' }));
+      response.end(JSON.stringify({ __type: providerCode, message: 'Fictional Scheduler rejection' }));
     });
     await stopApp();
     scheduler.listen(0, '127.0.0.1');
@@ -745,6 +747,16 @@ try {
       );
       assert.equal(reminder?.status, 'failed');
       assert.deepEqual(schedulerCalls, [['POST', `/scheduler/schedules/${reminder.schedule_name}`]]);
+
+      const { stdout, stderr } = await exec('docker', ['logs', name]);
+      const warning = stderr.match(/Booking reminder Scheduler operation failed \{[^}]*\}/)?.[0];
+      assert.ok(warning, 'Expected the server to warn about the Scheduler rejection');
+      assert.ok(warning.includes("operation: 'CreateSchedule'"), 'Scheduler warning omitted the create operation');
+      assert.ok(warning.includes(`code: '${providerCode}'`), 'Scheduler warning omitted the provider code');
+      assert.ok(warning.includes(`requestId: '${requestId}'`), 'Scheduler warning omitted the provider request ID');
+      const serverLogs = stdout + stderr;
+      assert.ok(!serverLogs.includes(email(label)), 'Server logs exposed the fixture recipient');
+      assert.ok(!serverLogs.includes(created.confirmationToken), 'Server logs exposed the fixture confirmation token');
 
       const receipt = `${origin.origin}/booking/${created.confirmationToken}`;
       const confirmation = [...provider.state.deliveries.values()].filter(({ payload }) => payload.to[0] === email(label));
