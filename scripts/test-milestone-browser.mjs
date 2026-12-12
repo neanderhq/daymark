@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -328,7 +330,7 @@ try {
     ...authFixture.runtimeEnvironment,
     DAYMARK_APP_URL: origin.origin, DAYMARK_APP_SECRET: process.env.DAYMARK_APP_SECRET,
     PORT: process.platform === 'linux' ? origin.port : '8080',
-    DAYMARK_TEST_PROVIDER_ORIGIN: provider.origin, DAYMARK_TEST_SES_ORIGIN:provider.mailOrigin, AWS_REGION:'ap-south-1', AWS_ACCESS_KEY_ID:'fixture-daymark', AWS_SECRET_ACCESS_KEY:'fictional-test-secret-only',
+    DAYMARK_TEST_SES_ORIGIN:provider.mailOrigin, AWS_REGION:'ap-south-1', AWS_ACCESS_KEY_ID:'fixture-daymark', AWS_SECRET_ACCESS_KEY:'fictional-test-secret-only',
     NEANDER_EMAIL_FROM:'daymark@example.invalid', AWS_SES_CONFIGURATION_SET:'fixture-config', DAYMARK_GOOGLE_CLIENT_ID: 'fictional-google-client',
     AWS_SCHEDULER_GROUP:'fixture-schedules', AWS_SCHEDULER_EXECUTION_ROLE_ARN:'arn:aws:iam::123456789012:role/fixture-execution',
     DAYMARK_REMINDER_FUNCTION_ARN:'arn:aws:lambda:ap-south-1:123456789012:function:fixture-reminder',
@@ -336,10 +338,10 @@ try {
   };
   const envFile = join(directory, 'runtime.env');
   const network = process.platform === 'linux' ? ['--network', 'host'] : ['--publish', `127.0.0.1:${origin.port}:8080`];
-  async function startApp(url) {
+  async function startApp(url, providerOrigin = provider.origin) {
     const runtimeDb = new URL(url);
     if (process.platform === 'darwin') runtimeDb.hostname = 'host.docker.internal';
-    const values = { ...env, DATABASE_URL: runtimeDb.href };
+    const values = { ...env, DATABASE_URL: runtimeDb.href, DAYMARK_TEST_PROVIDER_ORIGIN: providerOrigin };
     await writeFile(envFile, Object.entries(values).map(([k, v]) => `${k}=${v}`).join('\n')+'\n', { mode: 0o600 });
     await exec('docker', ['run', '--detach', '--name', name, '--env-file', envFile, ...network, image], { timeout: 60_000 });
     running = true;
@@ -716,6 +718,46 @@ try {
     await editor.keyboard.press('Enter');
     await expect(editor.getByText('Using manual availability.')).toBeVisible();
     assert.equal((await db.query('SELECT 1 FROM google_calendar_connection WHERE host_id=$1', [host.id])).rowCount, 0);
+  });
+
+  await check('booking-receipt-after-scheduler-rejection', async () => {
+    // At the end of the suite, replace the Scheduler endpoint while keeping the SES fixture healthy.
+    const schedulerCalls = [];
+    const scheduler = createServer((request, response) => {
+      schedulerCalls.push([request.method, request.url]);
+      request.resume();
+      response.writeHead(400, {
+        'Content-Type': 'application/json',
+        'x-amzn-requestid': 'fixture-create-schedule-rejection',
+      });
+      response.end(JSON.stringify({ __type: 'ValidationException', message: 'Fictional Scheduler rejection' }));
+    });
+    await stopApp();
+    scheduler.listen(0, '127.0.0.1');
+    await once(scheduler, 'listening');
+    try {
+      const hostname = new URL(provider.origin).hostname;
+      await startApp(databaseUrl, `http://${hostname}:${scheduler.address().port}`);
+      const label = 'scheduler-rejected';
+      const created = await data(await book(defaultEvent.slug, at(4, 14), label), 201);
+      const { rows: [reminder] } = await db.query(
+        'SELECT status, schedule_name FROM booking_reminder WHERE booking_id=$1', [created.id],
+      );
+      assert.equal(reminder?.status, 'failed');
+      assert.deepEqual(schedulerCalls, [['POST', `/scheduler/schedules/${reminder.schedule_name}`]]);
+
+      const receipt = `${origin.origin}/booking/${created.confirmationToken}`;
+      const confirmation = [...provider.state.deliveries.values()].filter(({ payload }) => payload.to[0] === email(label));
+      assert.equal(confirmation.length, 1);
+      assert.match(confirmation[0].payload.subject, /Booking confirmed/i);
+      assert.ok(confirmation[0].payload.text.includes(receipt));
+      assert.equal((await guest.goto(receipt)).status(), 200);
+      await expect(guest.getByText('Status: Confirmed')).toBeVisible();
+      await expect(guest.getByText('The email service accepted the latest booking message.')).toBeVisible();
+      await expect(guest.getByText('Reminder scheduling could not be confirmed. Keep this receipt.')).toBeVisible();
+    } finally {
+      await new Promise(resolve => scheduler.close(resolve));
+    }
   });
 
   assert.deepEqual(pageErrors, []);
