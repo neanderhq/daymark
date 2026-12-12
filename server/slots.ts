@@ -346,13 +346,12 @@ async function filterAvailableStarts(query: {
   const windowEnd = new Date(Math.max(...candidateEnds.map((end) => end.getTime())) + bufferMs);
   const database = query.executor ?? getDb();
   const existingBookings = await database
-    .select({ startUtc: booking.startUtc, endUtc: booking.endUtc })
+    .select({ id: booking.id, startUtc: booking.startUtc, endUtc: booking.endUtc })
     .from(booking)
     .where(
       and(
         eq(booking.hostId, query.hostId),
         eq(booking.status, "active"),
-        ...(query.excludeBookingId ? [ne(booking.id, query.excludeBookingId)] : []),
         lt(booking.startUtc, windowEnd),
         gt(booking.endUtc, windowStart),
       ),
@@ -398,9 +397,12 @@ async function filterAvailableStarts(query: {
       }
       const interval = bufferedInterval(start, candidateEnds[index], rules);
       if (query.busyTimes?.some((busy) => intervalsOverlap(interval, busy))) return false;
-      return !existingBookings.some((existingBooking) =>
-        intervalsOverlap(interval, bufferedInterval(existingBooking.startUtc, existingBooking.endUtc, rules)),
-      );
+      return !existingBookings.some((existingBooking) => {
+        if (existingBooking.id === query.excludeBookingId) {
+          return start.getTime() === existingBooking.startUtc.getTime();
+        }
+        return intervalsOverlap(interval, bufferedInterval(existingBooking.startUtc, existingBooking.endUtc, rules));
+      });
     })
     .sort((left, right) => left.getTime() - right.getTime());
 }
