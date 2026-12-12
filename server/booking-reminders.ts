@@ -33,10 +33,13 @@ export async function reconcileBookingReminder(bookingId: string) {
   const client = new SchedulerClient({ region: process.env.AWS_REGION, ...(endpoint ? { endpoint } : {}) });
   const GroupName = process.env.AWS_SCHEDULER_GROUP!;
   const ClientToken = createHash("sha256").update(bookingId + ":" + revision).digest("hex");
+  let operation: "CreateSchedule" | "UpdateSchedule" | "DeleteSchedule" | undefined;
   try {
     if (record.status === "cancelled" || scheduledFor.getTime() <= Date.now() + 60_000) {
+      operation = "DeleteSchedule";
       try { await client.send(new DeleteScheduleCommand({ Name, GroupName, ClientToken })); }
-      catch (error) { if ((error as { name?: string }).name !== "ResourceNotFoundException") throw error; }
+      catch (error) { if ((error as { name?: string } | null)?.name !== "ResourceNotFoundException") throw error; }
+      operation = undefined;
       await persist(record.status === "cancelled" ? "cancelled" : "too-soon"); return;
     }
     const input = {
@@ -49,12 +52,29 @@ export async function reconcileBookingReminder(bookingId: string) {
           title: record.pollTitle ?? record.oneOffTitle ?? record.eventTitle ?? "Meeting", startsAt: record.startsAt.toISOString() }),
       },
     };
+    operation = "CreateSchedule";
     try { await client.send(new CreateScheduleCommand(input)); }
     catch (error) {
-      if ((error as { name?: string }).name !== "ConflictException") throw error;
+      if ((error as { name?: string } | null)?.name !== "ConflictException") throw error;
+      operation = "UpdateSchedule";
       await client.send(new UpdateScheduleCommand(input));
     }
+    operation = undefined;
     await persist("scheduled");
-  } catch { await persist("failed"); }
+  } catch (error) {
+    if (operation) {
+      const failure = error as { name?: unknown; code?: unknown; $metadata?: { requestId?: unknown } } | null;
+      const safeIdentifier = (value: unknown) =>
+        typeof value === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(value) && !value.includes(record.token)
+          ? value
+          : undefined;
+      console.warn("Booking reminder Scheduler operation failed", {
+        operation,
+        code: safeIdentifier(failure?.code) ?? safeIdentifier(failure?.name),
+        requestId: safeIdentifier(failure?.$metadata?.requestId),
+      });
+    }
+    await persist("failed");
+  }
   finally { client.destroy(); }
 }

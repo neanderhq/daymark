@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { registerHooks } from 'node:module';
 import test from 'node:test';
+import { SchedulerClient } from '@aws-sdk/client-scheduler';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { availabilityDates, availabilityPayload } from '../server/calendar-availability.ts';
 import { getDateInTimezone, isIanaTimezone, zonedWallTimeToUtc } from '../server/timezone.ts';
@@ -78,6 +79,99 @@ test('the booking write stops when its locked lookup reports retirement', async 
     async () => { calls.push('write'); },
   ), RetiredPublicBookingLinkError);
   assert.deepEqual(calls, ['lock', 'lookup']);
+});
+
+test('Scheduler failures log safe reminder diagnostics and a later attempt can schedule', async (t) => {
+  const server = new URL('../server/', import.meta.url).href;
+  const reminderModule = new URL('../server/booking-reminders.ts', import.meta.url);
+  const databaseModule = 'data:text/javascript,' + encodeURIComponent(
+    'export let database; export const setDb = value => { database = value; }; export const getDb = () => database;',
+  );
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (context.parentURL === reminderModule.href && specifier === './db') {
+        return nextResolve(databaseModule, context);
+      }
+      if (context.parentURL?.startsWith(server) && /^\.\/[^.]+$/.test(specifier)) {
+        return nextResolve(specifier + '.ts', context);
+      }
+      return nextResolve(specifier, context);
+    },
+  });
+  t.after(() => hooks.deregister());
+
+  const env = {
+    AWS_REGION: 'ap-south-1',
+    AWS_SCHEDULER_GROUP: 'fixture-schedules',
+    AWS_SCHEDULER_EXECUTION_ROLE_ARN: 'arn:aws:iam::123456789012:role/fixture-execution',
+    DAYMARK_REMINDER_FUNCTION_ARN: 'arn:aws:lambda:ap-south-1:123456789012:function:fixture-reminder',
+  };
+  for (const [key, value] of Object.entries(env)) {
+    const previous = process.env[key];
+    t.after(() => {
+      if (previous === undefined) delete process.env[key];
+      else process.env[key] = previous;
+    });
+    process.env[key] = value;
+  }
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2030-03-01T00:00:00Z') });
+  const { reconcileBookingReminder } = await import(reminderModule.href);
+  const { setDb } = await import(databaseModule);
+  const record = {
+    status: 'active', history: [], startsAt: new Date('2030-03-02T12:00:00Z'),
+    recipient: 'casey@example.invalid', token: 'fictional-booking-token', eventTitle: 'Fixture meeting',
+  };
+  const selection = { from: () => selection, leftJoin: () => selection, where: () => [record] };
+  let stored;
+  setDb({
+    select: () => selection,
+    insert: () => ({ values: row => ({ onConflictDoUpdate: () => { stored = row; } }) }),
+  });
+
+  const providerFailure = Object.assign(new Error(`Rejected ${record.recipient} and ${record.token}`), {
+    name: 'AccessDeniedException',
+    $metadata: { requestId: '03953d5c-2046-4e53-995d-7a764fe5f9ec' },
+    responseBody: record,
+  });
+  const conflict = { name: 'ConflictException' };
+  const outcomes = [providerFailure, undefined, conflict, providerFailure, providerFailure,
+    { name: 'ResourceNotFoundException' }, { name: record.recipient, $metadata: { requestId: record.token } }];
+  const send = t.mock.method(SchedulerClient.prototype, 'send', async () => {
+    assert.ok(outcomes.length, 'Unexpected Scheduler call');
+    const failure = outcomes.shift();
+    if (failure) throw failure;
+    return {};
+  });
+  const warning = t.mock.method(console, 'warn', () => {});
+  const reconcile = () => reconcileBookingReminder('fixture-booking');
+  const diagnostic = (operation, code, requestId) => [
+    'Booking reminder Scheduler operation failed', { operation, code, requestId },
+  ];
+
+  await reconcile();
+  assert.equal(stored.status, 'failed');
+  await reconcile();
+  assert.equal(stored.status, 'scheduled');
+  await reconcile();
+  assert.equal(stored.status, 'failed');
+
+  record.status = 'cancelled';
+  await reconcile();
+  assert.equal(stored.status, 'failed');
+  await reconcile();
+  assert.equal(stored.status, 'cancelled');
+  await reconcile();
+  assert.equal(stored.status, 'failed');
+
+  assert.deepEqual(send.mock.calls.map(({ arguments: [command] }) => command.constructor.name), [
+    'CreateScheduleCommand', 'CreateScheduleCommand', 'CreateScheduleCommand', 'UpdateScheduleCommand',
+    'DeleteScheduleCommand', 'DeleteScheduleCommand', 'DeleteScheduleCommand',
+  ]);
+  assert.deepEqual(warning.mock.calls.map(call => call.arguments), [
+    ...['CreateSchedule', 'UpdateSchedule', 'DeleteSchedule'].map(operation =>
+      diagnostic(operation, providerFailure.name, providerFailure.$metadata.requestId)),
+    diagnostic('DeleteSchedule', undefined, undefined),
+  ]);
 });
 
 test('sample poll options stay distinct when the first option rolls past a weekend', () => {
