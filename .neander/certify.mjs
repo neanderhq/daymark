@@ -103,7 +103,11 @@ async function chooseBooking(username, slug) {
     const query = new URLSearchParams({ username, eventSlug: slug, tz: 'UTC',
                                       date: new Date(now + offset).toISOString().slice(0, 10) });
     const result = await data(await app('/api/public/availability?' + query), 200, 'Read persisted availability');
-    const slot = result.slots.find(value => Date.parse(value) >= now + 8 * 60_000 && Date.parse(value) < now + 40 * 60_000);
+    const slot = result.slots.find((value, index) => {
+      const start = Date.parse(value);
+      return start >= now + 8 * 60_000 && start < now + 40 * 60_000
+        && Date.parse(result.slots[index + 1]) === start + 5 * 60_000;
+    });
     if (slot) return slot;
   }
   throw new Error('No live reminder slot is available within the certification window');
@@ -145,6 +149,27 @@ const path = '/api/public/bookings/' + encodeURIComponent(booking.confirmationTo
 try {
   assert.equal((await app('/booking/' + encodeURIComponent(booking.confirmationToken))).status, 200,
     'Reload the persisted booking');
+  const date = start.slice(0, 10);
+  const nearby = new Date(Date.parse(start) + 5 * 60_000).toISOString();
+  const availability = new URLSearchParams({ username: event.username, eventSlug: slug, tz: 'UTC', date });
+  const { slots: newBookingSlots } = await data(await app('/api/public/availability?' + availability), 200,
+    'Load new-booking availability');
+  assert.ok(!newBookingSlots.includes(start) && newBookingSlots.includes(nearby),
+    'New-booking availability should hide the booked start and offer the nearby slot');
+  availability.set('rescheduleToken', booking.confirmationToken);
+  const { slots } = await data(await app('/api/public/availability?' + availability), 200,
+    'Load guest reschedule availability for the booking day');
+  assert.ok(!slots.includes(start) && slots.includes(nearby),
+    'Guest reschedule day should hide the current start and offer the nearby slot');
+  availability.delete('date');
+  availability.set('month', date.slice(0, 7));
+  const { days } = await data(await app('/api/public/availability?' + availability), 200,
+    'Load guest reschedule availability for the booking month');
+  assert.ok(!days[date].includes(start) && days[date].includes(nearby),
+    'Guest reschedule month should hide the current start and offer the nearby slot');
+  const unchanged = await data(await app(path + '/reschedule', 'POST', { startUtc: start }), 409,
+    'Reject an unchanged-time submission from a stale client');
+  assert.equal(unchanged.error, 'Choose an available time in the future.');
   const confirmation = await received('Booking confirmed: ' + title, Date.now() + 180_000);
   const reminder = await received('Meeting reminder: ' + title, Date.parse(start) + 120_000);
   await writeFile(process.argv[2], JSON.stringify({

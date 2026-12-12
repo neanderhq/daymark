@@ -217,7 +217,9 @@ async function historicalMigration(startApp) {
       const available = `/api/public/availability?username=maya-chen&eventSlug=discovery-call&date=${date}&tz=UTC`;
       const viaInvite = await fetch(new URL(available + '&rescheduleToken=overlap-reschedule', origin));
       assert.equal(viaInvite.status, 200, await viaInvite.clone().text());
-      assert.ok((await viaInvite.json()).slots.includes(at(0,10)));
+      const inviteSlots = (await viaInvite.json()).slots;
+      assert.ok(!inviteSlots.includes(at(0, 10)), 'Guest availability excludes the current start');
+      assert.ok(inviteSlots.includes(at(0, 9, 30)), 'Guest availability includes the nearby start');
       assert.equal((await fetch(new URL(available + '&rescheduleToken=one-off-receipt', origin))).status, 404);
 
       const password = 'Fictional-' + randomUUID();
@@ -228,7 +230,9 @@ async function historicalMigration(startApp) {
         await nativeLogin(ownerContext, origin.origin, { name:'Fixture incumbent', email:'unrelated@example.invalid', password });
         await nativeLogin(otherContext, origin.origin, { name:'Other fixture', email:email('wrong-historical-host'), password }, true);
         const withBookingId = available + '&rescheduleBookingId=overlap-booking';
-        assert.ok((await data(await ownerContext.get(withBookingId))).slots.includes(at(0,10)));
+        const ownerSlots = (await data(await ownerContext.get(withBookingId))).slots;
+        assert.ok(!ownerSlots.includes(at(0, 10)), 'Host availability excludes the current start');
+        assert.ok(ownerSlots.includes(at(0, 9, 30)), 'Host availability includes the nearby start');
         assert.equal((await ownerContext.get(available + '&rescheduleBookingId=one-off-booking')).status(), 404);
         assert.equal((await otherContext.get(withBookingId)).status(), 404);
         assert.equal((await fetch(new URL(withBookingId, origin))).status, 404);

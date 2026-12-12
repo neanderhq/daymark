@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { registerHooks } from 'node:module';
 import test from 'node:test';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { availabilityDates, availabilityPayload } from '../server/calendar-availability.ts';
 import { getDateInTimezone, isIanaTimezone, zonedWallTimeToUtc } from '../server/timezone.ts';
 import { futureWeekday, samplePollDates, seed } from '../.neander/seed.mjs';
@@ -167,7 +168,7 @@ test('availability and booking writes honor elapsed meeting time across a clock 
   const durationMinutes = 60;
   const blocked = [];
   const existing = {
-    hostId, eventTypeId, status: 'active', inviteeTimezone: 'UTC',
+    id: bookingId, hostId, hostTimezone, eventTypeId, status: 'active', inviteeTimezone: 'UTC', pollId: null,
     startUtc: new Date('2030-03-11T12:00:00Z'), endUtc: new Date('2030-03-11T13:00:00Z'),
   };
   const rows = new Map([
@@ -179,13 +180,19 @@ test('availability and booking writes honor elapsed meeting time across a clock 
     [blockedTime, blocked],
   ]);
   const inserted = [];
+  const slotConflicts = [];
+  const dialect = new PgDialect();
   const executor = {
     select: fields => ({ from: table => {
       const selection = { innerJoin: () => selection, leftJoin: () => selection, limit: () => {
         assert.ok(fields?.host && fields?.event && fields?.claimedBy);
         return [{ claimedBy: hostId, host: rows.get(user)[0], event: rows.get(eventType)[0] }];
-      }, where: () => {
-        const result = table === booking ? (fields?.startUtc ? [] : [existing]) : rows.get(table);
+      }, where: condition => {
+        let result = rows.get(table);
+        if (table === booking) {
+          if (fields?.hostTimezone || !fields?.startUtc) result = [existing];
+          else result = dialect.sqlToQuery(condition).sql.includes('"booking"."id" <>') ? [] : slotConflicts;
+        }
         assert.ok(result, 'Expected a scheduling fixture for the selected table');
         return Object.assign(Promise.resolve(result), { limit: () => result, for: () => result });
       } };
@@ -332,6 +339,33 @@ test('availability and booking writes honor elapsed meeting time across a clock 
   assert.equal(fragmentedMonth.status, 200);
   assert.deepEqual(await fragmentedMonth.json(), await noRanges.json());
   assert.ok(formatCalls.mock.callCount() - fragmentedStart <= noRangeConversions + 1000);
+
+  await t.test('guest reschedule day and month offer only alternate starts', async () => {
+    t.mock.timers.setTime(Date.parse('2030-11-01T00:00:00Z'));
+    const date = '2030-11-04';
+    rows.set(availabilityRange, [{ weekday: 1, startMinute: 540, endMinute: 720 }]);
+    existing.startUtc = new Date(`${date}T15:00:00Z`);
+    existing.endUtc = new Date(`${date}T16:00:00Z`);
+    const availability = async query => {
+      const response = await monthAvailability(new Request(
+        `http://127.0.0.1:3000/api/public/availability?username=fixture&eventSlug=review&tz=UTC&${query}`,
+      ));
+      assert.equal(response.status, 200);
+      return response.json();
+    };
+    const { slots: openSlots } = await availability(`date=${date}`);
+    const currentStart = existing.startUtc.toISOString();
+    assert.ok(openSlots.includes(currentStart));
+    slotConflicts.push(existing);
+
+    const { slots: newBookingSlots } = await availability(`date=${date}`);
+    assert.deepEqual(newBookingSlots, [`${date}T14:00:00.000Z`, `${date}T16:00:00.000Z`]);
+    const { slots } = await availability(`date=${date}&rescheduleToken=fixture-token`);
+    const { days } = await availability('month=2030-11&rescheduleToken=fixture-token');
+    assert.deepEqual(slots, openSlots.filter(slot => slot !== currentStart));
+    assert.deepEqual(days[date], slots);
+    await assert.rejects(rescheduleBookingAsHost({ hostId, bookingId, startUtc: existing.startUtc }), StaleBookingDetailsError);
+  });
 });
 
 test('calendar snapshots escape event fields and fold UTF-8 lines', async () => {
