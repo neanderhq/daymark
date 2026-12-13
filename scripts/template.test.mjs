@@ -516,8 +516,8 @@ test('profile photo uploads preserve the stored photo and profile when decoding 
 
   const { GET, POST } = await import(route);
   const { maximumPhotoBytes } = await import('../server/profile-photo.ts');
-  const { getSharp } = createRequire(import.meta.url)('next/dist/server/image-optimizer');
-  const sharp = getSharp(undefined);
+  const requireFromApp = createRequire(import.meta.url);
+  const sharp = createRequire(requireFromApp.resolve('next/package.json'))('sharp');
   const path = 'https://daymark.example.invalid/api/profile/photo';
   const headers = { cookie: 'session=fixture' };
   const upload = (body, signedIn = true) => POST(new Request(path, { method: 'POST', body, headers: signedIn ? headers : {} }));

@@ -2,8 +2,14 @@ import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { Storage } from "@google-cloud/storage";
 
-// Use the Sharp build already included in Next.js's standalone runtime.
-const { getSharp } = createRequire(import.meta.url)("next/dist/server/image-optimizer") as typeof import("next/dist/server/image-optimizer");
+type PhotoDecoder = (
+  bytes: Buffer,
+  options: { animated: boolean; failOn: "warning" },
+) => { stats(): Promise<unknown> };
+
+// pnpm installs Sharp under Next.js, which also includes it in the standalone runtime.
+const requireFromApp = createRequire(import.meta.url);
+const requireFromNext = createRequire(requireFromApp.resolve("next/package.json"));
 const pngEnd = Buffer.from("0000000049454e44ae426082", "hex");
 
 export const maximumPhotoBytes = 2 * 1024 * 1024;
@@ -20,7 +26,7 @@ export async function validatedPhotoContentType(bytes: Buffer): Promise<string |
   if (type === "image/png" && !bytes.subarray(-pngEnd.length).equals(pngEnd)) return null;
   if (type === "image/webp" && bytes.readUInt32LE(4) + 8 > bytes.length) return null;
 
-  const sharp = getSharp(undefined);
+  const sharp: PhotoDecoder = requireFromNext("sharp");
   try {
     // Metadata can be readable even when pixel data is truncated.
     await sharp(bytes, { animated: true, failOn: "warning" }).stats();
