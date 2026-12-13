@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { registerHooks } from 'node:module';
+import { createRequire, registerHooks } from 'node:module';
 import test from 'node:test';
 import { SchedulerClient } from '@aws-sdk/client-scheduler';
+import { Storage } from '@google-cloud/storage';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { availabilityDates, availabilityPayload } from '../server/calendar-availability.ts';
 import { getDateInTimezone, isIanaTimezone, zonedWallTimeToUtc } from '../server/timezone.ts';
@@ -477,11 +478,78 @@ test('calendar snapshots escape event fields and fold UTF-8 lines', async () => 
 });
 
 
-test('profile photos reject active HTML/SVG and accept supported image signatures', async () => {
-  const {photoContentType}=await import('../server/profile-photo.ts');
-  assert.equal(photoContentType(Buffer.from('<svg onload="alert(1)"></svg>')),null);
-  assert.equal(photoContentType(Buffer.from('<html>not an image</html>')),null);
-  assert.equal(photoContentType(Buffer.from([137,80,78,71,13,10,26,10])), 'image/png');
+test('profile photo uploads preserve the stored photo and profile when decoding fails', async (t) => {
+  const route = new URL('../app/api/profile/photo/route.ts', import.meta.url).href;
+  const schema = new URL('../server/schema.ts', import.meta.url).href;
+  const fixtures = 'data:text/javascript,' + encodeURIComponent(`
+    export let db;
+    export const setDb = value => { db = value; };
+    export const getDb = () => db;
+    export const getAuth = () => ({ api: { getSession: ({ headers }) =>
+      headers.has('cookie') ? { user: { id: 'fixture-host' } } : null } });
+  `);
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (context.parentURL === route && specifier.startsWith('.')) {
+        const target = /\/(auth|db)$/.test(specifier) ? fixtures : specifier + '.ts';
+        return nextResolve(target, context);
+      }
+      if (context.parentURL === schema && specifier === './auth-schema') return nextResolve('./auth-schema.ts', context);
+      return nextResolve(specifier, context);
+    },
+  });
+  t.after(() => hooks.deregister());
+
+  const previousBucket = process.env.NEANDER_STORAGE_BUCKET;
+  process.env.NEANDER_STORAGE_BUCKET = 'fixture-photos';
+  t.after(() => {
+    if (previousBucket === undefined) delete process.env.NEANDER_STORAGE_BUCKET;
+    else process.env.NEANDER_STORAGE_BUCKET = previousBucket;
+  });
+  let storedPhoto;
+  let profile;
+  const save = t.mock.fn(async bytes => { storedPhoto = Buffer.from(bytes); });
+  t.mock.method(Storage.prototype, 'bucket', () => ({ file: () => ({ save, download: async () => [storedPhoto] }) }));
+  const update = t.mock.fn(() => ({ set: values => ({ where: async () => { profile = values; } }) }));
+  const { setDb } = await import(fixtures);
+  setDb({ update });
+
+  const { GET, POST } = await import(route);
+  const { maximumPhotoBytes } = await import('../server/profile-photo.ts');
+  const { getSharp } = createRequire(import.meta.url)('next/dist/server/image-optimizer');
+  const sharp = getSharp(undefined);
+  const path = 'https://daymark.example.invalid/api/profile/photo';
+  const headers = { cookie: 'session=fixture' };
+  const upload = (body, signedIn = true) => POST(new Request(path, { method: 'POST', body, headers: signedIn ? headers : {} }));
+  const readPhoto = async (bytes, type) => {
+    const response = await GET(new Request(path, { headers }));
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('content-type'), type);
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), bytes);
+  };
+
+  let png;
+  for (const format of ['jpeg', 'webp', 'png']) {
+    const bytes = await sharp({ create: { width: 8, height: 8, channels: 3, background: '#803020' } }).toFormat(format).toBuffer();
+    const response = await upload(bytes);
+    assert.equal(response.status, 201, format);
+    assert.equal(profile.image, (await response.json()).url);
+    await readPhoto(bytes, `image/${format}`);
+    if (format === 'png') png = bytes;
+    else assert.equal((await upload(bytes.subarray(0, Math.floor(bytes.length / 2)))).status, 400, `Truncated ${format}`);
+  }
+
+  const savedProfile = profile;
+  const incompletePng = Buffer.concat([png.subarray(0, 45), png.subarray(-12)]);
+  for (const invalid of [png.subarray(0, 8), png.subarray(0, -12), incompletePng, Buffer.from('<svg/>'), Buffer.from('<html/>')]) {
+    assert.equal((await upload(invalid)).status, 400);
+  }
+  assert.equal((await upload(Buffer.alloc(maximumPhotoBytes + 1))).status, 413);
+  assert.equal((await upload(png, false)).status, 401);
+  await readPhoto(png, 'image/png');
+  assert.strictEqual(profile, savedProfile);
+  assert.equal(save.mock.callCount(), 3);
+  assert.equal(update.mock.callCount(), 3);
 });
 
 test('reminder handler uses bound origin and sender, not event-supplied URLs', async () => {
