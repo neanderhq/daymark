@@ -121,12 +121,21 @@ const seed = new URLSearchParams({ username: 'maya-chen', eventSlug: 'discovery-
                                   date: new Date().toISOString().slice(0, 10) });
 await data(await app('/api/public/availability?' + seed), 200, 'Read the seeded scheduling page');
 const userId = await signIn();
-const photo = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+Kv9kAAAAASUVORK5CYII=', 'base64');
-await data(await app('/api/profile/photo', 'POST', photo, true), 201, 'Write the test photo to GCS');
-const fetched = await app('/api/profile/photo', 'GET', undefined, true);
+const photoPath = '/api/profile/photo';
+const photo = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=', 'base64');
+const { url: photoUrl } = await data(await app(photoPath, 'POST', photo, true), 201, 'Write the test photo to GCS');
+// Keep the signature and IEND while cutting the image data short.
+const incompletePhoto = Buffer.concat([photo.subarray(0, 45), photo.subarray(-12)]);
+await data(await app(photoPath, 'POST', incompletePhoto, true), 400, 'Reject the incomplete replacement');
+const fetched = await app(photoPath, 'GET', undefined, true);
 assert.equal(fetched.status, 200, 'Read the staged bucket object');
+assert.equal(fetched.headers.get('content-type'), 'image/png');
 assert.deepEqual(Buffer.from(await fetched.arrayBuffer()), photo);
-assert.equal((await app('/api/profile/photo')).status, 401);
+assert.ok(photoUrl.startsWith(photoPath + '?v='));
+const settings = await app('/settings', 'GET', undefined, true);
+assert.equal(settings.status, 200, 'Read the profile settings');
+assert.ok((await settings.text()).includes(`src="${photoUrl}"`), 'Keep the saved profile photo URL');
+assert.equal((await app(photoPath)).status, 401);
 
 const title = 'Daymark certification ' + randomUUID();
 const slug = 'staging-certification';

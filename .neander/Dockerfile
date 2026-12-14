@@ -21,6 +21,13 @@ COPY --from=build --chown=node:node /app/.next/static ./.next/static
 COPY --from=build --chown=node:node /app/public ./public
 COPY .neander/entrypoint.sh /entrypoint.sh
 USER node
+# Check native image decoding with the traced dependencies and final runtime libraries.
+RUN node --input-type=module -e '\
+  import assert from "node:assert/strict"; \
+  import sharp from "sharp"; \
+  const photo = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=", "base64"); \
+  const { channels } = await sharp(photo, { failOn: "warning", animated: true }).stats(); \
+  assert.ok(channels.length > 0);'
 EXPOSE 8080
 ENTRYPOINT ["sh", "/entrypoint.sh"]
 CMD ["node", "server.js"]
