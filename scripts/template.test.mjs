@@ -479,7 +479,7 @@ test('calendar snapshots escape event fields and fold UTF-8 lines', async () => 
 });
 
 
-test('profile photo uploads reject incomplete images before changing storage or the profile', async (t) => {
+test('profile photo uploads reject incomplete and over-budget images before changing storage or the profile', async (t) => {
   const route = new URL('../app/api/profile/photo/route.ts', import.meta.url);
   const schema = new URL('../server/schema.ts', import.meta.url);
   const auth = 'data:text/javascript,' + encodeURIComponent(`
@@ -555,8 +555,33 @@ test('profile photo uploads reject incomplete images before changing storage or 
   }
   assert.equal((await upload(Buffer.alloc(maximumPhotoBytes + 1))).status, 413);
   assert.equal((await upload(storedBytes, {})).status, 401);
-  assert.equal(save.mock.callCount(), 3);
-  assert.equal(update.mock.callCount(), 3);
+
+  const animatedWebp = async (size, colors) => {
+    const frames = await Promise.all(colors.map(background => sharp({
+      create: { ...create, width: size, height: size, background },
+    }).png().toBuffer()));
+    return sharp(frames, { join: { animated: true } }).webp().toBuffer();
+  };
+  const animation = await animatedWebp(8, ['red', 'green']);
+  assert.equal((await sharp(animation).metadata()).pages, 2);
+  const saved = await upload(animation);
+  assert.equal(saved.status, 201, 'Accept an animation within the pixel budget');
+  const savedProfile = profile;
+  assert.equal(savedProfile.image, (await saved.json()).url);
+
+  const largePng = await sharp({ create: { ...create, width: 4097, height: 4096 } }).png().toBuffer();
+  // Each frame fits on its own, but three 2400 × 2400 frames exceed the budget together.
+  const largeAnimation = await animatedWebp(2400, ['red', 'green', 'blue']);
+  const { width, pageHeight, pages } = await sharp(largeAnimation, { animated: true }).metadata();
+  assert.deepEqual([width, pageHeight, pages], [2400, 2400, 3]);
+  for (const [description, bytes] of [['large PNG', largePng], ['large animation', largeAnimation]]) {
+    assert.ok(bytes.length <= maximumPhotoBytes, description);
+    assert.equal((await upload(bytes)).status, 400, description);
+    assert.equal(save.mock.callCount(), 4, description);
+    assert.equal(update.mock.callCount(), 4, description);
+    assert.strictEqual(profile, savedProfile, description);
+    await assertSavedPhoto(animation, 'webp');
+  }
 });
 
 test('reminder handler uses bound origin and sender, not event-supplied URLs', async () => {

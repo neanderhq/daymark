@@ -3,6 +3,7 @@ import { Storage } from "@google-cloud/storage";
 import sharp from "sharp";
 
 const pngEnd = Buffer.from("0000000049454e44ae426082", "hex");
+const maximumPhotoPixels = 4096 * 4096;
 
 export const maximumPhotoBytes = 2 * 1024 * 1024;
 export function photoContentType(bytes: Buffer): string | null {
@@ -19,8 +20,14 @@ export async function decodePhotoContentType(bytes: Buffer): Promise<string | nu
   if (type === "image/webp" && bytes.readUInt32LE(4) + 8 > bytes.length) return null;
 
   try {
+    const image = sharp(bytes, { failOn: "warning", animated: true, limitInputPixels: maximumPhotoPixels });
+    // Check the combined frame area from headers before decoding pixels.
+    const { width, height, pageHeight, pages } = await image.metadata();
+    const pixels = width * (pageHeight ?? height) * (pages ?? 1);
+    if (!(pixels > 0 && pixels <= maximumPhotoPixels)) return null;
+
     // Computing pixel statistics forces a decode, including frames of an animated WebP.
-    await sharp(bytes, { failOn: "warning", animated: true }).stats();
+    await image.stats();
     return type;
   } catch {
     return null;
