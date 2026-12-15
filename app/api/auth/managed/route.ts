@@ -175,6 +175,9 @@ export async function POST(request: Request) {
     const account = await auth.getUser(identity.uid);
     const revokedBefore = Date.parse(account.tokensValidAfterTime ?? "");
     if (account.disabled || authenticatedAt.getTime() < revokedBefore) return Response.json({ error: "Sign in again." }, { status: 401 });
+    if (identity.email_verified !== true || account.emailVerified !== true || account.email?.toLowerCase() !== email.toLowerCase()) {
+      return Response.json({ error: "Verify your email address before signing in.", code: "EMAIL_VERIFICATION_REQUIRED" }, { status: 403 });
+    }
     const revocationCutoff = Number.isFinite(revokedBefore) ? new Date(revokedBefore) : undefined;
     const name = normalizeUserName(input.name ?? identity.name ?? email.split("@")[0]);
     if (!name || !isIanaTimezone(input.timezone)) return Response.json({ error: "Enter a valid name and time zone." }, { status: 400 });
@@ -326,7 +329,7 @@ export async function POST(request: Request) {
         const username = await claimAvailableUsername(transaction, identity.uid);
         await transaction.insert(user).values({
           id: identity.uid, name, email: email.toLowerCase(),
-          emailVerified: Boolean(identity.email_verified), timezone: input.timezone, username,
+          emailVerified: true, timezone: input.timezone, username,
         }).onConflictDoNothing({ target: user.id });
       }
       const nonce = randomBytes(32).toString("base64url");

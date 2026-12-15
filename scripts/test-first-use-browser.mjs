@@ -5,7 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { expect } from '@playwright/test';
 import { nativeLogin } from './test-native-auth.mjs';
 
-export async function firstUseJourney({ browser, origin, database, provider, restart, capture, fit, tabTo, dates, evidence }) {
+export async function firstUseJourney({ browser, origin, database, auth, provider, restart, capture, fit, tabTo, dates, evidence }) {
   const fixture = {
     host: { name: 'Maya Rowan', email: 'maya.rowan@example.invalid', password: 'Daymark-fixture-only-123' },
     guest: { name: 'Alex Morgan', email: 'alex.morgan@example.invalid' },
@@ -74,21 +74,27 @@ export async function firstUseJourney({ browser, origin, database, provider, res
     await show(page, 'sign-up');
     await signUpFields();
 
-    // Native signup/login succeeds, but the app's session exchange can return503.
+    // Signup sends verification mail without attempting an app session exchange.
     const unavailable = 'Managed sign-in is unavailable. Try again shortly.';
-    let failedExchange = 0;
+    let exchanges = 0;
+    let failNextExchange = false;
     await page.route('**/api/auth/managed', async route => {
-      if (route.request().method() === 'POST' && failedExchange++ < 2) {
-        await route.fulfill({ status: 503, json: { error: unavailable } });
-      } else await route.continue();
+      if (route.request().method() === 'POST') {
+        exchanges++;
+        if (failNextExchange) {
+          failNextExchange = false;
+          await route.fulfill({ status: 503, json: { error: unavailable } });
+          return;
+        }
+      }
+      await route.continue();
     });
     await activate(page, signUp);
-    await expect(formError).toContainText('Your account was created');
+    await expect(page.getByRole('status')).toContainText('Check your email for a verification link');
+    assert.equal(exchanges, 0);
     assert.equal((await database.query('SELECT 1 FROM "user"')).rowCount, 0);
-    await capture(page, 'first-use-signup-recovery');
-    await show(page, 'session-recovery');
-    await activate(page, signUp);
-    await expect(formError).toContainText('already uses that email');
+    await capture(page, 'first-use-signup-verification');
+    await show(page, 'email-verification');
     await activate(page, page.getByRole('link', { name: 'Log in', exact: true }));
     await expect(page).toHaveURL(origin + '/login');
     const emailField = page.getByLabel('Email address');
@@ -103,6 +109,14 @@ export async function firstUseJourney({ browser, origin, database, provider, res
     await activate(page, logIn);
     await expect(formError).toContainText('That email and password don’t match');
     await passwordField.fill(fixture.host.password);
+    await activate(page, logIn);
+    await expect(formError).toContainText('Verify your email address before signing in');
+    assert.equal((await owner.request.get(origin + '/api/me')).status(), 401);
+    await activate(page, page.getByRole('button', { name: 'Resend verification email' }));
+    await expect(page.getByRole('status')).toContainText('Check your email for a verification link');
+    const nativeHost = await auth.getUserByEmail(fixture.host.email);
+    await auth.updateUser(nativeHost.uid, { emailVerified: true });
+    failNextExchange = true;
     await activate(page, logIn);
     await expect(formError).toContainText(unavailable);
     assert.equal((await database.query('SELECT 1 FROM "user"')).rowCount, 0);

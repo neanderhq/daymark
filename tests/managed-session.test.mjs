@@ -16,10 +16,10 @@ export function authConfiguration() { return { tenantId }; }
 export function tenantAuth() {
   return { getUser: async uid => {
     await accountReads.get(uid)?.();
-    return { tokensValidAfterTime: revocationTimes.get(uid) };
+    return { email: uid + '@example.invalid', emailVerified: true, tokensValidAfterTime: revocationTimes.get(uid) };
   }, verifyIdToken: async token => {
     const { uid, authenticatedAt = Math.floor(Date.now() / 1000) } = JSON.parse(token);
-    return { uid, email: uid + '@example.invalid', auth_time: authenticatedAt };
+    return { uid, email: uid + '@example.invalid', email_verified: true, auth_time: authenticatedAt };
   } };
 }
 export function sessionId(cookie) { return createHash('sha256').update(cookie).digest('hex'); }

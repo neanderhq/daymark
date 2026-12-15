@@ -52,7 +52,7 @@ async function json(response, status = 200) {
 
 async function checkSignOutDuringFirstSignIn() {
   const credentials = { email: 'first-sign-in-logout@example.invalid', password };
-  await authFixture.auth.createUser(credentials);
+  await authFixture.auth.createUser({ ...credentials, emailVerified: true });
   const context = await browser.newContext();
   const otherDevice = await browser.newContext();
   const held = Promise.withResolvers();
@@ -106,7 +106,7 @@ async function checkSignOutDuringFirstSignIn() {
 
 async function checkBrowserLogoutGeneration() {
   const credentials = { email: 'browser-logout-generation@example.invalid', password, browserId: randomUUID() };
-  const account = await authFixture.auth.createUser({ email: credentials.email, password });
+  const account = await authFixture.auth.createUser({ email: credentials.email, password, emailVerified: true });
   const original = await browser.newContext();
   let fresh, previous;
   try {
@@ -146,7 +146,7 @@ async function checkBrowserLogoutGeneration() {
 
 async function checkLogoutThroughAnotherBrowserLease() {
   const credentials = { email: 'parallel-browser-logout@example.invalid', password, browserId: randomUUID() };
-  await authFixture.auth.createUser({ email: credentials.email, password });
+  await authFixture.auth.createUser({ email: credentials.email, password, emailVerified: true });
   const previousChain = await browser.newContext();
   const logoutChain = await browser.newContext();
   let rotated, stale;
@@ -175,7 +175,7 @@ async function checkLogoutThroughAnotherBrowserLease() {
 
 async function checkExpiredDeviceConfirmation() {
   const credentials={email:'expired-device-confirmation@example.invalid',password};
-  const account=await authFixture.auth.createUser(credentials);
+  const account=await authFixture.auth.createUser({ ...credentials, emailVerified: true });
   const devices=[];
   let context;
   try {
@@ -229,7 +229,7 @@ async function checkExpiredDeviceConfirmation() {
 
 async function checkSessionDuringCalendarDisconnect() {
   const credentials={email:'calendar-session-order@example.invalid',password};
-  const host=await authFixture.auth.createUser(credentials);
+  const host=await authFixture.auth.createUser({ ...credentials, emailVerified: true });
   const device=await browser.newContext();
   try {
     await nativeLogin(device.request,origin.origin,credentials);
@@ -405,9 +405,18 @@ try {
     assert.ok(replacementAvailability.slots.length > 0, 'The new booking link remains bookable');
 
     await db.query("INSERT INTO verification (id,identifier,value,expires_at) VALUES ($1,'public-username',$2,'infinity')", [collisionId, retiredOwner]);
-    await authFixture.auth.createUser({ uid: signupHost, email: signupEmail, password, emailVerified: true });
+    await authFixture.auth.createUser({ uid: signupHost, email: signupEmail, password, emailVerified: false });
+    const unverified = await nativeLogin(signup.request, origin.origin, {
+      email: signupEmail, password, name: 'Signup fixture', expectedStatus: 403,
+    });
+    assert.equal(unverified.code, 'EMAIL_VERIFICATION_REQUIRED');
+    assert.equal((await db.query('SELECT 1 FROM "user" WHERE id=$1 OR email=$2', [signupHost, signupEmail])).rowCount, 0);
+    assert.equal((await db.query('SELECT 1 FROM session WHERE user_id=$1', [signupHost])).rowCount, 0);
+    await authFixture.auth.updateUser(signupHost, { emailVerified: true });
     await nativeLogin(signup.request, origin.origin, { email: signupEmail, password, name: 'Signup fixture' });
-    const [created] = (await db.query('SELECT username FROM "user" WHERE id=$1', [signupHost])).rows;
+    const [created] = (await db.query('SELECT username, email_verified FROM "user" WHERE id=$1', [signupHost])).rows;
+    assert.equal(created.email_verified, true);
+    assert.equal((await signup.request.get(origin.origin + '/api/me')).status(), 200);
     assert.match(created.username, /^host-[a-f0-9]{12}$/);
     assert.notEqual(created.username, collisionName);
     assert.deepEqual((await db.query('SELECT value FROM verification WHERE id=$1', [collisionId])).rows, [{ value: retiredOwner }]);

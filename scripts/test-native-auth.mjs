@@ -12,7 +12,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { initializeApp as adminApp, deleteApp as deleteAdminApp } from 'firebase-admin/app';
 import { getAuth as adminAuth } from 'firebase-admin/auth';
 import { initializeApp, deleteApp } from 'firebase/app';
-import { getAuth, connectAuthEmulator, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut } from 'firebase/auth';
+import { getAuth, connectAuthEmulator, signInWithEmailAndPassword, signOut } from 'firebase/auth';
 
 const require = createRequire(import.meta.url);
 async function unusedPort() {
@@ -69,17 +69,27 @@ export async function nativeLogin(context, origin, credentials, create = false) 
   const response = await context.get(origin + '/api/auth/managed');
   assert.equal(response.status(), 200, await response.text());
   const config = await response.json();
-  assert.ok(config.emulatorUrl && new URL(config.emulatorUrl).hostname === '127.0.0.1', 'Fixture login is limited to an official local emulator');
+  const emulator = new URL(config.emulatorUrl);
+  assert.ok(emulator.protocol === 'http:' && emulator.hostname === '127.0.0.1', 'Fixture login is limited to an official local emulator');
+  if (create) {
+    assert.equal(process.env.FIREBASE_AUTH_EMULATOR_HOST, emulator.host);
+    const fixture = adminApp({ projectId: config.projectId }, randomUUID());
+    try {
+      const tenant = adminAuth(fixture).tenantManager().authForTenant(config.tenantId);
+      await tenant.createUser({ email: credentials.email, password: credentials.password, emailVerified: true });
+    } finally { await deleteAdminApp(fixture); }
+  }
   const app = initializeApp(config, randomUUID());
   try {
     const auth = getAuth(app); auth.tenantId = config.tenantId;
     connectAuthEmulator(auth, config.emulatorUrl, { disableWarnings: true });
-    const signed = await (create ? createUserWithEmailAndPassword : signInWithEmailAndPassword)(auth, credentials.email, credentials.password);
+    const signed = await signInWithEmailAndPassword(auth, credentials.email, credentials.password);
     const result = await context.post(origin + '/api/auth/managed', { headers: { origin }, data: {
       idToken: await signed.user.getIdToken(), name: credentials.name, timezone: credentials.timezone ?? 'UTC',
       deviceRecoveryId: credentials.deviceRecoveryId, browserId: credentials.browserId,
     } });
     assert.equal(result.status(), credentials.expectedStatus ?? 200, await result.text());
+    if ((credentials.expectedStatus ?? 200) !== 200) assert.equal(result.headers()['set-cookie'], undefined);
     const { code, replacementCount, deviceRecoveryId } = await result.json();
     await signOut(auth);
     return { user: { id: signed.user.uid }, code, replacementCount, deviceRecoveryId };
