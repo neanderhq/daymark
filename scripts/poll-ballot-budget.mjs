@@ -15,6 +15,10 @@ async function hostScope(db, pollId) {
   return namespace + digest(record.host_id) + ':';
 }
 
+function pollScope(host, pollId) {
+  return host + digest(pollId) + ':';
+}
+
 export async function seedPollVoteProof(db, poll, email) {
   const host = await hostScope(db, poll.id);
   const code = randomBytes(16).toString('base64url');
@@ -22,7 +26,7 @@ export async function seedPollVoteProof(db, poll, email) {
     .update(JSON.stringify([poll.id, email])).digest('hex');
   await db.query(`INSERT INTO verification (id, identifier, value, expires_at)
     VALUES ($1, $2, 'pending', (now() AT TIME ZONE 'UTC') + interval '15 minutes')`,
-  [namespace + digest(code), host + recipient]);
+  [namespace + digest(code), pollScope(host, poll.id) + recipient]);
   return code;
 }
 
@@ -146,31 +150,48 @@ export async function checkPollBallotBudget({ db, owner, anonymous, dateAt, meas
 
 export async function checkPollSendBudget({ db, owner, anonymous, dateAt, provider }) {
   const polls = [];
-  for (const offset of [8, 9]) {
+  for (const offset of [8, 9, 10]) {
     polls.push(await json(await owner.post('/api/polls', { data: {
       title: 'Shared send budget fixture', durationMinutes: 30, showVotes: false, options: [dateAt(offset, 10), dateAt(offset, 11)],
     } }), 201));
   }
+  const [first, second, third] = polls;
 
-  const scope = await hostScope(db, polls[0].id);
+  const scope = await hostScope(db, first.id);
   const countActive = async () => (await db.query(
     "SELECT count(*)::int AS count FROM verification WHERE identifier LIKE $1 AND expires_at > (now() AT TIME ZONE 'UTC')",
     [scope + '%'],
   )).rows[0].count;
+  async function seedUsedSends(prefix, total) {
+    await db.query(`INSERT INTO verification (id, identifier, value, expires_at)
+      SELECT $1::text || n::text, $1::text || n::text, 'used', (now() AT TIME ZONE 'UTC') + interval '15 minutes'
+      FROM generate_series(1, $2::int) AS n`, [prefix, total]);
+  }
+  const attempts = () => provider.state.attempts.filter(({ payload }) => payload.subject === 'Confirm your Daymark poll vote').length;
+  const request = ({ token }, email) => anonymous.post(`/api/public/polls/${token}/vote/request`, { data: { email } });
+
+  const beforePollLimit = attempts();
+  await seedUsedSends(pollScope(scope, first.id), 79);
+  assert.deepEqual(await json(await request(first, 'poll-budget-final@example.invalid'), 202), { ok: true });
+  assert.equal(attempts(), beforePollLimit + 1, 'The first poll can use its last send');
+  assert.deepEqual(await json(await request(first, 'poll-budget-suppressed@example.invalid'), 202), { ok: true });
+  assert.equal(attempts(), beforePollLimit + 1, 'A full poll must suppress sends even with host capacity remaining');
+  const otherRecipient = 'poll-budget-other@example.invalid';
+  assert.deepEqual(await json(await request(second, otherRecipient), 202), { ok: true });
+  assert.equal(attempts(), beforePollLimit + 2);
+  assert.ok([...provider.state.deliveries.values()].some(({ payload }) => payload.to.includes(otherRecipient)),
+    'A second poll can deliver a code after the first poll reaches its allocation');
+
+  // Use two polls with capacity remaining to exercise contention at the host lock.
   const headroom = 99 - await countActive();
   assert.ok(headroom > 0);
-  await db.query(`INSERT INTO verification (id, identifier, value, expires_at)
-    SELECT $1::text || n::text, $1::text || n::text, 'used', (now() AT TIME ZONE 'UTC') + interval '15 minutes'
-    FROM generate_series(1, $2::int) AS n`, [scope, headroom]);
-
-  const attempts = () => provider.state.attempts.filter(({ payload }) => payload.subject === 'Confirm your Daymark poll vote').length;
+  await seedUsedSends(pollScope(scope, third.id), headroom);
   const before = attempts();
-  const request = ({ token }, email) => anonymous.post(`/api/public/polls/${token}/vote/request`, { data: { email } });
   await db.query('BEGIN');
   let pending;
   try {
     await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [scope]);
-    pending = Promise.all(polls.map((poll, index) => request(poll, `shared-budget-${index}@example.invalid`)));
+    pending = Promise.all([second, third].map((poll, index) => request(poll, `shared-budget-${index}@example.invalid`)));
     let waiting = 0;
     const deadline = Date.now() + 10_000;
     while (Date.now() < deadline) {
@@ -194,7 +215,7 @@ export async function checkPollSendBudget({ db, owner, anonymous, dateAt, provid
   assert.deepEqual(await Promise.all(responses.map(response => json(response, 202))), [{ ok: true }, { ok: true }]);
   assert.equal(attempts(), before + 1, 'The host has one remaining send across both polls');
   assert.equal(await countActive(), 100);
-  assert.deepEqual(await json(await request(polls[0], 'over-budget@example.invalid'), 202), { ok: true });
+  assert.deepEqual(await json(await request(second, 'over-budget@example.invalid'), 202), { ok: true });
   assert.equal(attempts(), before + 1, 'Suppressed requests must never reach the mail provider');
   console.log('PASS concurrent confirmation emails share the host send budget');
 }
