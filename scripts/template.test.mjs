@@ -225,11 +225,19 @@ test('availability and booking writes honor elapsed meeting time across a clock 
   t.mock.timers.enable({ apis: ['Date'], now: new Date('2030-03-01T00:00:00Z') });
   const server = new URL('../server/', import.meta.url).href;
   const publicRoute = new URL('../app/api/public/availability/route.ts', import.meta.url);
+  const linkRoute = new URL('../app/api/public/booking-links/[token]/availability/route.ts', import.meta.url);
   const moduleUrl = source => `data:text/javascript,${encodeURIComponent(source)}`;
   const database = moduleUrl('export let database; export const setDb = value => { database = value; }; export const getDb = () => database;');
+  const calendar = moduleUrl(`
+    export const busyRequests = [];
+    export const googleBusyTimes = () => [];
+    export const googleBusyForDates = (hostId, dates) => { busyRequests.push({ hostId, dates }); return []; };
+    export const calendarErrorResponse = () => null;
+    export const recordCalendarFailure = () => {};
+  `);
   const fixtures = new Map([
     ['./db', database],
-    ['./google-calendar', moduleUrl('export const googleBusyTimes = () => []; export const googleBusyForDates = () => []; export const calendarErrorResponse = () => null; export const recordCalendarFailure = () => {};')],
+    ['./google-calendar', calendar],
     ['./auth', moduleUrl('export const getAuth = () => { throw new Error("Public availability does not need a session"); };')],
     ['./booking-email', moduleUrl('export const queueBookingEmail = () => null; export const deliverBookingEmail = () => {};')],
     ['./booking-reminders', moduleUrl('export const reconcileBookingReminder = () => {};')],
@@ -237,7 +245,7 @@ test('availability and booking writes honor elapsed meeting time across a clock 
   ]);
   const hooks = registerHooks({
     resolve(specifier, context, nextResolve) {
-      if (context.parentURL === publicRoute.href && specifier.startsWith('../../../../server/')) {
+      if ([publicRoute.href, linkRoute.href].includes(context.parentURL) && specifier.includes('/server/')) {
         const module = specifier.split('/').at(-1);
         return nextResolve(fixtures.get('./' + module) ?? new URL(module + '.ts', server).href, context);
       }
@@ -252,8 +260,10 @@ test('availability and booking writes honor elapsed meeting time across a clock 
   const { availabilityRange, availabilityOverride, availabilityRule, blockedTime, booking, bookingLink, eventType, user } = await import('../server/schema.ts');
   const { getAvailableSlots, getAvailableProposedStarts } = await import('../server/slots.ts');
   const { GET: monthAvailability } = await import(publicRoute.href);
+  const { GET: linkAvailability } = await import(linkRoute.href);
   const { createBooking, rescheduleBookingAsHost, StaleBookingDetailsError } = await import('../server/bookings.ts');
   const { setDb } = await import(database);
+  const { busyRequests } = await import(calendar);
   const hostId = 'fixture-host';
   const eventTypeId = 'fixture-event';
   const bookingId = 'fixture-booking';
@@ -275,9 +285,12 @@ test('availability and booking writes honor elapsed meeting time across a clock 
   ]);
   const inserted = [];
   const slotConflicts = [];
+  const reads = [];
+  const meetingLimitQueries = [];
   const dialect = new PgDialect();
   const executor = {
     select: fields => ({ from: table => {
+      reads.push(table);
       const selection = { innerJoin: () => selection, leftJoin: () => selection, limit: () => {
         assert.ok(fields?.host && fields?.event && fields?.claimedBy);
         return [{ claimedBy: hostId, host: rows.get(user)[0], event: rows.get(eventType)[0] }];
@@ -285,7 +298,15 @@ test('availability and booking writes honor elapsed meeting time across a clock 
         let result = rows.get(table);
         if (table === booking) {
           if (fields?.hostTimezone || !fields?.startUtc) result = [existing];
-          else result = dialect.sqlToQuery(condition).sql.includes('"booking"."id" <>') ? [] : slotConflicts;
+          else {
+            const query = dialect.sqlToQuery(condition);
+            result = query.sql.includes('"booking"."id" <>') ? [] : slotConflicts;
+            if (!fields.id) {
+              meetingLimitQueries.push(query);
+              const [, , from, until] = query.params;
+              result = result.filter(row => row.startUtc >= new Date(from) && row.startUtc < new Date(until));
+            }
+          }
         }
         assert.ok(result, 'Expected a scheduling fixture for the selected table');
         return Object.assign(Promise.resolve(result), { limit: () => result, for: () => result });
@@ -459,6 +480,91 @@ test('availability and booking writes honor elapsed meeting time across a clock 
     assert.deepEqual(slots, openSlots.filter(slot => slot !== currentStart));
     assert.deepEqual(days[date], slots);
     await assert.rejects(rescheduleBookingAsHost({ hostId, bookingId, startUtc: existing.startUtc }), StaleBookingDetailsError);
+  });
+
+  await t.test('public availability bounds provider and scheduling reads to eligible dates', async () => {
+    t.mock.timers.setTime(Date.parse('2030-11-01T00:00:00Z'));
+    const token = 'a'.repeat(32);
+    const link = {
+      id: 'fixture-link', hostId, hostTimezone, token, kind: 'event_type', status: 'active',
+      eventTypeId, eventTypeOwnerId: hostId, eventTypeName: 'Review', eventTypeActive: true,
+      eventTypeDurationMinutes: durationMinutes,
+    };
+    rows.set(bookingLink, [link]);
+    rows.set(availabilityRule, [{
+      bookingHorizonDays: 30, dailyMeetingLimit: 100, weeklyMeetingLimit: 1, monthlyMeetingLimit: 100,
+    }]);
+    rows.set(availabilityRange, Array.from({ length: 7 }, (_, weekday) => ({ weekday, startMinute: 540, endMinute: 600 })));
+    slotConflicts.splice(0, slotConflicts.length, {
+      id: 'earlier-in-week',
+      startUtc: new Date('2030-10-29T13:00:00Z'),
+      endUtc: new Date('2030-10-29T14:00:00Z'),
+    });
+    const requestPublic = query => monthAvailability(new Request(
+      `http://127.0.0.1:3000/api/public/availability?username=fixture&eventSlug=review&tz=UTC&${query}`,
+    ));
+    const requestLink = query => linkAvailability(
+      new Request(`http://127.0.0.1:3000/api/public/booking-links/${token}/availability?tz=UTC&${query}`),
+      { params: Promise.resolve({ token }) },
+    );
+    for (const request of [requestPublic, requestLink]) {
+      busyRequests.length = 0;
+      const past = await request('date=2030-10-31');
+      assert.equal(past.status, 200);
+      assert.deepEqual(await past.json(), { slots: [] });
+      const later = await request('month=2030-12');
+      assert.equal(later.status, 200);
+      const { days: empty } = await later.json();
+      assert.equal(Object.keys(empty).length, 31);
+      assert.ok(Object.values(empty).every(slots => slots.length === 0));
+      assert.deepEqual(busyRequests, []);
+
+      reads.length = 0;
+      meetingLimitQueries.length = 0;
+      const current = await request('month=2030-11');
+      assert.equal(current.status, 200);
+      const { days } = await current.json();
+      assert.deepEqual(days['2030-11-01'], [], 'An October booking counts in the same host-local week');
+      assert.deepEqual(days['2030-11-04'], ['2030-11-04T14:00:00.000Z']);
+      assert.equal(reads.length, 7, 'One lookup, four configuration reads and two booking reads');
+      assert.deepEqual(reads.slice(1), [availabilityRule, availabilityRange, availabilityOverride, blockedTime, booking, booking]);
+      assert.equal(busyRequests.length, 1);
+      assert.equal(meetingLimitQueries.length, 1);
+      const [{ sql, params }] = meetingLimitQueries;
+      assert.match(sql, /"booking"\."start_utc" >= /);
+      assert.match(sql, /"booking"\."start_utc" < /);
+      assert.deepEqual(params.slice(2), ['2030-10-27T00:00:00.000Z', '2030-12-03T00:00:00.000Z']);
+      const day = await request('date=2030-11-04');
+      assert.equal(day.status, 200);
+      assert.deepEqual((await day.json()).slots, days['2030-11-04']);
+    }
+
+    rows.set(availabilityRule, [{ bookingHorizonDays: 2 }]);
+    busyRequests.length = 0;
+    const partial = await requestPublic('month=2030-11');
+    assert.equal(partial.status, 200);
+    assert.deepEqual(busyRequests, [{ hostId, dates: ['2030-11-01', '2030-11-02'] }]);
+
+    Object.assign(link, {
+      kind: 'one_off', meetingName: 'One-off review', durationMinutes,
+      proposedStarts: [
+        new Date('2030-10-31T18:00:00Z'),
+        new Date('2030-12-03T18:00:00Z'),
+        new Date('2030-12-05T18:00:00Z'),
+      ],
+    });
+    busyRequests.length = 0;
+    const expired = await requestLink('date=2030-10-31');
+    assert.equal(expired.status, 200);
+    assert.deepEqual(await expired.json(), { slots: [] });
+    const withoutProposals = await requestLink('month=2030-11');
+    assert.equal(withoutProposals.status, 200);
+    assert.deepEqual(busyRequests, []);
+    const withProposals = await requestLink('month=2030-12');
+    assert.equal(withProposals.status, 200);
+    const { days } = await withProposals.json();
+    assert.deepEqual(days['2030-12-03'], ['2030-12-03T18:00:00.000Z']);
+    assert.deepEqual(busyRequests, [{ hostId, dates: ['2030-12-03', '2030-12-05'] }]);
   });
 });
 

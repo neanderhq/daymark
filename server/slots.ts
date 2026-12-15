@@ -1,5 +1,5 @@
 import type { BusyInterval } from "./google-calendar";
-import { and, eq, gt, inArray, lt, ne } from "drizzle-orm";
+import { and, eq, gt, gte, inArray, lt, ne } from "drizzle-orm";
 
 import { getDb } from "./db";
 import { type AvailabilityRules, defaultAvailabilityRules } from "./scheduling";
@@ -114,80 +114,86 @@ function continuousUtcCoverage(intervals: { start: Date; end: Date }[]) {
   return merged;
 }
 
-export async function getAvailableSlots(query: {
+type SlotQuery = {
   hostId: string;
   hostTimezone: string;
   durationMinutes: number;
-  date: string;
   timezone: string;
   executor?: SlotExecutor;
   excludeBookingId?: string;
   applySchedulingLimits?: boolean;
   busyTimes?: BusyInterval[];
   hostCalendar?: ReturnType<typeof createZonedWallCalendar>;
-}): Promise<Date[]> {
+};
+
+type LoadBusyTimes = (starts: Date[]) => Promise<BusyInterval[]>;
+
+export function getAvailableSlots({ date, ...query }: SlotQuery & { date: string }): Promise<Date[]> {
+  return getAvailableSlotsForDates({ ...query, dates: [date] });
+}
+
+export async function getAvailableSlotsForDates(
+  query: SlotQuery & { dates: string[]; loadBusyTimes?: LoadBusyTimes },
+): Promise<Date[]> {
   if (
     typeof query.hostId !== "string" ||
     query.hostId.trim().length === 0 ||
     !isIanaTimezone(query.hostTimezone) ||
     !isIanaTimezone(query.timezone) ||
     !Number.isInteger(query.durationMinutes) ||
-    query.durationMinutes <= 0 ||
-    typeof query.date !== "string" ||
-    !isValidDateString(query.date)
+    query.durationMinutes <= 0
   ) {
     return [];
   }
 
   const now = new Date();
   const today = getDateInTimezone(now, query.timezone);
-  if (query.date < today) return [];
+  const upcomingDates = query.dates.filter(date => typeof date === "string" && isValidDateString(date) && date >= today);
+  if (!upcomingDates.length) return [];
 
   const rules = await getAvailabilityRules(query.hostId, query.executor);
   const applySchedulingLimits = query.applySchedulingLimits !== false;
-  if (applySchedulingLimits && query.date > addDaysToDateString(today, rules.bookingHorizonDays - 1)) return [];
+  const lastDate = addDaysToDateString(today, rules.bookingHorizonDays - 1);
+  const eligibleDates = new Set(applySchedulingLimits ? upcomingDates.filter(date => date <= lastDate) : upcomingDates);
+  if (!eligibleDates.size) return [];
 
   const database = query.executor ?? getDb();
-  const weeklyRanges = await database
-    .select({
-      weekday: availabilityRange.weekday,
-      startMinute: availabilityRange.startMinute,
-      endMinute: availabilityRange.endMinute,
-    })
-    .from(availabilityRange)
-    .where(eq(availabilityRange.userId, query.hostId));
-
   // Host and invitee calendar dates can differ by up to two days in extreme IANA zones.
-  const hostDates = [-2, -1, 0, 1, 2].map((adjustment) => addDaysToDateString(query.date, adjustment));
+  const hostDates = [...new Set([...eligibleDates].flatMap(date =>
+    [-2, -1, 0, 1, 2].map(adjustment => addDaysToDateString(date, adjustment)),
+  ))].filter(isValidDateString);
 
-  const overrides = await database
-    .select({
-      date: availabilityOverride.date,
-      kind: availabilityOverride.kind,
-      startMinute: availabilityOverride.startMinute,
-      endMinute: availabilityOverride.endMinute,
-    })
-    .from(availabilityOverride)
-    .where(and(eq(availabilityOverride.userId, query.hostId), inArray(availabilityOverride.date, hostDates)));
+  const [weeklyRanges, overrides, blockedTimes] = await Promise.all([
+    database
+      .select({
+        weekday: availabilityRange.weekday,
+        startMinute: availabilityRange.startMinute,
+        endMinute: availabilityRange.endMinute,
+      })
+      .from(availabilityRange)
+      .where(eq(availabilityRange.userId, query.hostId)),
+    database
+      .select({
+        date: availabilityOverride.date,
+        kind: availabilityOverride.kind,
+        startMinute: availabilityOverride.startMinute,
+        endMinute: availabilityOverride.endMinute,
+      })
+      .from(availabilityOverride)
+      .where(and(eq(availabilityOverride.userId, query.hostId), inArray(availabilityOverride.date, hostDates))),
+    database
+      .select({
+        date: blockedTime.date,
+        startMinute: blockedTime.startMinute,
+        endMinute: blockedTime.endMinute,
+      })
+      .from(blockedTime)
+      .where(and(eq(blockedTime.userId, query.hostId), inArray(blockedTime.date, hostDates))),
+  ]);
 
-  const blockedTimes = await database
-    .select({
-      date: blockedTime.date,
-      startMinute: blockedTime.startMinute,
-      endMinute: blockedTime.endMinute,
-    })
-    .from(blockedTime)
-    .where(and(eq(blockedTime.userId, query.hostId), inArray(blockedTime.date, hostDates)));
-
-  const overridesByDate = new Map<string, typeof overrides>();
-  for (const override of overrides) {
-    const existing = overridesByDate.get(override.date) ?? [];
-    existing.push(override);
-    overridesByDate.set(override.date, existing);
-  }
-
+  const overridesByDate = Map.groupBy(overrides, override => override.date);
+  const blockedByDate = Map.groupBy(blockedTimes, block => block.date);
   const calendar = query.hostCalendar ?? createZonedWallCalendar(query.hostTimezone);
-  const blockedIntervals = blockedUtcIntervals(blockedTimes, calendar);
 
   const candidates = new Map<number, Date>();
   const durationMs = query.durationMinutes * 60_000;
@@ -213,6 +219,7 @@ export async function getAvailableSlots(query: {
     }
 
     if (!effectiveRanges.length) continue;
+    const blockedIntervals = blockedUtcIntervals(blockedByDate.get(hostDate) ?? [], calendar);
     const ranges = effectiveRanges.map(range => ({ ...range, intervals: calendar.intervals(hostDate, range.startMinute, range.endMinute) }));
     // A repeated hour can move between adjacent wall ranges mid-booking. Keep their original start grids.
     const longEnough = (interval: { start: Date; end: Date }) => +interval.end - +interval.start >= durationMs;
@@ -233,7 +240,7 @@ export async function getAvailableSlots(query: {
         if (!start) continue;
         const end = new Date(start.getTime() + durationMs);
         if (!availableIntervals.some(interval => start >= interval.start && end <= interval.end) ||
-          getDateInTimezone(start, query.timezone) !== query.date ||
+          !eligibleDates.has(getDateInTimezone(start, query.timezone)) ||
           blockedIntervals.some(blocked => intervalsOverlap({ start, end }, blocked))) continue;
         candidates.set(start.getTime(), start);
       }
@@ -251,6 +258,8 @@ export async function getAvailableSlots(query: {
     hostTimezone: query.hostTimezone,
     applySchedulingLimits,
     busyTimes: query.busyTimes,
+    loadBusyTimes: query.loadBusyTimes,
+    now,
   });
 }
 
@@ -261,6 +270,7 @@ export async function getAvailableProposedStarts(query: {
   starts: Date[];
   executor?: SlotExecutor;
   busyTimes?: BusyInterval[];
+  loadBusyTimes?: LoadBusyTimes;
   hostCalendar?: ReturnType<typeof createZonedWallCalendar>;
 }): Promise<Date[]> {
   if (
@@ -299,23 +309,23 @@ export async function getAvailableProposedStarts(query: {
   const unavailableDates = new Set(overrides.filter((override) => override.kind === "unavailable").map((override) => override.date));
   const blockedIntervals = blockedUtcIntervals(blockedTimes, query.hostCalendar ?? createZonedWallCalendar(query.hostTimezone));
   const rules = await getAvailabilityRules(query.hostId, query.executor);
-  const available = await filterAvailableStarts({
-    hostId: query.hostId,
-    durationMinutes: query.durationMinutes,
-    starts,
-    executor: query.executor,
-    rules,
-    hostTimezone: query.hostTimezone,
-    applySchedulingLimits: false,
-    busyTimes: query.busyTimes,
-  });
-
-  return available.filter((start) => {
+  const unblocked = starts.filter((start) => {
     const end = new Date(start.getTime() + query.durationMinutes * 60_000);
     const firstDate = getDateInTimezone(start, query.hostTimezone);
     const lastDate = getDateInTimezone(new Date(end.getTime() - 1), query.hostTimezone);
     if (unavailableDates.has(firstDate) || unavailableDates.has(lastDate)) return false;
     return !blockedIntervals.some((blocked) => intervalsOverlap({ start, end }, blocked));
+  });
+  return filterAvailableStarts({
+    hostId: query.hostId,
+    durationMinutes: query.durationMinutes,
+    starts: unblocked,
+    executor: query.executor,
+    rules,
+    hostTimezone: query.hostTimezone,
+    applySchedulingLimits: false,
+    busyTimes: query.busyTimes,
+    loadBusyTimes: query.loadBusyTimes,
   });
 }
 
@@ -325,25 +335,28 @@ async function filterAvailableStarts(query: {
   starts: Date[];
   executor?: SlotExecutor;
   excludeBookingId?: string;
-  rules?: AvailabilityRules;
+  rules: AvailabilityRules;
   hostTimezone: string;
   applySchedulingLimits?: boolean;
   busyTimes?: BusyInterval[];
+  loadBusyTimes?: LoadBusyTimes;
+  now?: Date;
 }): Promise<Date[]> {
-  const now = new Date();
-  const rules = query.rules ?? await getAvailabilityRules(query.hostId, query.executor);
+  const now = query.now ?? new Date();
+  const rules = query.rules;
   const minimumNoticeMs = rules.minimumNoticeHours * 3_600_000;
   const bufferMs = (rules.bufferBeforeMinutes + rules.bufferAfterMinutes) * 60_000;
   const starts = [...new Map(
     query.starts
       .filter((start) => start.getTime() >= now.getTime() + minimumNoticeMs)
       .map((start) => [start.getTime(), start]),
-  ).values()];
+  ).values()].sort((left, right) => left.getTime() - right.getTime());
   if (starts.length === 0) return [];
 
+  const busyTimes = query.loadBusyTimes ? await query.loadBusyTimes(starts) : query.busyTimes;
   const candidateEnds = starts.map((start) => new Date(start.getTime() + query.durationMinutes * 60_000));
-  const windowStart = new Date(Math.min(...starts.map((start) => start.getTime())) - bufferMs);
-  const windowEnd = new Date(Math.max(...candidateEnds.map((end) => end.getTime())) + bufferMs);
+  const windowStart = new Date(starts[0].getTime() - bufferMs);
+  const windowEnd = new Date(candidateEnds[candidateEnds.length - 1].getTime() + bufferMs);
   const database = query.executor ?? getDb();
   const existingBookings = await database
     .select({ id: booking.id, startUtc: booking.startUtc, endUtc: booking.endUtc })
@@ -357,52 +370,79 @@ async function filterAvailableStarts(query: {
       ),
     );
 
-  const limits = query.applySchedulingLimits !== false && (
-    rules.dailyMeetingLimit !== null || rules.weeklyMeetingLimit !== null || rules.monthlyMeetingLimit !== null
-  );
-  const activeStarts = limits
-    ? await database
-        .select({ startUtc: booking.startUtc })
-        .from(booking)
-        .where(and(
-          eq(booking.hostId, query.hostId),
-          eq(booking.status, "active"),
-          ...(query.excludeBookingId ? [ne(booking.id, query.excludeBookingId)] : []),
-        ))
-    : [];
-  const localDates = activeStarts.map(({ startUtc }) => getDateInTimezone(startUtc, query.hostTimezone));
-  const weekStartFor = (date: string) =>
-    addDaysToDateString(date, getWeekdayOfDateString(date) === 0 ? -6 : 1 - getWeekdayOfDateString(date));
-  const counts = { day: new Map<string, number>(), week: new Map<string, number>(), month: new Map<string, number>() };
-  for (const date of localDates) {
-    for (const [period, key] of [["day", date], ["week", weekStartFor(date)], ["month", date.slice(0, 7)]] as const) {
-      const periodCounts = counts[period];
-      periodCounts.set(key, (periodCounts.get(key) ?? 0) + 1);
+  const withinMeetingLimits = query.applySchedulingLimits !== false
+    ? await getMeetingLimitCheck(query, starts, rules, database)
+    : undefined;
+
+  const excludedStart = existingBookings.find(row => row.id === query.excludeBookingId)?.startUtc.getTime();
+  const conflicts = continuousUtcCoverage([
+    ...(busyTimes ?? []),
+    ...existingBookings
+      .filter(row => row.id !== query.excludeBookingId)
+      .map(row => bufferedInterval(row.startUtc, row.endUtc, rules)),
+  ]);
+  // Both starts and conflicts are ordered. Each expired conflict is skipped once across the range.
+  let conflictIndex = 0;
+  return starts.filter((start, index) => {
+    if (start.getTime() === excludedStart) return false;
+    if (withinMeetingLimits && !withinMeetingLimits(start)) return false;
+    const interval = bufferedInterval(start, candidateEnds[index], rules);
+    let conflict = conflicts[conflictIndex];
+    while (conflict && conflict.end <= interval.start) conflict = conflicts[++conflictIndex];
+    return !conflict || !intervalsOverlap(interval, conflict);
+  });
+}
+
+function weekStartFor(date: string) {
+  const weekday = getWeekdayOfDateString(date);
+  return addDaysToDateString(date, weekday === 0 ? -6 : 1 - weekday);
+}
+
+async function getMeetingLimitCheck(
+  query: { hostId: string; hostTimezone: string; excludeBookingId?: string },
+  starts: Date[],
+  rules: AvailabilityRules,
+  database: SlotExecutor,
+) {
+  const limits = [
+    { limit: rules.dailyMeetingLimit, keyFor: (date: string) => date },
+    { limit: rules.weeklyMeetingLimit, keyFor: weekStartFor },
+    { limit: rules.monthlyMeetingLimit, keyFor: (date: string) => `${date.slice(0, 7)}-01` },
+  ].flatMap(({ limit, keyFor }) => limit === null ? [] : [{ limit, keyFor, counts: new Map<string, number>() }]);
+  if (!limits.length) return;
+
+  const localDates = starts.map(start => getDateInTimezone(start, query.hostTimezone));
+  const dates = [...new Set(localDates)].sort();
+  const first = dates[0];
+  const last = dates[dates.length - 1];
+  const dayMs = 86_400_000;
+  const from = Math.min(...limits.map(({ keyFor }) => Date.parse(keyFor(first))));
+  const until = [Date.parse(last) + dayMs];
+  if (rules.weeklyMeetingLimit !== null) until.push(Date.parse(weekStartFor(last)) + 7 * dayMs);
+  if (rules.monthlyMeetingLimit !== null) {
+    const lastMonth = new Date(`${last.slice(0, 7)}-01`);
+    until.push(lastMonth.setUTCMonth(lastMonth.getUTCMonth() + 1));
+  }
+  // Pad the UTC bounds by a day for the host's offset, then count by host-local period.
+  const activeStarts = await database
+    .select({ startUtc: booking.startUtc })
+    .from(booking)
+    .where(and(
+      eq(booking.hostId, query.hostId),
+      eq(booking.status, "active"),
+      gte(booking.startUtc, new Date(from - dayMs)),
+      lt(booking.startUtc, new Date(Math.max(...until) + dayMs)),
+      ...(query.excludeBookingId ? [ne(booking.id, query.excludeBookingId)] : []),
+    ));
+  for (const { startUtc } of activeStarts) {
+    const date = getDateInTimezone(startUtc, query.hostTimezone);
+    for (const { keyFor, counts } of limits) {
+      const key = keyFor(date);
+      counts.set(key, (counts.get(key) ?? 0) + 1);
     }
   }
-  const countFor = (date: string, period: "day" | "week" | "month") => {
-    const key = period === "day" ? date : period === "week" ? weekStartFor(date) : date.slice(0, 7);
-    return counts[period].get(key) ?? 0;
+  return (start: Date) => {
+    const date = getDateInTimezone(start, query.hostTimezone);
+    return limits.every(({ keyFor, counts, limit }) => (counts.get(keyFor(date)) ?? 0) < limit);
   };
-
-  return starts
-    .filter((start, index) => {
-      if (limits) {
-        const date = getDateInTimezone(start, query.hostTimezone);
-        if (
-          (rules.dailyMeetingLimit !== null && countFor(date, "day") >= rules.dailyMeetingLimit) ||
-          (rules.weeklyMeetingLimit !== null && countFor(date, "week") >= rules.weeklyMeetingLimit) ||
-          (rules.monthlyMeetingLimit !== null && countFor(date, "month") >= rules.monthlyMeetingLimit)
-        ) return false;
-      }
-      const interval = bufferedInterval(start, candidateEnds[index], rules);
-      if (query.busyTimes?.some((busy) => intervalsOverlap(interval, busy))) return false;
-      return !existingBookings.some((existingBooking) => {
-        if (existingBooking.id === query.excludeBookingId) {
-          return start.getTime() === existingBooking.startUtc.getTime();
-        }
-        return intervalsOverlap(interval, bufferedInterval(existingBooking.startUtc, existingBooking.endUtc, rules));
-      });
-    })
-    .sort((left, right) => left.getTime() - right.getTime());
 }
