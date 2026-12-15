@@ -24,6 +24,7 @@ type PublicPollData = {
   status: "open" | "closed";
   options: PublicPollOption[];
   votes: PublicPollVote[];
+  votesTruncated: boolean;
   booking: { startUtc: string; status: "active" | "cancelled" } | null;
 };
 
@@ -179,6 +180,7 @@ export function PublicPoll({ token }: { token: string }) {
                   <h2>Proposed times</h2>
                   <p>{poll.durationMinutes} minutes · Times in {timezone}</p>
                 </div>
+                {poll.votesTruncated && <p className="field-hint">These results show a limited set of ballots.</p>}
                 {isOpen && !submitted ? (
                   <fieldset className="poll-time-picker">
                     <legend>Select every time that works for you</legend>

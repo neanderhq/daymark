@@ -19,8 +19,8 @@ export default async function PollDetailPage({ params }: { params: Promise<{ id:
   const { id } = await params;
 
   const hostPoll = await getHostPoll(session.user.id, id);
-  const results = await getPollResults(session.user.id, id);
-  if (!hostPoll || !results) redirect("/dashboard/polls");
+  const pollResults = await getPollResults(session.user.id, id);
+  if (!hostPoll || !pollResults) redirect("/dashboard/polls");
 
   const [profile] = await getDb()
     .select({ timezone: user.timezone })
@@ -60,7 +60,8 @@ export default async function PollDetailPage({ params }: { params: Promise<{ id:
                 }
               : null,
           }}
-          results={results.map((result) => ({
+          votesTruncated={pollResults.votesTruncated}
+          results={pollResults.results.map((result) => ({
             ...result,
             startUtc: result.startUtc.toISOString(),
           }))}

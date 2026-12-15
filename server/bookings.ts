@@ -7,6 +7,7 @@ import { and, eq, gt, lt } from "drizzle-orm";
 
 import { upsertBookingContact } from "./contacts";
 import { getDb } from "./db";
+import { getPollBallots } from "./poll-ballots";
 import { RetiredPublicBookingLinkError, runLockedBookingWrite } from "./public-booking-identity";
 import { getPublicEvent } from "./public-usernames";
 import {
@@ -209,9 +210,11 @@ export async function createBooking(input: {
   pollId?: string;
   attendees?: { name: string; email: string }[];
 }): Promise<{ id: string; confirmationToken: string }> {
-  const inviteeName = normalizeUserName(input.inviteeName);
-  const inviteeEmail = normalizeEmail(input.inviteeEmail);
-  if (inviteeName === null || inviteeEmail === null) throw new Error(invalidBookingDetailsMessage);
+  const fallbackName = normalizeUserName(input.inviteeName);
+  const fallbackEmail = normalizeEmail(input.inviteeEmail);
+  if (!input.pollId && (fallbackName === null || fallbackEmail === null)) {
+    throw new Error(invalidBookingDetailsMessage);
+  }
   if (input.durationMinutes !== undefined) {
     if (!Number.isInteger(input.durationMinutes) || input.durationMinutes < 5 || input.durationMinutes > 480) {
       throw new Error(invalidBookingDetailsMessage);
@@ -273,6 +276,9 @@ export async function createBooking(input: {
     const endUtc = new Date(input.startUtc.getTime() + meetingDuration * 60_000);
     if (endUtc.getTime() !== input.endUtc.getTime()) throw new StaleBookingDetailsError();
 
+    let inviteeName = fallbackName;
+    let inviteeEmail = fallbackEmail;
+    let attendees = input.attendees;
     if (input.pollId) {
       const [lockedPoll] = await transaction.select().from(poll).where(eq(poll.id, input.pollId)).for("update");
       if (!lockedPoll || lockedPoll.hostId !== input.hostId) throw new Error("Poll not found.");
@@ -285,7 +291,25 @@ export async function createBooking(input: {
         .limit(1);
       if (!pollOptionRow) throw new Error(invalidBookingDetailsMessage);
       if (input.startUtc.getTime() <= Date.now()) throw new StaleBookingDetailsError();
+
+      // Read under the same poll lock as voting so finalization includes any
+      // ballot accepted before it acquired the lock.
+      const { ballots } = await getPollBallots(lockedPoll.id, transaction);
+      const participants = new Map<string, { name: string; email: string }>();
+      for (const attendee of [...ballots, ...(attendees ?? [])]) {
+        const name = normalizeUserName(attendee.name);
+        const email = normalizeEmail(attendee.email);
+        if (name === null || email === null) throw new Error(invalidBookingDetailsMessage);
+        if (!participants.has(email)) participants.set(email, { name, email });
+      }
+      attendees = [...participants.values()];
+      const primary = attendees.shift();
+      if (primary) {
+        inviteeName = primary.name;
+        inviteeEmail = primary.email;
+      }
     }
+    if (inviteeName === null || inviteeEmail === null) throw new Error(invalidBookingDetailsMessage);
 
     const [ruleRow] = await transaction
       .select({
@@ -398,10 +422,10 @@ export async function createBooking(input: {
 
     await upsertBookingContact(transaction, input.hostId, inviteeName, inviteeEmail);
 
-    if (input.attendees && input.attendees.length > 0) {
+    if (attendees && attendees.length > 0) {
       const normalizedAttendees: { name: string; email: string }[] = [];
       const emails = new Set<string>();
-      for (const attendee of input.attendees) {
+      for (const attendee of attendees) {
         const name = normalizeUserName(attendee.name);
         const email = normalizeEmail(attendee.email);
         if (name === null || email === null || emails.has(email)) throw new Error(invalidAttendeeMessage);

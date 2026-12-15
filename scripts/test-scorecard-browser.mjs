@@ -5,6 +5,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { chromium, expect, request } from '@playwright/test';
 import { Client } from 'pg';
+import { checkPollBallotBudget } from './poll-ballot-budget.mjs';
 import { nativeLogin } from './test-native-auth.mjs';
 
 const origin = process.env.DAYMARK_APP_URL;
@@ -295,6 +296,7 @@ try {
     await invitee.keyboard.press('Enter'); await expect(invitee).toHaveURL(/\/booking\//);
     await expect(invitee.getByText('Status: Confirmed')).toBeVisible();
   });
+  await check('poll-ballot-budget', () => checkPollBallotBudget({ db, owner, anonymous, dateAt }));
   assert.deepEqual(errors, []);
   console.log(`DAYMARK_SCORECARD_PASSED ${checks.length} checks; evidence=${directory}`);
 } finally {
