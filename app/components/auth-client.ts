@@ -1,10 +1,10 @@
 "use client";
 
 import { getApps, initializeApp } from "firebase/app";
-import { createUserWithEmailAndPassword, getAuth, inMemoryPersistence, setPersistence, signInWithEmailAndPassword, signOut, updateProfile } from "firebase/auth";
+import { createUserWithEmailAndPassword, getAuth, inMemoryPersistence, sendEmailVerification, setPersistence, signInWithEmailAndPassword, signOut, updateProfile } from "firebase/auth";
 
 type Credentials = { email: string; password: string; name?: string; timezone?: string; deviceRecoveryId?: string };
-type AuthResult = { error: { message: string; code?: string; replacementCount?: number; deviceRecoveryId?: string } | null };
+type AuthResult = { error: { message: string; code?: string; replacementCount?: number; deviceRecoveryId?: string } | null; notice?: string };
 
 const replacementKey = "daymark.confirmed-device-replacement";
 
@@ -35,9 +35,10 @@ function confirmedReplacement(uid: string, replacement?: string | null) {
   }
 }
 
-async function authenticate(input: Credentials, create: boolean): Promise<AuthResult> {
+async function authenticate(input: Credentials, action: "signup" | "login" | "resend"): Promise<AuthResult> {
+  const create = action === "signup";
   try {
-    const browserId = await sessionBrowserId();
+    const browserId = action === "login" ? await sessionBrowserId() : undefined;
     const response = await fetch("/api/auth/managed", { cache: "no-store" });
     if (!response.ok) return { error: { message: "Sign-in is still being prepared. Try again shortly." } };
     const config = await response.json();
@@ -55,16 +56,20 @@ async function authenticate(input: Credentials, create: boolean): Promise<AuthRe
     }
     const signed = await (create ? createUserWithEmailAndPassword : signInWithEmailAndPassword)(auth, input.email, input.password);
     try {
-      if (create && input.name) await updateProfile(signed.user, { displayName: input.name });
+      if (action !== "login") {
+        if (create && input.name) await updateProfile(signed.user, { displayName: input.name });
+        if (signed.user.emailVerified) return { error: null, notice: "Your email address is verified. You can log in." };
+        await sendEmailVerification(signed.user);
+        return { error: null, notice: "Check your email for a verification link, then log in." };
+      }
       const uid = signed.user.uid;
       if (input.deviceRecoveryId) confirmedReplacement(uid, input.deviceRecoveryId);
-      const recoveryId = create ? undefined : input.deviceRecoveryId ?? confirmedReplacement(uid);
+      const recoveryId = input.deviceRecoveryId ?? confirmedReplacement(uid);
       const result = await fetch("/api/auth/managed", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ idToken: await signed.user.getIdToken(create), name: input.name, deviceRecoveryId: recoveryId, browserId,
+        body: JSON.stringify({ idToken: await signed.user.getIdToken(), name: input.name, deviceRecoveryId: recoveryId, browserId,
           timezone: input.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? "UTC" }),
       });
-      if (!result.ok && create) return recoveryAfterSignup();
       if (result.ok) {
         confirmedReplacement(uid, null);
         return { error: null };
@@ -75,7 +80,7 @@ async function authenticate(input: Credentials, create: boolean): Promise<AuthRe
       }
       return { error: { message, code, replacementCount, deviceRecoveryId } };
     } catch (error) {
-      if (create) return recoveryAfterSignup();
+      if (create) return { error: { message: "Your account was created. Use the login page to request a verification email." } };
       throw error;
     } finally { await signOut(auth); }
   } catch (error) {
@@ -83,18 +88,16 @@ async function authenticate(input: Credentials, create: boolean): Promise<AuthRe
     const message = code === "auth/email-already-in-use" ? "An account already exists for that email address."
       : ["auth/invalid-credential", "auth/wrong-password", "auth/user-not-found"].includes(code ?? "")
         ? "That email and password don’t match. Check them and try again."
-        : "Sign-in could not complete. Try again shortly.";
+        : action === "resend" ? "The verification email could not be sent. Try again shortly."
+          : "Sign-in could not complete. Try again shortly.";
     return { error: { message } };
   }
 }
 
-function recoveryAfterSignup() {
-  return { error: { message: "Your account was created. Log in with the same email and password to finish setup." } };
-}
-
 export const authClient = {
-  signUp: { email: (input: Credentials) => authenticate(input, true) },
-  signIn: { email: (input: Credentials) => authenticate(input, false) },
+  signUp: { email: (input: Credentials) => authenticate(input, "signup") },
+  signIn: { email: (input: Credentials) => authenticate(input, "login") },
+  resendVerification: (input: Credentials) => authenticate(input, "resend"),
   signOut: async () => {
     const response = await fetch("/api/auth/managed", { method: "DELETE" });
     if (!response.ok) throw new Error("Sign-out could not complete. Try again.");
