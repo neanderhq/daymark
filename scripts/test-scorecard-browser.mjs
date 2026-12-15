@@ -194,8 +194,10 @@ try {
   await check('meeting-poll', async () => {
     const poll = await json(await owner.post('/api/polls', { data: { title: 'Project planning', description: 'Fictional planning poll', durationMinutes: 30, showVotes: true, options: [dateAt(2, 10), dateAt(2, 11)] } }), 201);
     const pub = await json(await anonymous.get(`/api/public/polls/${poll.token}`));
-    await json(await anonymous.post(`/api/public/polls/${poll.token}/vote`, { data: { name: 'Jordan Lee', email: `poll-${suffix}@example.invalid`, optionIds: [pub.options[0].id] } }), 201);
-    assert.equal((await json(await anonymous.get(`/api/public/polls/${poll.token}`))).votes[0].name, 'Jordan Lee');
+    const ballot = { name: 'Jordan Lee', email: `poll-${suffix}@example.invalid`, optionIds: [pub.options[0].id] };
+    await json(await anonymous.post(`/api/public/polls/${poll.token}/vote`, { data: ballot }), 403);
+    await json(await anonymous.post(`/api/public/polls/${poll.token}/vote/request`, { data: { email: ballot.email } }), 503);
+    assert.deepEqual((await json(await anonymous.get(`/api/public/polls/${poll.token}`))).votes, []);
     await json(await owner.post(`/api/polls/${poll.id}/book`, { data: { startUtc: dateAt(2, 10) } }), 201);
     const final = await json(await anonymous.get(`/api/public/polls/${poll.token}`));
     assert.equal(final.status, 'closed'); assert.equal(final.booking.startUtc, dateAt(2, 10));

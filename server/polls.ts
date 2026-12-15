@@ -1,10 +1,12 @@
-import { and, asc, count, desc, eq, inArray } from "drizzle-orm";
-import { randomBytes } from "node:crypto";
+import { and, asc, count, desc, eq, gt, gte, inArray, like, lte } from "drizzle-orm";
+import { createHash, randomBytes } from "node:crypto";
 
+import { verification } from "./auth-schema";
+import { bookingEmailConfigured } from "./booking-email";
 import { createBooking } from "./bookings";
-import { getDb } from "./db";
+import { getDb, type DbTransaction } from "./db";
+import { sendPollVoteCode } from "./poll-vote-email";
 import { invalidEmailMessage, normalizeEmail, normalizeUserName } from "./profile-validation";
-import { isUniqueViolation } from "./scheduling";
 import {
   availabilityRule,
   booking,
@@ -21,17 +23,17 @@ import { isIanaTimezone } from "./timezone";
 export const pollNotFoundMessage = "Poll not found.";
 export const invalidPollDetailsMessage = "Enter valid poll details.";
 export const invalidOptionIdsMessage = "Choose at least one proposed time.";
-export const alreadyVotedMessage = "This email address has already voted in this poll.";
+const alreadyVotedMessage = "This email address has already voted in this poll.";
+const invalidVoteCodeMessage = "Enter a valid confirmation code from your email.";
+const voteEmailUnavailableMessage = "Voting email is currently unavailable. Try again later.";
+const voteVerificationPrefix = "daymark.poll-vote:";
+const voteCodeLifetime = 15 * 60_000;
+const voteEmailCooldown = 2 * 60_000;
+const voteEmailLimit = 100;
 
 export class PollNotFoundError extends Error {
   constructor() {
     super(pollNotFoundMessage);
-  }
-}
-
-export class AlreadyVotedError extends Error {
-  constructor() {
-    super(alreadyVotedMessage);
   }
 }
 
@@ -353,59 +355,102 @@ export function validateVoteInput(body: unknown): Validated<PollVoteInput> {
   return { ok: true, value: { name, email, optionIds } };
 }
 
-export async function submitPollVote(token: string, body: unknown) {
-  const [record] = await getDb()
+async function lockVotingPoll(transaction: DbTransaction, token: string) {
+  const [record] = await transaction
     .select({ id: poll.id, status: poll.status })
     .from(poll)
     .where(eq(poll.token, token))
-    .limit(1);
-  if (!record) throw new PollNotFoundError();
-  if (record.status !== "open") return { ok: false as const, error: "Voting for this poll has closed." };
+    .for("update");
+  return record;
+}
 
-  const validated = validateVoteInput(body);
-  if (!validated.ok) return validated;
+function voteCodeId(code: string) {
+  return voteVerificationPrefix + createHash("sha256").update(code).digest("hex");
+}
 
-  const optionRecords = await getDb()
-    .select({ id: pollOption.id })
-    .from(pollOption)
-    .where(
-      and(
-        eq(pollOption.pollId, record.id),
-        inArray(pollOption.id, validated.value.optionIds),
-      ),
-    );
-  const validOptionIds = new Set(optionRecords.map((option) => option.id));
-  if (validated.value.optionIds.some((optionId) => !validOptionIds.has(optionId))) {
-    return { ok: false as const, error: invalidPollDetailsMessage };
-  }
+function voteCodeScope(pollId: string) {
+  return voteVerificationPrefix + createHash("sha256").update(pollId).digest("hex") + ":";
+}
 
-  try {
-    return await getDb().transaction(async (transaction) => {
-      const [lockedPoll] = await transaction
-        .select({ id: poll.id, status: poll.status })
-        .from(poll)
-        .where(eq(poll.id, record.id))
-        .for("update");
-      if (!lockedPoll || lockedPoll.status !== "open") {
-        return { ok: false as const, error: "Voting for this poll has closed." };
-      }
+function voteCodeRecipient(scope: string, email: string) {
+  return scope + createHash("sha256").update(email).digest("hex");
+}
 
-      const voteId = crypto.randomUUID();
-      await transaction.insert(pollVote).values({
-        id: voteId,
-        pollId: lockedPoll.id,
-        name: validated.value.name,
-        email: validated.value.email,
-      });
-      await transaction.insert(pollVoteOption).values(
-        validated.value.optionIds.map((optionId) => ({ voteId, optionId })),
-      );
-      return { ok: true as const, value: { pollId: lockedPoll.id } };
+export async function requestPollVoteCode(token: string, body: unknown) {
+  const email = isRecord(body) && Object.keys(body).length === 1 ? normalizeEmail(body.email) : null;
+  if (email === null) return { status: 400, error: invalidEmailMessage };
+  if (!bookingEmailConfigured()) return { status: 503, error: voteEmailUnavailableMessage };
+  const code = randomBytes(16).toString("base64url");
+
+  const result = await getDb().transaction(async (transaction) => {
+    const record = await lockVotingPoll(transaction, token);
+    if (!record) return { status: 404, error: pollNotFoundMessage };
+    if (record.status !== "open") return { status: 400, error: "Voting for this poll has closed." };
+    // Keep deliveries bounded under concurrent requests. Rate limits depend only on code requests.
+    const now = new Date();
+    const scope = voteCodeScope(record.id);
+    const identifier = voteCodeRecipient(scope, email);
+    const [recent] = await transaction.select({ id: verification.id }).from(verification)
+      .where(and(eq(verification.identifier, identifier),
+        gte(verification.createdAt, new Date(now.getTime() - voteEmailCooldown)))).limit(1);
+    if (recent) return { status: 202, send: false };
+    const [active] = await transaction.select({ total: count() }).from(verification)
+      .where(and(like(verification.identifier, scope + "%"), gt(verification.expiresAt, now)));
+    if (active.total >= voteEmailLimit) return { status: 202, send: false };
+
+    const expired = transaction.select({ id: verification.id }).from(verification)
+      .where(and(like(verification.identifier, voteVerificationPrefix + "%"), lte(verification.expiresAt, now)))
+      .limit(100).for("update", { skipLocked: true });
+    await transaction.delete(verification).where(inArray(verification.id, expired));
+    await transaction.insert(verification).values({
+      id: voteCodeId(code), identifier, value: "pending",
+      createdAt: now, expiresAt: new Date(now.getTime() + voteCodeLifetime),
     });
-  } catch (error) {
-    if (isUniqueViolation(error, "poll_vote_pollId_email_unique")) throw new AlreadyVotedError();
-    throw error;
-  }
+    return { status: 202, send: true };
+  });
+
+  if (result.send) await sendPollVoteCode(email, code);
+  return result;
+}
+
+export async function submitPollVote(token: string, body: unknown) {
+  const invalid = { status: 403, error: invalidVoteCodeMessage };
+  if (!isRecord(body)) return invalid;
+  const { code, ...input } = body;
+  if (typeof code !== "string" || !/^[A-Za-z0-9_-]{22}$/.test(code)) return invalid;
+  const validated = validateVoteInput(input);
+  if (!validated.ok) return invalid;
+  const ballot = validated.value;
+  const id = voteCodeId(code);
+
+  return getDb().transaction(async (transaction) => {
+    const record = await lockVotingPoll(transaction, token);
+    if (!record) return invalid;
+    const [pending] = await transaction.select({ id: verification.id }).from(verification)
+      .where(and(eq(verification.id, id),
+        eq(verification.identifier, voteCodeRecipient(voteCodeScope(record.id), ballot.email)),
+        eq(verification.value, "pending"),
+        gt(verification.expiresAt, new Date()))).for("update");
+    if (!pending) return invalid;
+    if (record.status !== "open") return { status: 400, error: "Voting for this poll has closed." };
+    const optionRecords = await transaction.select({ id: pollOption.id }).from(pollOption)
+      .where(and(eq(pollOption.pollId, record.id), inArray(pollOption.id, ballot.optionIds)));
+    if (optionRecords.length !== ballot.optionIds.length) {
+      return { status: 400, error: invalidPollDetailsMessage };
+    }
+
+    // Retain the consumed request for rate limiting.
+    await transaction.update(verification).set({ value: "used" }).where(eq(verification.id, id));
+    const voteId = crypto.randomUUID();
+    const [inserted] = await transaction.insert(pollVote).values({
+      id: voteId, pollId: record.id, name: ballot.name, email: ballot.email,
+    }).onConflictDoNothing({ target: [pollVote.pollId, pollVote.email] }).returning({ id: pollVote.id });
+    if (!inserted) return { status: 409, error: alreadyVotedMessage };
+    await transaction.insert(pollVoteOption).values(
+      ballot.optionIds.map((optionId) => ({ voteId, optionId })),
+    );
+    return { status: 201 };
+  });
 }
 
 export async function getPollResults(hostId: string, pollId: string) {

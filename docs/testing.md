@@ -100,7 +100,8 @@ The same built-image suite also runs `scripts/test-scorecard-browser.mjs` agains
 its local server and disposable PostgreSQL database. It creates a fictional host,
 then checks event editing; hours, overrides, buffers, notice, horizon and meeting
 limits; UTC/Kolkata/New York displays; booking conflicts; host/invitee rescheduling
-and cancellation; poll voting/finalization; one-off link consumption; and truthful
+and cancellation; poll finalization and the response when voting email is unavailable;
+one-off link consumption; and truthful
 Contacts summaries. It completes real bookings at a measured 375px viewport and
 with only the keyboard, including required-field/email validation and focus.
 The test deletes its own host after the run. No reference-account actions occur.
@@ -110,6 +111,8 @@ database and starts the same built image with the official Firebase Auth emulato
 and native SES/Scheduler request fixtures. It checks session exchange, logout,
 booking email delivery state, stable reminder creation/rescheduling/cancellation,
 and an accepted email whose reply is lost through an owned Toxiproxy instance.
+The poll check verifies that unconfirmed requests leave votes unchanged, then
+uses the isolated SES fixture to confirm a single vote from the recipient's mailbox.
 An ambiguous SES send stays unknown and is not automatically resent. Existing
 optional Google Calendar authorization, cross-owner access, busy-time conflicts,
 outage recovery and 375px keyboard checks remain. All fixtures are fictional;

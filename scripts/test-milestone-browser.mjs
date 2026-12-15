@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -393,6 +393,73 @@ try {
   const desktop = await hostDesktop.newPage();
   for (const page of [editor, guest, desktop]) page.on('pageerror', error => pageErrors.push(error.message));
   let short;
+
+  await check('meeting-poll-mailbox-confirmation', async () => {
+    const poll = await data(await owner.post('/api/polls', {
+      data: { title: 'Fictional planning poll', durationMinutes: 30, showVotes: true, options: [at(4, 10), at(4, 11)] },
+    }), 201);
+    const path = `/api/public/polls/${poll.token}`;
+    const votes = async () => (await db.query('SELECT email FROM poll_vote WHERE poll_id=$1', [poll.id])).rows;
+    const opened = await data(await visitor.get(path));
+    const recipient = email('verified-voter');
+    const ballot = { name: 'Jordan Lee', email: recipient, optionIds: [opened.options[0].id] };
+    const unused = { ...ballot, email: email('unused-voter') };
+    const requestCode = (email) => visitor.post(path + '/vote/request', { headers: originHeader, data: { email } });
+    const denied = await data(await visitor.post(path + '/vote', { data: ballot }), 403);
+    assert.deepEqual(await votes(), []);
+
+    await guest.goto(`${origin.origin}/polls/${poll.token}`);
+    await guest.getByRole('checkbox').first().check();
+    await guest.getByLabel('Your name').fill(ballot.name);
+    await guest.getByLabel('Email address').fill(recipient.toUpperCase());
+    await guest.getByRole('button', { name: 'Email confirmation code' }).click();
+    await expect(guest.getByLabel('Confirmation code')).toBeVisible();
+    assert.deepEqual(await votes(), [], 'Requesting a code does not write a ballot');
+    await data(await requestCode(recipient), 202);
+    const sentToRecipient = [...provider.state.deliveries.values()].filter(({ payload }) => payload.to[0] === recipient);
+    assert.equal(sentToRecipient.length, 1, 'An immediate retry does not send a second email');
+    const [sent] = sentToRecipient;
+    assert.equal(sent?.payload.subject, 'Confirm your Daymark poll vote');
+    const code = sent?.payload.text.match(/^[A-Za-z0-9_-]{22}$/m)?.[0];
+    assert.ok(code, 'Read the confirmation code from the isolated recipient inbox');
+    const codeId = 'daymark.poll-vote:' + createHash('sha256').update(code).digest('hex');
+    assert.equal((await db.query('SELECT id FROM verification WHERE id=$1', [codeId])).rowCount, 1);
+    assert.deepEqual(await data(await visitor.post(path + '/vote', { data: { ...ballot, code: 'A'.repeat(22) } }), 403), denied);
+    assert.deepEqual(await data(await visitor.post(path + '/vote', { data: { ...unused, code } }), 403), denied);
+
+    const otherPoll = await data(await owner.post('/api/polls', {
+      data: { title: 'Separate fictional poll', durationMinutes: 30, showVotes: false, options: [at(5, 10), at(5, 11)] },
+    }), 201);
+    const otherPath = `/api/public/polls/${otherPoll.token}`;
+    const otherOptions = (await data(await visitor.get(otherPath))).options;
+    assert.deepEqual(await data(await visitor.post(otherPath + '/vote', {
+      data: { ...ballot, code, optionIds: [otherOptions[0].id] },
+    }), 403), denied);
+    assert.deepEqual(await votes(), []);
+
+    await guest.getByLabel('Confirmation code').fill(code);
+    await guest.getByRole('button', { name: 'Submit vote' }).click();
+    await expect(guest.getByRole('status')).toHaveText(/Your vote has been submitted/);
+    assert.deepEqual(await votes(), [{ email: recipient }]);
+    assert.deepEqual((await data(await visitor.get(path))).votes, [{ name: ballot.name, optionIds: ballot.optionIds }]);
+
+    for (const input of [ballot, unused, { ...ballot, code }]) {
+      assert.deepEqual(await data(await visitor.post(path + '/vote', { data: input }), 403), denied);
+    }
+    await db.query("UPDATE verification SET created_at=now()-interval '3 minutes' WHERE id=$1", [codeId]);
+    const requested = await data(await requestCode(ballot.email), 202);
+    assert.deepEqual(await data(await requestCode(unused.email), 202), requested);
+    const deliveries = [...provider.state.deliveries.values()].map(({ payload }) => payload);
+    const secondCode = deliveries.filter(payload => payload.to[0] === recipient).at(-1)?.text.match(/^[A-Za-z0-9_-]{22}$/m)?.[0];
+    assert.ok(secondCode && secondCode !== code, 'A new request can verify a mailbox that has already voted');
+    await data(await visitor.post(path + '/vote', { data: { ...ballot, code: secondCode } }), 409);
+    const unusedCode = deliveries.find(payload => payload.to[0] === unused.email)?.text.match(/^[A-Za-z0-9_-]{22}$/m)?.[0];
+    assert.ok(unusedCode);
+    const unusedCodeId = 'daymark.poll-vote:' + createHash('sha256').update(unusedCode).digest('hex');
+    await db.query("UPDATE verification SET expires_at=now()-interval '1 second' WHERE id=$1", [unusedCodeId]);
+    assert.deepEqual(await data(await visitor.post(path + '/vote', { data: { ...unused, code: unusedCode } }), 403), denied);
+    assert.deepEqual(await votes(), [{ email: recipient }]);
+  });
 
   await check('multiple-reusable-booking-pages-access', async () => {
     await editor.goto(new URL('/dashboard/event-type', origin).href);

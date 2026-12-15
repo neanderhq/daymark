@@ -59,6 +59,8 @@ export function PublicPoll({ token }: { token: string }) {
   const [selectedOptionIds, setSelectedOptionIds] = useState<string[]>([]);
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
+  const [awaitingCode, setAwaitingCode] = useState(false);
+  const [code, setCode] = useState("");
   const [voteError, setVoteError] = useState("");
   const [votePending, setVotePending] = useState(false);
   const [submitted, setSubmitted] = useState(false);
@@ -127,17 +129,23 @@ export function PublicPoll({ token }: { token: string }) {
     setVotePending(true);
     setVoteError("");
     try {
-      const response = await fetch(`/api/public/polls/${encodeURIComponent(token)}/vote`, {
+      const path = `/api/public/polls/${encodeURIComponent(token)}/vote`;
+      const response = await fetch(awaitingCode ? path : path + "/request", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ name, email, optionIds: selectedOptionIds }),
+        body: JSON.stringify(awaitingCode ? { name, email, optionIds: selectedOptionIds, code: code.trim() } : { email }),
       });
       if (!response.ok) {
         setVoteError(await readError(response, "Your vote couldn’t be submitted. Please try again."));
         return;
       }
-      setSubmitted(true);
-      setRetryKey((current) => current + 1);
+      if (awaitingCode) {
+        setCode("");
+        setSubmitted(true);
+        setRetryKey((current) => current + 1);
+      } else {
+        setAwaitingCode(true);
+      }
     } catch {
       setVoteError("Your vote couldn’t be submitted. Check your connection and try again.");
     } finally {
@@ -179,7 +187,7 @@ export function PublicPoll({ token }: { token: string }) {
                   <h2>Proposed times</h2>
                   <p>{poll.durationMinutes} minutes · Times in {timezone}</p>
                 </div>
-                {isOpen && !submitted ? (
+                {isOpen && !submitted && !awaitingCode ? (
                   <fieldset className="poll-time-picker">
                     <legend>Select every time that works for you</legend>
                     <ul className="poll-chosen-times">
@@ -275,27 +283,53 @@ export function PublicPoll({ token }: { token: string }) {
 
                 {isOpen && !submitted && (
                   <form className="form-stack" onSubmit={submitVote}>
-                    <Input
-                      id="poll-invitee-name"
-                      label="Your name"
-                      autoComplete="name"
-                      required
-                      value={name}
-                      onChange={(event) => setName(event.target.value)}
-                    />
-                    <Input
-                      id="poll-invitee-email"
-                      label="Email address"
-                      type="email"
-                      autoComplete="email"
-                      required
-                      value={email}
-                      onChange={(event) => setEmail(event.target.value)}
-                    />
+                    {awaitingCode ? (
+                      <Input
+                        id="poll-vote-code"
+                        label="Confirmation code"
+                        hint="Check your email for a code, then enter it here to record your vote."
+                        autoComplete="one-time-code"
+                        autoCapitalize="none"
+                        spellCheck={false}
+                        required
+                        value={code}
+                        onChange={(event) => setCode(event.target.value)}
+                      />
+                    ) : (
+                      <>
+                        <Input
+                          id="poll-invitee-name"
+                          label="Your name"
+                          autoComplete="name"
+                          required
+                          value={name}
+                          onChange={(event) => setName(event.target.value)}
+                        />
+                        <Input
+                          id="poll-invitee-email"
+                          label="Email address"
+                          type="email"
+                          autoComplete="email"
+                          hint="We’ll email you a confirmation code before recording your vote."
+                          required
+                          value={email}
+                          onChange={(event) => setEmail(event.target.value)}
+                        />
+                      </>
+                    )}
                     {voteError && <ErrorField>{voteError}</ErrorField>}
-                    <Button type="submit" disabled={votePending || selectedOptionIds.length === 0}>
-                      {votePending ? "Submitting…" : "Submit vote"}
+                    <Button type="submit" disabled={votePending || (!awaitingCode && selectedOptionIds.length === 0)}>
+                      {votePending ? "Submitting…" : awaitingCode ? "Submit vote" : "Email confirmation code"}
                     </Button>
+                    {awaitingCode && (
+                      <Button type="button" variant="secondary" disabled={votePending} onClick={() => {
+                        setAwaitingCode(false);
+                        setCode("");
+                        setVoteError("");
+                      }}>
+                        Back to ballot
+                      </Button>
+                    )}
                   </form>
                 )}
                 {isClosed && <p className="field-hint">Voting is closed. You can no longer submit a vote.</p>}

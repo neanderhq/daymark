@@ -7,7 +7,6 @@ import {
   StaleBookingDetailsError,
 } from "../../../../../server/bookings";
 import {
-  AlreadyVotedError,
   bookPollOption,
   invalidOptionIdsMessage,
   invalidPollDetailsMessage,
