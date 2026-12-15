@@ -1,3 +1,4 @@
+import { BrandMark } from "@/app/components/brand-mark";
 import Link from "next/link";
 import { headers } from "next/headers";
 import { getAuth } from "../server/auth";
@@ -11,8 +12,8 @@ export default async function Home() {
     <main className="landing-shell">
       <header className="site-header">
         <Link className="brand" href="/">
-          <span className="brand-mark" aria-hidden="true">d</span>
-          <span>daymark</span>
+          <BrandMark />
+          <span data-ui="brand-name">Daymark</span>
         </Link>
         <nav className="site-nav" aria-label="Account">
           {session ? (

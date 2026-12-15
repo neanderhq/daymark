@@ -1,10 +1,10 @@
+import { WorkspaceHeader } from "@/app/components/workspace-header";
 import Link from "next/link";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { and, asc, eq } from "drizzle-orm";
 
 import { BookingActions } from "../../../components/booking-confirmation-actions";
-import { SignOutButton } from "../../../components/sign-out-button";
 import { Card, PageHeader } from "../../../components/ui";
 import { getAuth } from "../../../../server/auth";
 import { getDb } from "../../../../server/db";
@@ -17,12 +17,12 @@ export default async function BookingDetailsPage({
   searchParams,
 }: {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ view?: string | string[] }>;
+  searchParams: Promise<{ view?: string | string[]; page?: string }>;
 }) {
   const session = await getAuth().api.getSession({ headers: await headers() });
   if (!session) redirect("/login");
 
-  const [{ id }, { view: requestedView }] = await Promise.all([params, searchParams]);
+  const [{ id }, { view: requestedView, page: requestedPage }] = await Promise.all([params, searchParams]);
   const view = Array.isArray(requestedView) ? requestedView[0] : requestedView;
   const backView = view === "past" || view === "cancelled" ? view : "upcoming";
   const [profile] = await getDb()
@@ -90,19 +90,12 @@ export default async function BookingDetailsPage({
   const hasStarted = bookingDetails ? bookingDetails.startUtc.getTime() <= Date.now() : true;
   const isOneOffBooking = bookingDetails?.bookingLinkKind === "one_off";
   const statusLabel = bookingDetails?.status === "cancelled" ? "Cancelled" : hasStarted ? "Past" : "Confirmed";
-  const bookingsHref = backView === "upcoming" ? "/dashboard/bookings" : `/dashboard/bookings?view=${backView}`;
+  const listHref = backView === "upcoming" ? "/dashboard/bookings" : `/dashboard/bookings?view=${backView}`;
 
+  const bookingsHref = Number(requestedPage) > 1 && Number.isSafeInteger(Number(requestedPage)) ? `/dashboard/bookings?view=${backView}&page=${Number(requestedPage)}` : listHref;
   return (
     <main className="app-shell">
-      <header className="app-header">
-        <a className="brand" href="/"><span className="brand-mark" aria-hidden="true">d</span><span>daymark</span></a>
-        <Link className="text-link" href="/dashboard">← Back to your workspace</Link>
-        <nav className="account-nav" aria-label="Account navigation">
-          <span className="account-greeting">{session.user.name}</span>
-          <a className="text-link" href="/settings">Settings</a>
-          <SignOutButton />
-        </nav>
-      </header>
+      <WorkspaceHeader user={{ name: session.user.name, email: session.user.email }} parent={bookingsHref} record={bookingDetails?.inviteeName ?? "Booking not found"} />
       <div className="dashboard-content scheduling-content">
         {bookingDetails ? (
           <>

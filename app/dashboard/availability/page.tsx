@@ -1,3 +1,4 @@
+import { WorkspaceHeader } from "@/app/components/workspace-header";
 import Link from "next/link";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
@@ -7,7 +8,6 @@ import { AvailabilityForm } from "../../components/forms/availability-form";
 import { AvailabilityOverrideForm } from "../../components/forms/availability-override-form";
 import { AvailabilityRulesForm } from "../../components/forms/availability-rules-form";
 import { BlockedTimesForm } from "../../components/forms/blocked-times-form";
-import { SignOutButton } from "../../components/sign-out-button";
 import { Card, PageHeader } from "../../components/ui";
 import { getAuth } from "../../../server/auth";
 import { getDb } from "../../../server/db";
@@ -76,15 +76,7 @@ export default async function AvailabilityPage() {
 
   return (
     <main className="app-shell">
-      <header className="app-header">
-        <a className="brand" href="/"><span className="brand-mark" aria-hidden="true">d</span><span>daymark</span></a>
-        <Link className="text-link" href="/dashboard">← Back to your workspace</Link>
-        <nav className="account-nav" aria-label="Account navigation">
-          <span className="account-greeting">{session.user.name}</span>
-          <a className="text-link" href="/settings">Settings</a>
-          <SignOutButton />
-        </nav>
-      </header>
+      <WorkspaceHeader user={{ name: session.user.name, email: session.user.email }} />
       <div className="dashboard-content scheduling-content">
         <PageHeader eyebrow="Host settings" title="Weekly availability" description="Set the hours invitees can book, in your own time zone." />
         <Card className="scheduling-card">

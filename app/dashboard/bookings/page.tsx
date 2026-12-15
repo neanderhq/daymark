@@ -1,10 +1,10 @@
+import { WorkspaceHeader } from "@/app/components/workspace-header";
 import Link from "next/link";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
-import { and, asc, eq, gt, lte } from "drizzle-orm";
+import { and, asc, desc, eq, gt, lte } from "drizzle-orm";
 
 import { BookingActions } from "../../components/booking-confirmation-actions";
-import { SignOutButton } from "../../components/sign-out-button";
 import { Card, EmptyState, PageHeader } from "../../components/ui";
 import { getAuth } from "../../../server/auth";
 import { getDb } from "../../../server/db";
@@ -31,13 +31,13 @@ function getView(value: string | string[] | undefined): BookingView {
 export default async function BookingsPage({
   searchParams,
 }: {
-  searchParams: Promise<{ view?: string | string[] }>;
+  searchParams: Promise<{ view?: string | string[]; page?: string }>;
 }) {
   const session = await getAuth().api.getSession({ headers: await headers() });
   if (!session) redirect("/login");
 
   const now = new Date();
-  const { view: requestedView } = await searchParams;
+  const { view: requestedView, page: requestedPage } = await searchParams;
   const view = getView(requestedView);
   const [profile] = await getDb()
     .select({ timezone: user.timezone })
@@ -54,7 +54,10 @@ export default async function BookingsPage({
     bookingConditions.push(eq(booking.status, "cancelled"));
   }
 
-  const bookings = await getDb()
+  const pageSize = 8;
+  const page = /^[1-9]\d{0,5}$/.test(requestedPage ?? "") ? Number(requestedPage) : 1;
+  const pageHref = (n: number) => `/dashboard/bookings?view=${view}&page=${n}`;
+  const results = await getDb()
     .select({
       id: booking.id,
       pollId: booking.pollId,
@@ -80,7 +83,10 @@ export default async function BookingsPage({
     .innerJoin(user, eq(booking.hostId, user.id))
     .leftJoin(bookingLink, eq(booking.bookingLinkId, bookingLink.id))
     .where(and(...bookingConditions))
-    .orderBy(asc(booking.startUtc));
+    .orderBy(view === "upcoming" ? asc(booking.startUtc) : desc(booking.startUtc), asc(booking.id))
+    .limit(pageSize + 1).offset((page - 1) * pageSize);
+  if (!results.length && page > 1) redirect(pageHref(1));
+  const bookings = results.slice(0, pageSize);
   const hostTimezone = profile?.timezone ?? session.user.timezone;
   const descriptions: Record<BookingView, string> = {
     upcoming: "Upcoming meetings with your invitees.",
@@ -90,15 +96,7 @@ export default async function BookingsPage({
 
   return (
     <main className="app-shell">
-      <header className="app-header">
-        <a className="brand" href="/"><span className="brand-mark" aria-hidden="true">d</span><span>daymark</span></a>
-        <Link className="text-link" href="/dashboard">← Back to your workspace</Link>
-        <nav className="account-nav" aria-label="Account navigation">
-          <span className="account-greeting">{session.user.name}</span>
-          <a className="text-link" href="/settings">Settings</a>
-          <SignOutButton />
-        </nav>
-      </header>
+      <WorkspaceHeader user={{ name: session.user.name, email: session.user.email }} />
       <div className="dashboard-content scheduling-content">
         <PageHeader eyebrow="Your workspace" title="Bookings" description={descriptions[view]} />
         <nav className="booking-tabs" aria-label="Booking history">
@@ -128,7 +126,7 @@ export default async function BookingsPage({
                 <div className={`booking-row-entry${view === "upcoming" && item.bookingLinkKind === "one_off" ? " booking-row-entry-one-off" : ""}`} key={item.id}>
                   <Link
                     className="booking-row-link"
-                    href={`/dashboard/bookings/${item.id}?view=${view}`}
+                    href={`/dashboard/bookings/${item.id}?view=${view}${page > 1 ? `&page=${page}` : ""}`}
                   >
                     <Card className="booking-row">
                       <div className="booking-row-content">
@@ -163,6 +161,13 @@ export default async function BookingsPage({
             title={view === "upcoming" ? "No upcoming bookings" : view === "past" ? "No past bookings" : "No cancelled bookings"}
             description={view === "upcoming" ? "When invitees book a time, it will show up here." : "Bookings in this section will appear here."}
           />
+        )}
+        {(page > 1 || results.length > pageSize) && (
+          <nav aria-label="Booking pages" className="mt-5 flex items-center justify-end gap-4 text-sm">
+            {page > 1 && <Link className="text-link" href={pageHref(page - 1)}>Previous</Link>}
+            <span>Page {page}</span>
+            {results.length > pageSize && <Link className="text-link" href={pageHref(page + 1)}>Next</Link>}
+          </nav>
         )}
       </div>
     </main>

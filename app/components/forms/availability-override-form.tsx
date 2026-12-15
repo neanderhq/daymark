@@ -1,4 +1,7 @@
 "use client";
+import { CalendarDays, LoaderCircle } from "lucide-react";
+import { Calendar } from "@/components/ui/calendar";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 
 import { useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
@@ -41,7 +44,11 @@ export function AvailabilityOverrideForm({ overrides }: { overrides: OverrideRec
   const [ranges, setRanges] = useState([{ startMinute: 540, endMinute: 1020 }]);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
-  const [pending, setPending] = useState(false);
+  const [saving, setPending] = useState(false);
+  const [restoring, setRestoring] = useState("");
+  const [open, setOpen] = useState(false);
+  const pending = saving || Boolean(restoring);
+  const selected = date ? new Date(date + "T00:00:00Z") : undefined;
 
   const dates = new Map<string, OverrideRecord[]>();
   for (const override of overrides) {
@@ -103,8 +110,10 @@ export function AvailabilityOverrideForm({ overrides }: { overrides: OverrideRec
   }
 
   async function remove(stateDate: string) {
+    if (!window.confirm(`Restore weekly hours for ${formatDate(stateDate)}? This removes the exception.`)) return;
+    setSaved(false);
     setError("");
-    setPending(true);
+    setRestoring(stateDate);
     try {
       const response = await fetch("/api/availability/overrides", {
         method: "DELETE",
@@ -119,16 +128,31 @@ export function AvailabilityOverrideForm({ overrides }: { overrides: OverrideRec
     } catch {
       setError("Your date setting couldn’t be removed. Check your connection and try again.");
     } finally {
-      setPending(false);
+      setRestoring("");
     }
   }
 
   return (
     <div className="question-editor">
       <form className="form-stack availability-form" onSubmit={save}>
+        <fieldset disabled={pending} className="form-stack min-w-0">
         <div className="field">
           <label htmlFor="override-date">Date</label>
-          <input id="override-date" className="input" type="date" value={date} onChange={(change) => { setSaved(false); setDate(change.target.value); }} />
+          <Popover open={open} onOpenChange={setOpen}>
+            <PopoverTrigger asChild>
+              <button id="override-date" className="input flex items-center justify-between" type="button" disabled={pending}>
+                {date ? formatDate(date) : "Choose a date"} <CalendarDays aria-hidden size={16} />
+              </button>
+            </PopoverTrigger>
+            <PopoverContent align="start" collisionPadding={12} className="w-auto p-0">
+              <Calendar mode="single" timeZone="UTC" autoFocus selected={selected} defaultMonth={selected}
+                onSelect={day => {
+                  setDate(day?.toISOString().slice(0, 10) ?? "");
+                  setSaved(false);
+                  setOpen(false);
+                }} />
+            </PopoverContent>
+          </Popover>
         </div>
         <label className="checkbox-field">
           <input type="checkbox" checked={unavailable} onChange={(change) => { setSaved(false); setUnavailable(change.target.checked); }} />
@@ -157,8 +181,9 @@ export function AvailabilityOverrideForm({ overrides }: { overrides: OverrideRec
           </div>
         )}
         {error && <ErrorField>{error}</ErrorField>}
-        {saved && <p className="success-message" role="status">Your date-specific hours are up to date.</p>}
-        <Button type="submit" disabled={pending}>{pending ? "Saving…" : "Save this date"}</Button>
+        {saved && <p className="success-message" role="status">Saved hours for {formatDate(date)}.</p>}
+        <Button type="submit" disabled={pending}>{saving ? <><LoaderCircle aria-hidden className="motion-safe:animate-spin" />Saving…</> : "Save this date"}</Button>
+        </fieldset>
       </form>
 
       <div className="question-list">
@@ -172,7 +197,7 @@ export function AvailabilityOverrideForm({ overrides }: { overrides: OverrideRec
                 <p className="override-state">{state.unavailable ? "Closed all day" : state.ranges.map((range) => `${minutesToTime(range.startMinute)}–${minutesToTime(range.endMinute)}`).join(", ")}</p>
               </div>
               <div className="question-actions">
-                <Button type="button" variant="secondary" disabled={pending} onClick={() => remove(state.date)} aria-label={`Restore weekly hours for ${formatDate(state.date)}`}>Restore weekly hours</Button>
+                <Button type="button" variant="secondary" disabled={pending} onClick={() => remove(state.date)} aria-label={`Restore weekly hours for ${formatDate(state.date)}`}>{restoring === state.date ? "Restoring…" : "Restore weekly hours"}</Button>
               </div>
             </div>
           ))
