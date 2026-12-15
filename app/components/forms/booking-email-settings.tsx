@@ -31,7 +31,7 @@ export function BookingEmailSettings({ configured, pending }: { configured: bool
   return (
     <section className="integration-settings">
       <h2>Booking email</h2>
-      <p>{configured ? "Email is configured for new bookings and changes." : "Email is not configured for this workspace. Booking receipts are still available."}</p>
+      <p>{configured ? "Email is configured for new bookings and changes." : "Email is not configured for this workspace. Guests need email verification to make a new booking."}</p>
       {configured && pending > 0 && (
         <><p>{pending} pending {pending === 1 ? "message" : "messages"}</p>
         <Button type="button" variant="secondary" onClick={retry} disabled={sending}>{sending ? "Retrying…" : "Retry pending emails"}</Button></>

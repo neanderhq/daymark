@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -15,6 +15,7 @@ import { Client } from 'pg';
 import { DEMO_HOST_ID, seed } from '../.neander/seed.mjs';
 import { controlledProviders } from './test-milestone-providers.mjs';
 import { startAuthEmulator, nativeLogin } from './test-native-auth.mjs';
+import { bookWithProof, deliveredVerificationCode, requestBookingProof } from './booking-verification-fixture.mjs';
 import { firstUseJourney } from './test-first-use-browser.mjs';
 
 const exec = promisify(execFile);
@@ -312,7 +313,10 @@ async function historicalMigration(startApp) {
 const availability = (slug, options = {}) => visitor.get('/api/public/availability', {
   params: { username, eventSlug: slug, date, tz: 'UTC', ...options },
 });
-const book = (slug, start, label) => visitor.post('/api/public/bookings', { data: input(slug, start, label) });
+const postBooking = data => visitor.post('/api/public/bookings', { data });
+const readCode = email => deliveredVerificationCode(provider.state.deliveries, email);
+const book = (slug, start, label) => bookWithProof(postBooking, input(slug, start, label), readCode);
+const forBookingRecipient = recipient => ({ payload }) => payload.to.includes(recipient) && payload.subject.startsWith('Booking ');
 const authorize = async (context = owner) => {
   const result = await context.post('/api/settings/google-calendar', { maxRedirects: 0 });
   assert.equal(result.status(), 303);
@@ -451,6 +455,10 @@ try {
     const guestEmail = guest.getByLabel('Email', { exact: true });
     await tabTo(guest, guestEmail);
     await guest.keyboard.type(email('phone'));
+    await tabTo(guest, guest.getByRole('button', { name: 'Send email code' }));
+    await guest.keyboard.press('Enter');
+    await tabTo(guest, guest.getByLabel('Email code'));
+    await guest.keyboard.type(readCode(email('phone')));
     await tabTo(guest, guest.getByRole('button', { name: 'Book meeting' }));
     await guest.keyboard.press('Enter');
     await expect(guest.getByText('Status: Confirmed')).toBeVisible();
@@ -498,14 +506,85 @@ try {
     await data(await visitor.post(`/api/public/bookings/${longer.confirmationToken}/cancel`, { data: {} }));
   });
 
+  await check('public-booking-recipient-verification', async () => {
+    const startUtc = at(4, 10);
+    const link = await data(await owner.post('/api/booking-links', {
+      data: { kind: 'one_off', name: 'Verified one-off', durationMinutes: 30, proposedStarts: [startUtc] },
+    }), 201);
+    const path = `/api/public/booking-links/${link.token}`;
+    const postLink = data => visitor.post(path, { data });
+    const pendingRows = () => db.query(`SELECT
+      (SELECT count(*) FROM booking WHERE host_id=$1) AS bookings,
+      (SELECT count(*) FROM booking_email JOIN booking ON booking.id=booking_email.booking_id WHERE host_id=$1) AS outbox,
+      (SELECT count(*) FROM booking_reminder JOIN booking ON booking.id=booking_reminder.booking_id WHERE host_id=$1) AS reminders`, [host.id]);
+    const sends = () => provider.state.attempts.length;
+    const before = (await pendingRows()).rows;
+    const scheduledBefore = provider.state.scheduleCalls.length;
+    for (const [post, details] of [
+      [postBooking, input(defaultEvent.slug, startUtc, 'verify-public')],
+      [postLink, { name: 'Fictional guest', email: email('verify-link'), timezone: 'UTC', startUtc, answers: [] }],
+    ]) {
+      const beforeSend = sends();
+      const pending = await Promise.all([post(details), post({ ...details, email: details.email.toUpperCase() })]);
+      for (const response of pending) assert.deepEqual(await data(response, 202), { verificationRequired: true });
+      assert.equal(sends(), beforeSend + 1);
+      assert.equal(provider.state.attempts.at(-1).payload.subject, 'Verify your email for Daymark');
+      assert.ok((await data(await availability(defaultEvent.slug, { date: startUtc.slice(0, 10) }))).slots.includes(startUtc));
+      assert.equal((await visitor.get(path)).status(), 200, 'Pending proof leaves the single-use link active');
+      assert.deepEqual((await pendingRows()).rows, before);
+      assert.equal(provider.state.scheduleCalls.length, scheduledBefore);
+    }
+
+    const details = input(defaultEvent.slug, startUtc, 'verify-public');
+    const beforeCrossRoute = sends();
+    await data(await postLink({ name: details.name, email: details.email, timezone: details.timezone, startUtc, answers: [] }), 202);
+    assert.equal(sends(), beforeCrossRoute, 'The two public routes share the recipient mail budget');
+    const proof = readCode(details.email);
+    const challenge = 'public-booking-recipient:' + createHash('sha256').update(details.email).digest('hex');
+    assert.equal((await postBooking({ ...details, email: email('different-recipient'), verificationCode: proof })).status(), 422);
+    await db.query("UPDATE verification SET expires_at=now()-interval '1 second' WHERE id=$1", [challenge]);
+    assert.equal((await postBooking({ ...details, verificationCode: proof })).status(), 422);
+    assert.deepEqual((await pendingRows()).rows, before);
+    const direct = await data(await bookWithProof(postBooking, details, readCode), 201);
+    const directReceipt = `/api/public/bookings/${direct.confirmationToken}`;
+    assert.equal((await postBooking({ ...details, startUtc: at(4, 11), verificationCode: readCode(details.email) })).status(), 422);
+    const beforeLimit = sends();
+    assert.equal((await postBooking({ ...details, startUtc: at(4, 11) })).status(), 429);
+    assert.equal(sends(), beforeLimit);
+    await data(await visitor.post(directReceipt + '/cancel', { data: {} }));
+
+    const once = await data(await postLink({
+      name: 'Fictional guest', email: email('verify-link'), timezone: 'UTC', startUtc, answers: [],
+      verificationCode: readCode(email('verify-link')),
+    }), 201);
+    assert.equal((await visitor.get(path)).status(), 410);
+    assert.equal(provider.state.scheduleCalls.length, scheduledBefore + 3);
+    assert.equal(provider.state.attempts.filter(forBookingRecipient(details.email)).length, 2);
+    assert.equal(provider.state.attempts.filter(forBookingRecipient(email('verify-link'))).length, 1);
+    await data(await visitor.post(`/api/public/bookings/${once.confirmationToken}/cancel`, { data: {} }));
+
+    const fixturePrefix = `verification-budget-${suffix}-`;
+    try {
+      await db.query(`INSERT INTO verification (id, identifier, value, expires_at)
+        SELECT $1::text || n::text, 'public-booking-recipient', '', now()+interval '10 minutes'
+        FROM generate_series(1, 100) AS budget(n)`, [fixturePrefix]);
+      const beforeBudget = sends();
+      assert.equal((await postBooking(input(defaultEvent.slug, startUtc, 'limited'))).status(), 429);
+      assert.equal(sends(), beforeBudget);
+    } finally {
+      await db.query('DELETE FROM verification WHERE id LIKE $1', [fixturePrefix + '%']);
+    }
+  });
+
   let emailed;
   const delivery = async () => (await db.query('SELECT * FROM booking_email WHERE booking_id=$1 ORDER BY revision', [emailed.id])).rows;
   await check('booking-emails-calendar-download', async () => {
+    const details = { ...input(defaultEvent.slug, at(1, 9), 'mail'), timezone: 'America/New_York' };
+    const { verified } = await requestBookingProof(postBooking, details, readCode);
+    assert.ok(verified);
     provider.state.mail = 'rate-limited';
-    emailed = await data(await visitor.post('/api/public/bookings', {
-      data: { ...input(defaultEvent.slug, at(1, 9), 'mail'), timezone: 'America/New_York' },
-    }), 201);
-    provider.state.mail = 'ok';
+    try { emailed = await data(await postBooking(verified), 201); }
+    finally { provider.state.mail = 'ok'; }
     assert.equal((await delivery())[0].status, 'pending');
     const receipt = `${origin.origin}/booking/${emailed.confirmationToken}`;
     const ics = `/api/public/bookings/${emailed.confirmationToken}/calendar`;
@@ -526,7 +605,7 @@ try {
     assert.equal((await visitor.post('/api/settings/booking-emails', { headers: originHeader })).status(), 401);
     await Promise.all([owner.post('/api/settings/booking-emails'), owner.post('/api/settings/booking-emails')]);
     assert.equal((await delivery())[0].status, 'accepted');
-    const records = provider.state.attempts.filter(({ payload }) => payload.to[0] === email('mail'));
+    const records = provider.state.attempts.filter(forBookingRecipient(email('mail')));
     assert.equal(records.length, 2);
     assert.notEqual(records[0].key, records[1].key, 'Only a rejected rate-limited request is eligible for a new send');
     assert.deepEqual(records[0].native, records[1].native);
@@ -536,13 +615,13 @@ try {
     assert.match(records[0].payload.html, /Booking confirmed/);
     assert.match(records[0].payload.html, /4:00 AM.*America\/New_York/);
     assert.ok(records[0].payload.html.includes('href="' + receipt + '"'));
-    assert.equal([...provider.state.deliveries.values()].filter(({ payload }) => payload.to[0] === email('mail')).length, 1);
+    assert.equal([...provider.state.deliveries.values()].filter(forBookingRecipient(email('mail'))).length, 1);
     await data(await visitor.post(`/api/public/bookings/${emailed.confirmationToken}/reschedule`, { data: { startUtc: at(1, 10) } }));
     const rescheduled = await (await visitor.get(ics)).text();
     assert.equal(rescheduled.match(/^UID:.*$/m)[0], original.match(/^UID:.*$/m)[0]);
     assert.match(rescheduled, /SEQUENCE:1/);
     assert.match(rescheduled, new RegExp(at(1, 10).replace(/[-:]|\.\d{3}/g, '')));
-    const rescheduledMail = provider.state.attempts.filter(({ payload }) => payload.to[0] === email('mail')).at(-1).payload;
+    const rescheduledMail = provider.state.attempts.filter(forBookingRecipient(email('mail'))).at(-1).payload;
     assert.match(rescheduledMail.text, /5:00 AM.*America\/New_York/);
     assert.match(rescheduledMail.html, /5:00 AM.*America\/New_York/);
     assert.equal((await visitor.get('/api/public/bookings/invalid/calendar')).status(), 404);
@@ -571,13 +650,15 @@ try {
   });
 
   await check('unknown-native-email-is-not-resent', async () => {
+    const { verified } = await requestBookingProof(postBooking, input(defaultEvent.slug, at(2,9), 'unknown-mail'), readCode);
+    assert.ok(verified);
     await provider.loseMailReplies();
     let unknown;
-    try { unknown=await data(await book(defaultEvent.slug,at(2,9),'unknown-mail'),201); }
+    try { unknown=await data(await postBooking(verified),201); }
     finally { await provider.restoreMail(); }
     const state=()=>db.query('SELECT status FROM booking_email WHERE booking_id=$1',[unknown.id]);
     assert.equal((await state()).rows[0].status,'unknown');
-    const count=()=>[...provider.state.deliveries.values()].filter(({payload})=>payload.to[0]===email('unknown-mail')).length;
+    const count=()=>[...provider.state.deliveries.values()].filter(forBookingRecipient(email('unknown-mail'))).length;
     assert.equal(count(),1,'Real SES fixture accepted the request whose reply Toxiproxy cut');
     await restart();
     await owner.post('/api/settings/booking-emails');
@@ -602,7 +683,7 @@ try {
     await expect(download).toHaveCount(0);
     assert.deepEqual((await delivery()).map(({ kind, status }) => [kind, status]),
       [['confirmed', 'accepted'], ['rescheduled', 'accepted'], ['cancelled', 'accepted']]);
-    const delivered = [...provider.state.deliveries.values()].filter(({ payload }) => payload.to[0] === email('mail'));
+    const delivered = [...provider.state.deliveries.values()].filter(forBookingRecipient(email('mail')));
     assert.equal(delivered.length, 3);
     assert.ok(delivered.every(({ payload }) => payload.text.includes(receipt)));
     assert.match(delivered[1].payload.subject, /rescheduled/);
@@ -759,7 +840,7 @@ try {
       assert.ok(!serverLogs.includes(created.confirmationToken), 'Server logs exposed the fixture confirmation token');
 
       const receipt = `${origin.origin}/booking/${created.confirmationToken}`;
-      const confirmation = [...provider.state.deliveries.values()].filter(({ payload }) => payload.to[0] === email(label));
+      const confirmation = [...provider.state.deliveries.values()].filter(forBookingRecipient(email(label)));
       assert.equal(confirmation.length, 1);
       assert.match(confirmation[0].payload.subject, /Booking confirmed/i);
       assert.ok(confirmation[0].payload.text.includes(receipt));

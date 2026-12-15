@@ -83,10 +83,11 @@ async function inbox(path) {
     200, 'Read the approved staging inbox');
 }
 
-async function received(subject, deadline) {
+async function received(subject, deadline, since = 0) {
   while (Date.now() < deadline) {
     const page = await inbox('messages?page=1');
     const match = page['hydra:member'].find(message => message.subject === subject
+      && Date.parse(message.createdAt) >= since
       && message.to.some(recipient => recipient.address.toLowerCase() === mailbox.toLowerCase()));
     if (match) return match.id;
     await delay(10_000);
@@ -102,7 +103,7 @@ async function chooseBooking(username, slug) {
     const result = await data(await app('/api/public/availability?' + query), 200, 'Read persisted availability');
     const slot = result.slots.find((value, index) => {
       const start = Date.parse(value);
-      return start >= now + 8 * 60_000 && start < now + 40 * 60_000
+      return start >= now + 12 * 60_000 && start < now + 40 * 60_000
         && Date.parse(result.slots[index + 1]) === start + 5 * 60_000;
     });
     if (slot) return slot;
@@ -138,10 +139,23 @@ await data(await app('/api/availability/rules', 'PUT', {
   startTimeIncrementMinutes: 5, dailyMeetingLimit: null, weeklyMeetingLimit: null, monthlyMeetingLimit: null,
 }, true), 200, 'Save test scheduling rules');
 const start = await chooseBooking(event.username, slug);
-const booking = await data(await app('/api/public/bookings', 'POST', {
+const bookingDetails = {
   username: event.username, eventSlug: slug, startUtc: start, timezone: 'UTC',
   name: 'Staging certification', email: mailbox, answers: [],
-}), 201, 'Create the real booking and schedule its reminder');
+};
+const requestedAt = Math.floor(Date.now() / 1000) * 1000;
+const pending = await data(await app('/api/public/bookings', 'POST', bookingDetails), 202, 'Request recipient proof');
+assert.deepEqual(pending, { verificationRequired: true });
+const pendingAvailability = new URLSearchParams({ username: event.username, eventSlug: slug, tz: 'UTC', date: start.slice(0, 10) });
+const unreserved = await data(await app('/api/public/availability?' + pendingAvailability), 200, 'Read availability while proof is pending');
+assert.ok(unreserved.slots.includes(start), 'The unverified request leaves the slot available');
+const verificationId = await received('Verify your email for Daymark', Date.now() + 180_000, requestedAt);
+const verification = await inbox('messages/' + encodeURIComponent(verificationId));
+const verificationCode = verification.text?.match(/^Daymark booking code: ([A-Za-z0-9_-]{16})\r?$/m)?.[1];
+assert.ok(verificationCode, 'The approved inbox received a booking code');
+const booking = await data(await app('/api/public/bookings', 'POST', {
+  ...bookingDetails, verificationCode,
+}), 201, 'Create the verified booking and schedule its reminder');
 const path = '/api/public/bookings/' + encodeURIComponent(booking.confirmationToken);
 try {
   assert.equal((await app('/booking/' + encodeURIComponent(booking.confirmationToken))).status, 200,

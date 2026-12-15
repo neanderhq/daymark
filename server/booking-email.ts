@@ -12,6 +12,36 @@ export function bookingEmailConfigured(): boolean {
   return Boolean(process.env.AWS_REGION && process.env.NEANDER_EMAIL_FROM && process.env.AWS_SES_CONFIGURATION_SET && process.env.DAYMARK_APP_URL);
 }
 
+function bookingMailClient() {
+  const endpoint = providerEndpoint("", "/ses");
+  return new SESv2Client({ region: process.env.AWS_REGION, maxAttempts: 1, ...(endpoint ? { endpoint } : {}) });
+}
+
+export async function sendBookingVerificationEmail(recipient: string, code: string) {
+  const client = bookingMailClient();
+  try {
+    const sent = await client.send(new SendEmailCommand({
+      FromEmailAddress: process.env.NEANDER_EMAIL_FROM,
+      ConfigurationSetName: process.env.AWS_SES_CONFIGURATION_SET,
+      Destination: { ToAddresses: [recipient] },
+      Content: { Simple: {
+        Subject: { Data: "Verify your email for Daymark" },
+        Body: { Text: { Data: [
+          "Daymark booking code: " + code,
+          "Enter this code on the booking page within 10 minutes to finish booking.",
+          "If you did not request this code, you can ignore this message.",
+        ].join("\n") } },
+      } },
+    }), { abortSignal: AbortSignal.timeout(10_000) });
+    return Boolean(sent.MessageId);
+  } catch {
+    // SES has no idempotency key. Keep the reservation after an ambiguous send.
+    return false;
+  } finally {
+    client.destroy();
+  }
+}
+
 export async function queueBookingEmail(transaction: DbTransaction, bookingId: string, kind: keyof typeof sendLabels) {
   const [record] = await transaction.select({
     recipient: booking.inviteeEmail, timezone: booking.inviteeTimezone, start: booking.startUtc, end: booking.endUtc,
@@ -54,8 +84,7 @@ export async function deliverBookingEmail(id: string) {
   const [record] = await database.update(bookingEmail).set({ status: "unknown", firstAttemptAt: now })
     .where(and(eq(bookingEmail.id, id), eq(bookingEmail.status, "pending"), lte(bookingEmail.nextAttemptAt, now))).returning();
   if (!record?.sender) return;
-  const endpoint = providerEndpoint("", "/ses");
-  const client = new SESv2Client({ region: process.env.AWS_REGION, maxAttempts: 1, ...(endpoint ? { endpoint } : {}) });
+  const client = bookingMailClient();
   try {
     const result = await client.send(new SendEmailCommand({
       FromEmailAddress: record.sender, ConfigurationSetName: process.env.AWS_SES_CONFIGURATION_SET,

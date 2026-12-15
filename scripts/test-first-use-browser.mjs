@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { writeFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { expect } from '@playwright/test';
+import { deliveredVerificationCode } from './booking-verification-fixture.mjs';
 import { nativeLogin } from './test-native-auth.mjs';
 
 export async function firstUseJourney({ browser, origin, database, auth, provider, restart, capture, fit, tabTo, dates, evidence }) {
@@ -200,8 +201,8 @@ export async function firstUseJourney({ browser, origin, database, auth, provide
     const slot = guest.getByRole('button', { name: /^Choose \d/ }).first();
     assert.equal(await slot.getAttribute('data-slot'), 'button');
     await activate(guest, slot);
-    const confirm = guest.getByRole('button', { name: 'Book meeting', exact: true });
-    await activate(guest, confirm);
+    const sendCode = guest.getByRole('button', { name: 'Send email code', exact: true });
+    await activate(guest, sendCode);
     const guestName = guest.getByLabel('Your name', { exact: true });
     await expect(guestName).toBeFocused();
     await guest.keyboard.type(fixture.guest.name);
@@ -209,7 +210,11 @@ export async function firstUseJourney({ browser, origin, database, auth, provide
     await guest.keyboard.type(fixture.guest.email);
     await fit(guest, 'first-use anonymous details');
     await show(guest, 'anonymous-details');
-    await activate(guest, confirm);
+    await activate(guest, sendCode);
+    const code = guest.getByLabel('Email code', { exact: true });
+    await tabTo(guest, code);
+    await guest.keyboard.type(deliveredVerificationCode(provider.state.deliveries, fixture.guest.email));
+    await activate(guest, guest.getByRole('button', { name: 'Book meeting', exact: true }));
     await expect(guest.getByText('Status: Confirmed')).toBeVisible();
     await fit(guest, 'first-use confirmation');
     await capture(guest, 'first-use-guest-confirmed');
@@ -218,8 +223,10 @@ export async function firstUseJourney({ browser, origin, database, auth, provide
     assert.equal((await visitor.request.get(origin + '/api/me')).status(), 401);
     const [created] = (await database.query('SELECT id, status FROM booking WHERE host_id=$1 AND invitee_email=$2', [host.id, fixture.guest.email])).rows;
     assert.equal(created.status, 'active');
-    await expect.poll(() => [...provider.state.deliveries.values()].filter(({ payload }) => payload.to.includes(fixture.guest.email)).length).toBe(1);
-    assert.match([...provider.state.deliveries.values()][0].payload.text, /Studio introduction/);
+    const bookingMail = () => [...provider.state.deliveries.values()].filter(({ payload }) =>
+      payload.to.includes(fixture.guest.email) && payload.subject.startsWith('Booking '));
+    await expect.poll(() => bookingMail().length).toBe(1);
+    assert.match(bookingMail()[0].payload.text, /Studio introduction/);
     await expect.poll(() => provider.state.schedules.size).toBe(1);
 
     await page.reload();
@@ -239,7 +246,7 @@ export async function firstUseJourney({ browser, origin, database, auth, provide
     await activate(guest, guest.getByRole('button', { name: 'Confirm cancellation' }));
     await expect(guest.getByText('Status: Cancelled')).toBeVisible();
     await show(guest, 'invitee-cancelled');
-    await expect.poll(() => [...provider.state.deliveries.values()].filter(({ payload }) => payload.to.includes(fixture.guest.email)).length).toBe(2);
+    await expect.poll(() => bookingMail().length).toBe(2);
     await expect.poll(() => provider.state.schedules.size).toBe(0);
     await restart();
     await guest.goto(receipt);

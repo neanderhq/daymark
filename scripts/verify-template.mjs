@@ -12,6 +12,8 @@ import { Client } from 'pg';
 import { DEMO_EMAIL, DEMO_HOST_ID, futureWeekday, seed } from '../.neander/seed.mjs';
 import { publicJsonLimits } from '../server/public-json-body.ts';
 import { startAuthEmulator, nativeLogin } from './test-native-auth.mjs';
+import { controlledProviders } from './test-milestone-providers.mjs';
+import { bookWithProof, readSharedVerificationCode, requestBookingProof, shareVerificationCode } from './booking-verification-fixture.mjs';
 
 const exec = promisify(execFile);
 const image = process.env.NEANDER_TEMPLATE_IMAGE;
@@ -23,7 +25,7 @@ const origin = new URL(process.env.DAYMARK_APP_URL);
 assert.ok(['127.0.0.1', 'localhost'].includes(origin.hostname), 'Only local verification origins are allowed');
 assert.equal(origin.protocol, 'http:');
 const password = 'Fixture-only-' + randomUUID();
-let authFixture;
+let authFixture, provider;
 const name = `calendly-template-check-${randomUUID().slice(0, 12)}`;
 const directory = await mkdtemp(join(tmpdir(), 'calendly-template-'));
 const environmentPath = join(directory, 'environment');
@@ -317,6 +319,9 @@ async function checkSessionDuringCalendarDisconnect() {
 }
 
 async function checkBookingDuringRename(visitor, booking, replacement) {
+  const post = data => visitor.post(`${origin.origin}/api/public/bookings`, { data, timeout: 20_000 });
+  const { verified } = await requestBookingProof(post, booking, email => readSharedVerificationCode(directory, email));
+  assert.ok(verified, 'The fixture recipient received proof before the locked write');
   const counts = () => db.query(`SELECT
     (SELECT count(*) FROM booking WHERE host_id=$1) AS bookings,
     (SELECT count(*) FROM contact WHERE host_id=$1) AS contacts,
@@ -329,7 +334,7 @@ async function checkBookingDuringRename(visitor, booking, replacement) {
     await db.query('UPDATE "user" SET username=$1 WHERE id=$2', [replacement, DEMO_HOST_ID]);
     // The anonymous lookup sees the old committed name. The booking writer must
     // wait behind this transaction's host-row lock before it can recheck the link.
-    response = visitor.post(`${origin.origin}/api/public/bookings`, { data: booking, timeout: 20_000 });
+    response = post(verified);
     const remaining = Date.now() + 10_000;
     let waiting = false;
     while (Date.now() < remaining) {
@@ -356,7 +361,12 @@ async function checkBookingDuringRename(visitor, booking, replacement) {
 
 try {
   authFixture = await startAuthEmulator();
-  Object.assign(environment, authFixture.runtimeEnvironment);
+  provider = await controlledProviders({ onMail: payload => shareVerificationCode(directory, payload) });
+  Object.assign(environment, authFixture.runtimeEnvironment, {
+    DAYMARK_TEST_SES_ORIGIN: provider.mailOrigin,
+    AWS_REGION: 'ap-south-1', AWS_ACCESS_KEY_ID: 'fixture-daymark', AWS_SECRET_ACCESS_KEY: 'fictional-test-secret-only',
+    NEANDER_EMAIL_FROM: 'daymark@example.invalid', AWS_SES_CONFIGURATION_SET: 'fixture-config',
+  });
   await authFixture.auth.createUser({ uid: DEMO_HOST_ID, email: DEMO_EMAIL, password, emailVerified: true });
   await writeFile(environmentPath, Object.entries(environment).map(([key, value]) => `${key}=${value}`).join('\n') + '\n', {mode:0o600});
   const networking = process.platform === 'linux' ? ['--network', 'host'] : ['--publish', `127.0.0.1:${origin.port || 80}:8080`];
@@ -398,10 +408,10 @@ try {
     assert.equal(response.status(), 200, `${path} must render from seeded PostgreSQL data`);
   }
   await page.goto(`${origin.origin}/settings`);
-  await expect(page.getByText(/Email is not configured for this workspace/)).toBeVisible();
+  await expect(page.getByText(/Email is configured for new bookings and changes/)).toBeVisible();
   await expect(page.getByText(/Google Calendar is not configured for this workspace/)).toBeVisible();
   await json(await context.request.post(`${origin.origin}/api/settings/google-calendar`), 409);
-  await json(await context.request.post(`${origin.origin}/api/settings/booking-emails`), 409);
+  await json(await context.request.post(`${origin.origin}/api/settings/booking-emails`));
   await json(await context.request.patch(`${origin.origin}/api/profile`, { headers: { origin: 'https://attacker.example' }, data: { name: 'Unwanted edit' } }), 403);
   const contacts = await json(await context.request.get(`${origin.origin}/api/contacts`));
   assert.equal(contacts.contacts.length, 3);
@@ -409,7 +419,7 @@ try {
   const date = futureWeekday(12).toISOString().slice(0, 10);
   const availability = await json(await anonymous.request.get(`${origin.origin}/api/public/availability?username=maya-chen&eventSlug=discovery-call&date=${date}&tz=UTC`));
   assert.ok(availability.slots.length > 0, 'Seeded hours must offer real bookable slots');
-  const booking = { username: 'maya-chen', eventSlug: 'discovery-call', startUtc: availability.slots[0], timezone: 'UTC', name: 'Casey Morgan', email: 'casey.morgan@example.invalid', answers: [] };
+  const booking = { username: 'maya-chen', eventSlug: 'discovery-call', startUtc: availability.slots[0], timezone: 'UTC', name: 'Casey Morgan', email: `casey.morgan-${randomUUID()}@example.invalid`, answers: [] };
   const replacement = `maya-${randomUUID().slice(0, 8)}`;
   const [event] = (await db.query(`SELECT name, coalesce(description, '') AS description, duration_minutes AS "durationMinutes",
     location, slug, active FROM event_type WHERE user_id=$1 AND slug=$2 AND is_default`, [DEMO_HOST_ID, booking.eventSlug])).rows;
@@ -502,7 +512,8 @@ try {
     await db.query('DELETE FROM verification WHERE id=$1 OR (identifier=$2 AND value IN ($3,$4)) OR (id=$5 AND value=$6)',
       [collisionId, 'public-username', signupHost, conflictingOwner, `public-username:${replacement}`, DEMO_HOST_ID]);
   }
-  await json(await anonymous.request.post(`${origin.origin}/api/public/bookings`, { data: booking }), 201);
+  const postBooking = data => anonymous.request.post(`${origin.origin}/api/public/bookings`, { data });
+  await json(await bookWithProof(postBooking, booking, email => readSharedVerificationCode(directory, email)), 201);
   assert.equal((await anonymous.request.post(`${origin.origin}/api/public/bookings`, { data: booking })).status(), 409, 'Booking a taken slot must be rejected');
   await json(await context.request.patch(`${origin.origin}/api/profile`, { data: { name: 'Maya Updated', email: DEMO_EMAIL, timezone: 'UTC' } }));
   const removed = (await db.query('DELETE FROM contact WHERE id=$1 RETURNING *', ['template-calendly-contact-2'])).rows[0];
@@ -701,7 +712,9 @@ try {
   await db.query('DELETE FROM booking WHERE host_id=$1 AND invitee_email=$2', [DEMO_HOST_ID, booking.email]);
   await db.query('DELETE FROM contact WHERE host_id=$1 AND email=$2', [DEMO_HOST_ID, booking.email]);
   await db.query('INSERT INTO contact (id,host_id,name,email,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6)', [removed.id, removed.host_id, removed.name, removed.email, removed.created_at, removed.updated_at]);
-  const acceptance = await exec(process.execPath, ['scripts/test-scorecard-browser.mjs'], { timeout: 180000, maxBuffer: 8 * 1024 * 1024 });
+  const acceptance = await exec(process.execPath, ['scripts/test-scorecard-browser.mjs'], { timeout: 180000, maxBuffer: 8 * 1024 * 1024,
+    env: { ...process.env, DAYMARK_FIXTURE_INBOX_DIRECTORY: directory },
+  });
   console.log(acceptance.stdout);
   console.log('Built-image verification passed: browser login, seeded dashboard/routes, public booking/conflict, auth validation, concurrent seed retries, preserved edits/deletions/password, and persistence after restart.');
 } catch (error) {
@@ -713,5 +726,6 @@ try {
   if (browser) await browser.close();
   await exec('docker', ['rm', '--force', name]).catch(() => {});
   await authFixture?.close();
+  await provider?.close();
   await rm(directory, { recursive: true, force: true });
 }

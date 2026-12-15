@@ -6,7 +6,7 @@ import { mailTransport } from './test-provider-transport.mjs';
 
 const scope = 'https://www.googleapis.com/auth/calendar.freebusy';
 
-export async function controlledProviders() {
+export async function controlledProviders({ onMail } = {}) {
   const state = {
     mail: 'ok', calendar: 'ok', revoked: false, busy: [], deliveries: new Map(), attempts: [], busyRequests: [],
     exchanged: 0, refreshed: 0, schedules:new Map(), scheduleCalls:[],
@@ -57,6 +57,7 @@ export async function controlledProviders() {
         if (state.mail === 'rate-limited') return send(429, {__type:'TooManyRequestsException',message:'Fictional rate limit'});
         if (state.mail === 'unavailable') return send(503, {});
         const id = randomUUID();
+        await onMail?.(payload);
         state.deliveries.set(key, { id, payload });
         return send(200, { MessageId:id });
       }

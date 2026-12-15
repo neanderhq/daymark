@@ -2,7 +2,7 @@ import { calendarErrorResponse } from "../../../../server/google-calendar";
 import { and, eq, gt, lt } from "drizzle-orm";
 
 import {
-  createBooking,
+  createPublicBooking,
   invalidBookingDetailsMessage,
   SlotTakenError,
   slotTakenMessage,
@@ -19,7 +19,7 @@ import { getAvailableSlots } from "../../../../server/slots";
 import { booking } from "../../../../server/schema";
 import { getDateInTimezone } from "../../../../server/timezone";
 
-const allowedKeys = ["username", "eventSlug", "startUtc", "timezone", "name", "email", "answers"];
+const allowedKeys = ["username", "eventSlug", "startUtc", "timezone", "name", "email", "answers", "verificationCode"];
 
 export async function POST(request: Request) {
   const body = await readPublicJsonBody(request, publicJsonLimits.booking);
@@ -72,7 +72,7 @@ export async function POST(request: Request) {
   }
 
   try {
-    const created = await createBooking({
+    return await createPublicBooking({
       hostId: host.id,
       eventTypeId: event.id,
       publicLink: { username, eventSlug },
@@ -82,8 +82,7 @@ export async function POST(request: Request) {
       inviteeEmail: value.inviteeEmail,
       inviteeTimezone: value.inviteeTimezone,
       answers: value.answers,
-    });
-    return Response.json(created, { status: 201 });
+    }, body.verificationCode);
   } catch (error) {
     if (error instanceof RetiredPublicBookingLinkError) {
       return Response.json({ error: retiredUsernameMessage }, { status: 410 });

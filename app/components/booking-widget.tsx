@@ -129,6 +129,8 @@ export function BookingWidget({
   const [refreshKey, setRefreshKey] = useState(0);
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
+  const [verifyingEmail, setVerifyingEmail] = useState(false);
+  const [verificationCode, setVerificationCode] = useState("");
   const [answers, setAnswers] = useState<Record<string, string>>({});
 
   useEffect(() => {
@@ -253,13 +255,18 @@ export function BookingWidget({
           timezone,
           name,
           email,
+          ...(verifyingEmail ? { verificationCode: verificationCode.trim() } : {}),
           answers: questions.map((question) => ({
             questionId: question.id,
             answer: (answers[question.id] ?? "").trim(),
           })),
         }),
       });
-      const result = (await response.json().catch(() => ({}))) as { error?: string; confirmationToken?: string };
+      const result = (await response.json().catch(() => ({}))) as { error?: string; confirmationToken?: string; verificationRequired?: boolean };
+      if (!reschedule && response.status === 202 && result.verificationRequired) {
+        setVerifyingEmail(true);
+        return;
+      }
       if (
         response.status === 409 ||
         (response.status === 400 && result.error === "Choose an available time.")
@@ -309,10 +316,16 @@ export function BookingWidget({
     if (selected) detailsHeading.current?.focus();
     else if (previousSelection.current) pickerHeading.current?.focus();
     previousSelection.current = selected;
-  }, [selected]);
+  }, [selected, verifyingEmail]);
+  const formStep = reschedule
+    ? { progress: "Step 2 of 2", heading: "Confirm your new time", submit: "Confirm new time", pending: "Rescheduling…" }
+    : verifyingEmail
+      ? { progress: "Step 3 of 3", heading: "Check your email", submit: "Book meeting", pending: "Booking…" }
+      : { progress: "Step 2 of 3", heading: "Your details", submit: "Send email code", pending: "Sending code…" };
+
   return (
     <div className={`booking-widget${selected ? "" : " booking-picker"}`}>
-      <p className="booking-step">{selected ? "Step 2 of 2 · Your details" : "Step 1 of 2 · Date and time"}</p>
+      <p className="booking-step">{selected ? formStep.progress : reschedule ? "Step 1 of 2" : "Step 1 of 3"}</p>
       <h2 ref={pickerHeading} tabIndex={-1} className={selected ? "visually-hidden" : "booking-picker-title"}>Choose a date and time</h2>
       {!selected && <>
       {!mounted ? (
@@ -389,13 +402,13 @@ export function BookingWidget({
       </>}
       {!selected && submitError && <ErrorField>{submitError}</ErrorField>}
       {selected && (
-        <form className="booking-form booking-details-form" onSubmit={submitBooking}>
-          <h2 ref={detailsHeading} tabIndex={-1}>{reschedule ? "Confirm your new time" : "Your details"}</h2>
+        <form className="booking-form booking-details-form" method="post" onSubmit={submitBooking}>
+          <h2 ref={detailsHeading} tabIndex={-1}>{formStep.heading}</h2>
           <p className="booking-summary">
             {formatDateTime(selected, timezone)} · {durationMinutes} minutes
           </p>
           {submitError && <ErrorField>{submitError}</ErrorField>}
-          {!reschedule && <>
+          {!reschedule && !verifyingEmail && <>
             <Input
               id={`${idPrefix}-name`}
               label="Your name"
@@ -414,7 +427,7 @@ export function BookingWidget({
               required
             />
           </>}
-          {!reschedule && questions.map((question) => {
+          {!reschedule && !verifyingEmail && questions.map((question) => {
             const inputId = `${idPrefix}-question-${question.id}`;
             const value = answers[question.id] ?? "";
             const updateAnswer = (answer: string) => setAnswers((current) => ({ ...current, [question.id]: answer }));
@@ -461,11 +474,27 @@ export function BookingWidget({
               </div>
             );
           })}
+          {verifyingEmail && <>
+            <p className="field-hint">Enter the code sent to {email}. It expires after 10 minutes, and your time is held only after you finish booking.</p>
+            <Input
+              id={`${idPrefix}-verification-code`}
+              label="Email code"
+              autoComplete="one-time-code"
+              autoCapitalize="none"
+              spellCheck={false}
+              value={verificationCode}
+              onChange={(event) => setVerificationCode(event.target.value)}
+              required
+            />
+          </>}
           <div className="booking-form-actions">
-            <Button type="submit" disabled={submitPending}>{submitPending
-              ? reschedule ? "Rescheduling…" : "Booking…"
-              : reschedule ? "Confirm new time" : "Book meeting"}</Button>
-            <Button type="button" variant="secondary" onClick={() => setSelected(null)}>Choose another time</Button>
+            <Button type="submit" disabled={submitPending}>{submitPending ? formStep.pending : formStep.submit}</Button>
+            {verifyingEmail && <Button type="button" variant="secondary" disabled={submitPending} onClick={() => {
+              setVerifyingEmail(false);
+              setVerificationCode("");
+              setSubmitError("");
+            }}>Edit details</Button>}
+            <Button type="button" variant="secondary" disabled={submitPending} onClick={() => setSelected(null)}>Choose another time</Button>
           </div>
         </form>
       )}

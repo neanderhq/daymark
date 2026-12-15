@@ -242,7 +242,12 @@ test('availability and booking writes honor elapsed meeting time across a clock 
     ['./db', database],
     ['./google-calendar', calendar],
     ['./auth', moduleUrl('export const getAuth = () => { throw new Error("Public availability does not need a session"); };')],
-    ['./booking-email', moduleUrl('export const queueBookingEmail = () => null; export const deliverBookingEmail = () => {};')],
+    ['./booking-email', moduleUrl(`
+      export const queueBookingEmail = () => null;
+      export const deliverBookingEmail = () => {};
+      export const bookingEmailConfigured = () => false;
+      export const sendBookingVerificationEmail = () => { throw new Error("Email is unconfigured"); };
+    `)],
     ['./booking-reminders', moduleUrl('export const reconcileBookingReminder = () => {};')],
     ['./contacts', moduleUrl('export const upsertBookingContact = () => {};')],
   ]);
@@ -265,7 +270,7 @@ test('availability and booking writes honor elapsed meeting time across a clock 
   const { getAvailableSlots, getAvailableProposedStarts } = await import('../server/slots.ts');
   const { GET: monthAvailability } = await import(publicRoute.href);
   const { GET: linkAvailability } = await import(linkRoute.href);
-  const { createBooking, rescheduleBookingAsHost, StaleBookingDetailsError } = await import('../server/bookings.ts');
+  const { createBooking, createPublicBooking, rescheduleBookingAsHost, StaleBookingDetailsError } = await import('../server/bookings.ts');
   const { setDb } = await import(database);
   const { busyRequests } = await import(calendar);
   const hostId = 'fixture-host';
@@ -446,10 +451,15 @@ test('availability and booking writes honor elapsed meeting time across a clock 
   rows.set(bookingLink, [oneOff]);
   assert.deepEqual(await getAvailableProposedStarts({hostId,hostTimezone,durationMinutes:30,starts:proposedStarts}), [availableStart]);
   const writes = inserted.length;
-  await assert.rejects(createBooking({
-    hostId,bookingLinkId:oneOff.id,startUtc:blockedStart,endUtc:new Date(blockedStart.getTime()+30*60_000),
-    inviteeName:'Casey Example',inviteeEmail:'casey@example.invalid',inviteeTimezone:'UTC',answers:[],
-  }), StaleBookingDetailsError);
+  const oneOffInput = {
+    hostId, bookingLinkId: oneOff.id, startUtc: blockedStart, endUtc: new Date(blockedStart.getTime() + 30 * 60_000),
+    inviteeName: 'Casey Example', inviteeEmail: 'casey@example.invalid', inviteeTimezone: 'UTC', answers: [],
+  };
+  await assert.rejects(createPublicBooking(oneOffInput, undefined), StaleBookingDetailsError);
+  const unconfigured = await createPublicBooking({
+    ...oneOffInput, startUtc: availableStart, endUtc: new Date(availableStart.getTime() + 30 * 60_000),
+  }, undefined);
+  assert.equal(unconfigured.status, 503);
   assert.equal(inserted.length, writes);
   assert.equal(oneOff.status, 'active');
 
