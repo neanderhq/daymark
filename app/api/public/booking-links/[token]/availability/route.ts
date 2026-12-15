@@ -1,9 +1,9 @@
-import { availabilityDates, availabilityPayload } from "../../../../../../server/calendar-availability";
+import { availabilityDates } from "../../../../../../server/calendar-availability";
 import { BookingLinkAlreadyUsedError, BookingLinkNotFoundError, BookingLinkUnavailableError } from "../../../../../../server/bookings";
-import { bookingLinkTokenPattern, getPublicBookingLink, proposedStartsForDate } from "../../../../../../server/booking-links";
-import { getAvailableProposedStarts, getAvailableSlots } from "../../../../../../server/slots";
-import { calendarErrorResponse, googleBusyForDates } from "../../../../../../server/google-calendar";
-import { createZonedWallCalendar, getDateInTimezone, isIanaTimezone } from "../../../../../../server/timezone";
+import { bookingLinkTokenPattern, getPublicBookingLink } from "../../../../../../server/booking-links";
+import { calendarErrorResponse } from "../../../../../../server/google-calendar";
+import { publicAvailability } from "../../../../../../server/public-availability";
+import { isIanaTimezone } from "../../../../../../server/timezone";
 
 type RouteContext = { params: Promise<{ token: string }> };
 
@@ -34,25 +34,14 @@ export async function GET(request: Request, context: RouteContext) {
 
   try {
     const link = await getPublicBookingLink(token);
-    const busyTimes = await googleBusyForDates(link.hostId, dates);
-    const hostCalendar = createZonedWallCalendar(link.hostTimezone);
-    if (link.kind === "event_type") {
-      const payload = await availabilityPayload(dates, query.has("month"), date => getAvailableSlots({
-        hostId: link.hostId,
-        hostTimezone: link.hostTimezone,
-        hostCalendar,
-        durationMinutes: link.durationMinutes,
-        date,
-        timezone,
-        busyTimes,
-      }));
-      return Response.json(payload);
-    }
-
-    const payload = await availabilityPayload(dates, query.has("month"), async date => {
-      const proposed = proposedStartsForDate(link.proposedStarts ?? [], date, timezone);
-      const free = await getAvailableProposedStarts({ hostId: link.hostId, hostTimezone: link.hostTimezone, hostCalendar, durationMinutes: link.durationMinutes, starts: proposed, busyTimes });
-      return free.filter(start => getDateInTimezone(start, timezone) === date);
+    const payload = await publicAvailability({
+      hostId: link.hostId,
+      hostTimezone: link.hostTimezone,
+      durationMinutes: link.durationMinutes,
+      dates,
+      timezone,
+      month: query.has("month"),
+      proposedStarts: link.proposedStarts ?? undefined,
     });
     return Response.json(payload);
   } catch (error) {
