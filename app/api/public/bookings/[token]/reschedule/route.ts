@@ -1,5 +1,6 @@
 import { rescheduleBookingByConfirmationToken } from "../../../../../../server/bookings";
-import { hasOnlyKeys, readJsonBody } from "../../../../../../server/scheduling";
+import { publicJsonLimits, readPublicJsonBody } from "../../../../../../server/public-json-body";
+import { hasOnlyKeys } from "../../../../../../server/scheduling";
 import { bookingActionErrorResponse, parseUtcStart } from "../../../../bookings/action-utils";
 
 type RouteContext = { params: Promise<{ token: string }> };
@@ -12,7 +13,8 @@ export async function POST(request: Request, context: RouteContext) {
     return Response.json({ error: "Booking not found." }, { status: 404 });
   }
 
-  const body = await readJsonBody(request);
+  const body = await readPublicJsonBody(request, publicJsonLimits.reschedule);
+  if (body instanceof Response) return body;
   if (!body || !hasOnlyKeys(body, ["startUtc"])) {
     return Response.json({ error: "Enter a valid UTC start time." }, { status: 400 });
   }

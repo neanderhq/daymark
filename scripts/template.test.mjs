@@ -9,6 +9,7 @@ import { availabilityDates, availabilityPayload } from '../server/calendar-avail
 import { getDateInTimezone, isIanaTimezone, zonedWallTimeToUtc } from '../server/timezone.ts';
 import { futureWeekday, samplePollDates, seed } from '../.neander/seed.mjs';
 import '../tests/managed-session.test.mjs';
+import '../tests/public-json-body.test.mjs';
 import { requireCurrentPublicBooking, RetiredPublicBookingLinkError, runLockedBookingWrite, StalePublicBookingDetailsError } from '../server/public-booking-identity.ts';
 
 test('credential forms require client readiness and use POST', async () => {
