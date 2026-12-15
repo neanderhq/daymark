@@ -1,8 +1,9 @@
 export const publicJsonLimits = {
   // Allow 20 booking answers of up to 2,000 characters, including JSON escapes.
   booking: 256 * 1024,
-  // A vote contains up to 40 option IDs plus the voter's name and email.
+  // A vote contains up to 40 option IDs plus the voter's name, email and code.
   vote: 8 * 1024,
+  voteCodeRequest: 1024,
   cancellation: 4 * 1024,
   reschedule: 1024,
 };
