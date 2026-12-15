@@ -4,6 +4,9 @@ import sharp from "sharp";
 import { completePng } from "./profile-photo-png";
 
 export const maximumPhotoBytes = 2 * 1024 * 1024;
+const sharpDefaultPixelLimit = 268_402_689;
+const maximumJpegPixels = 65_535 ** 2; // JPEG frame dimensions are 16-bit fields.
+
 export function photoContentType(bytes: Buffer): string | null {
   if (bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) return "image/png";
   if (bytes.length > 3 && bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255) return "image/jpeg";
@@ -16,9 +19,21 @@ export async function validatedPhotoContentType(bytes: Buffer): Promise<string |
   if (!type) return null;
   if (type === "image/png") return await completePng(bytes) ? type : null;
   try {
-    const image = sharp(bytes, { animated: true, failOn: "warning" });
-    if (`image/${(await image.metadata()).format}` !== type) return null;
-    await image.stats();
+    const jpeg = type === "image/jpeg";
+    const image = sharp(bytes, {
+      animated: !jpeg,
+      failOn: "warning",
+      limitInputPixels: jpeg ? maximumJpegPixels : sharpDefaultPixelLimit,
+    });
+    const { format, width, height } = await image.metadata();
+    if (`image/${format}` !== type || !width || !height) return null;
+    if (jpeg && width * height > sharpDefaultPixelLimit) {
+      // Decode with libjpeg's scaled loading and a one-pixel output. Keep
+      // strict decoder warnings and store the original JPEG bytes on success.
+      await image.resize(1, 1, { fit: "fill", fastShrinkOnLoad: true }).raw().toBuffer();
+    } else {
+      await image.stats();
+    }
     return type;
   } catch {
     return null;

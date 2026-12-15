@@ -2,7 +2,7 @@ import { Readable } from "node:stream";
 import { crc32, createInflate } from "node:zlib";
 
 type Image = { width: number; height: number; data: Buffer[] };
-type Pass = { rowBytes: number; rows: number };
+type Pass = { columns: number; rowBytes: number; rows: number };
 
 const colorModes: Record<number, { channels: number; depths: number[] }> = {
   0: { channels: 1, depths: [1, 2, 4, 8, 16] },
@@ -16,41 +16,92 @@ const adam7 = [
   [0, 2, 2, 4], [1, 0, 2, 2], [0, 1, 1, 2],
 ];
 
-async function completeImage(image: Image, bitsPerPixel: number, interlaced: boolean) {
+function paeth(left: number, above: number, upperLeft: number) {
+  const prediction = left + above - upperLeft;
+  const toLeft = Math.abs(prediction - left);
+  const toAbove = Math.abs(prediction - above);
+  const toUpperLeft = Math.abs(prediction - upperLeft);
+  if (toLeft <= toAbove && toLeft <= toUpperLeft) return left;
+  return toAbove <= toUpperLeft ? above : upperLeft;
+}
+
+async function completeImage(image: Image, bitsPerPixel: number, interlaced: boolean, paletteSize: number) {
   const passes: Pass[] = [];
   for (const [x, y, dx, dy] of interlaced ? adam7 : [[0, 0, 1, 1]]) {
     const columns = Math.ceil((image.width - x) / dx);
     const rows = Math.ceil((image.height - y) / dy);
-    if (columns > 0 && rows > 0) passes.push({ rowBytes: 1 + Math.ceil(columns * bitsPerPixel / 8), rows });
+    if (columns > 0 && rows > 0) passes.push({ columns, rowBytes: Math.ceil(columns * bitsPerPixel / 8), rows });
   }
 
   const compressedSize = image.data.reduce((size, chunk) => size + chunk.length, 0);
-  const expectedSize = passes.reduce((size, pass) => size + pass.rowBytes * pass.rows, 0);
+  const expectedSize = passes.reduce((size, pass) => size + (1 + pass.rowBytes) * pass.rows, 0);
   // A DEFLATE length/distance pair emits at most 258 bytes using at least two bits.
   if (expectedSize > compressedSize * 1032) return false;
 
   const inflater = Readable.from(image.data).pipe(createInflate());
   let passIndex = 0;
-  let nextFilter = 0;
-  let rows = 0;
-  let offset = 0;
+  let row = 0;
+  let column = 0;
+  let filter = -1;
+  let left = 0;
+  let upperLeft = 0;
+  let previousRow: Buffer | undefined;
+  let inflatedSize = 0;
+  const checkPalette = paletteSize > 0 && paletteSize < 2 ** bitsPerPixel;
+  const indicesPerByte = 8 / bitsPerPixel;
+  const indexMask = (1 << bitsPerPixel) - 1;
   try {
-    // Check the filtered scanlines as they arrive, without allocating a decoded raster.
+    // PNG filters act on packed bytes. One row per pass is enough to undo
+    // the filters, then check the actual indices without reading padding bits.
     for await (const chunk of inflater) {
-      const end = offset + chunk.length;
-      if (end > expectedSize) return false;
-      while (nextFilter < end) {
-        if (chunk[nextFilter - offset] > 4) return false;
+      inflatedSize += chunk.length;
+      if (inflatedSize > expectedSize) return false;
+      let offset = 0;
+      while (offset < chunk.length) {
         const pass = passes[passIndex];
-        nextFilter += pass.rowBytes;
-        if (++rows === pass.rows) {
-          passIndex++;
-          rows = 0;
+        if (filter === -1) {
+          filter = chunk[offset++];
+          if (filter > 4) return false;
+          left = upperLeft = 0;
+          if (checkPalette && pass.rows > 1 && !previousRow) previousRow = Buffer.alloc(pass.rowBytes);
+        }
+        const end = Math.min(chunk.length, offset + pass.rowBytes - column);
+        if (checkPalette) {
+          for (let byte = offset; byte < end; byte++, column++) {
+            const above = previousRow?.[column] ?? 0;
+            let decoded = chunk[byte];
+            switch (filter) {
+              case 1: decoded += left; break;
+              case 2: decoded += above; break;
+              case 3: decoded += (left + above) >> 1; break;
+              case 4: decoded += paeth(left, above, upperLeft); break;
+            }
+            decoded &= 255;
+            if (previousRow) previousRow[column] = decoded;
+            left = decoded;
+            upperLeft = above;
+            const pixels = Math.min(indicesPerByte, pass.columns - column * indicesPerByte);
+            for (let pixel = 0; pixel < pixels; pixel++) {
+              const index = (decoded >> (8 - (pixel + 1) * bitsPerPixel)) & indexMask;
+              if (index >= paletteSize) return false;
+            }
+          }
+        } else {
+          column += end - offset;
+        }
+        offset = end;
+        if (column === pass.rowBytes) {
+          column = 0;
+          filter = -1;
+          if (++row === pass.rows) {
+            passIndex++;
+            row = 0;
+            previousRow = undefined;
+          }
         }
       }
-      offset = end;
     }
-    return offset === expectedSize && inflater.bytesWritten === compressedSize;
+    return inflatedSize === expectedSize && inflater.bytesWritten === compressedSize;
   } catch {
     return false;
   }
@@ -69,7 +120,7 @@ export async function completePng(bytes: Buffer) {
 
   const primary: Image = { width, height, data: [] };
   const images = [primary];
-  let palette = false;
+  let paletteSize = 0;
   let frames = 0;
   let frameCount = 0;
   let sequence = 0;
@@ -91,9 +142,9 @@ export async function completePng(bytes: Buffer) {
         if (previous) return false;
         break;
       case "PLTE":
-        if (palette || primary.data.length || color === 0 || color === 4 ||
+        if (paletteSize || primary.data.length || color === 0 || color === 4 ||
             !size || size % 3 || size / 3 > (color === 3 ? 2 ** depth : 256)) return false;
-        palette = true;
+        paletteSize = size / 3;
         break;
       case "acTL":
         if (frames || primary.data.length || size !== 8) return false;
@@ -119,7 +170,7 @@ export async function completePng(bytes: Buffer) {
       }
       case "IDAT":
         if (image !== primary || (primary.data.length && previous !== "IDAT") ||
-            (color === 3 && !palette)) return false;
+            (color === 3 && !paletteSize)) return false;
         primary.data.push(data);
         break;
       case "fdAT":
@@ -129,7 +180,7 @@ export async function completePng(bytes: Buffer) {
       case "IEND":
         if (size || offset !== bytes.length || !primary.data.length || frames !== frameCount) return false;
         for (const frame of images) {
-          if (!await completeImage(frame, depth * mode.channels, interlace === 1)) return false;
+          if (!await completeImage(frame, depth * mode.channels, interlace === 1, color === 3 ? paletteSize : 0)) return false;
         }
         return true;
       default:

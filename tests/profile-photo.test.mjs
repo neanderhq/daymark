@@ -16,18 +16,22 @@ function chunk(type, data = Buffer.alloc(0)) {
   return result;
 }
 
-function grayscalePng(width, height, scanlines, ...animationChunks) {
+const palette = Buffer.from([0, 0, 0, 255, 255, 255]);
+
+function png(width, height, scanlines, { depth = 8, indexed = false, interlaced = false } = {}) {
   const header = Buffer.alloc(13);
   header.writeUInt32BE(width);
   header.writeUInt32BE(height, 4);
-  header[8] = 8;
+  header[8] = depth;
+  header[9] = indexed ? 3 : 0;
+  header[12] = interlaced ? 1 : 0;
   return Buffer.concat([
-    pngSignature, chunk('IHDR', header), chunk('IDAT', deflateSync(scanlines)),
-    ...animationChunks, chunk('IEND'),
+    pngSignature, chunk('IHDR', header), ...(indexed ? [chunk('PLTE', palette)] : []),
+    chunk('IDAT', deflateSync(scanlines)), chunk('IEND'),
   ]);
 }
 
-function animation(secondFrameRows, includeDefault) {
+function animation(secondFrameRows, includeDefault, indexed = false) {
   const control = Buffer.alloc(8);
   control.writeUInt32BE(2);
   const frame = (sequence) => {
@@ -44,8 +48,8 @@ function animation(secondFrameRows, includeDefault) {
     prefix.writeUInt32BE(sequence);
     return chunk('fdAT', Buffer.concat([prefix, deflateSync(rows)]));
   };
-  const firstFrameRows = Buffer.from([0, 80, 0, 160]);
-  const primary = grayscalePng(1, 2, firstFrameRows);
+  const firstFrameRows = Buffer.from(indexed ? [0, 1, 2, 0] : [0, 80, 0, 160]);
+  const primary = png(1, 2, firstFrameRows, { indexed });
   return Buffer.concat([
     primary.subarray(0, 33), chunk('acTL', control),
     ...(includeDefault ? [frame(0)] : []),
@@ -53,6 +57,56 @@ function animation(secondFrameRows, includeDefault) {
     ...(includeDefault ? [] : [frame(0), frameData(1, firstFrameRows)]),
     frame(includeDefault ? 1 : 2), frameData(includeDefault ? 2 : 3, secondFrameRows), chunk('IEND'),
   ]);
+}
+
+function largeJpeg() {
+  const dimension = 16_384;
+  const segment = (marker, data) => {
+    const header = Buffer.from([0xff, marker, 0, 0]);
+    header.writeUInt16BE(data.length + 2, 2);
+    return Buffer.concat([header, data]);
+  };
+  const frame = Buffer.from([8, 0, 0, 0, 0, 1, 1, 0x11, 0]);
+  frame.writeUInt16BE(dimension, 1);
+  frame.writeUInt16BE(dimension, 3);
+  const table = (id) => Buffer.from([id, 1, ...Array(15).fill(0), 0]);
+  // One 0 bit for DC and one 0 bit for end-of-block per 8x8 block.
+  return Buffer.concat([
+    Buffer.from([0xff, 0xd8]),
+    segment(0xdb, Buffer.concat([Buffer.from([0]), Buffer.alloc(64, 1)])),
+    segment(0xc0, frame),
+    segment(0xc4, Buffer.concat([table(0), table(0x10)])),
+    segment(0xda, Buffer.from([1, 1, 0, 0, 63, 0])),
+    Buffer.alloc((dimension / 8) ** 2 / 4),
+    Buffer.from([0xff, 0xd9]),
+  ]);
+}
+
+function webpChunk(type, data) {
+  const result = Buffer.alloc(8 + data.length + (data.length % 2));
+  result.write(type, 'ascii');
+  result.writeUInt32LE(data.length, 4);
+  data.copy(result, 8);
+  return result;
+}
+
+function webp(...chunks) {
+  return webpChunk('RIFF', Buffer.concat([Buffer.from('WEBP'), ...chunks]));
+}
+
+function animatedWebp(size, first, second) {
+  const extended = Buffer.alloc(10);
+  extended[0] = 2;
+  extended.writeUIntLE(size - 1, 4, 3);
+  extended.writeUIntLE(size - 1, 7, 3);
+  const frame = Buffer.alloc(16);
+  frame.writeUIntLE(size - 1, 6, 3);
+  frame.writeUIntLE(size - 1, 9, 3);
+  frame.writeUIntLE(100, 12, 3);
+  return webp(
+    webpChunk('VP8X', extended), webpChunk('ANIM', Buffer.alloc(6)),
+    ...[first, second].map((image) => webpChunk('ANMF', Buffer.concat([frame, image]))),
+  );
 }
 
 test('profile photo validation preserves the saved image and profile on rejected uploads', async (t) => {
@@ -128,10 +182,10 @@ test('profile photo validation preserves the saved image and profile on rejected
     assert.equal(profileWrites.length, count);
   }
 
-  const original = grayscalePng(1, 2, Buffer.from([0, 90, 0, 120]));
+  const original = png(1, 2, Buffer.from([0, 90, 0, 120]));
   await accept(original, 'image/png');
   await reject(pngSignature);
-  await reject(grayscalePng(1, 2, Buffer.from([0, 50])));
+  await reject(png(1, 2, Buffer.from([0, 50])));
   await reject(Buffer.from('<svg/>'));
   await reject(Buffer.alloc(maximumPhotoBytes + 1), 413);
   await reject(original, 401, false);
@@ -142,17 +196,70 @@ test('profile photo validation preserves the saved image and profile on rejected
     await accept(complete, 'image/png');
     await reject(animation(Buffer.from([0, 40]), includeDefault));
     await assertStored(complete, 'image/png');
+
+    const indexed = animation(Buffer.from([0, 1, 2, 0]), includeDefault, true);
+    await accept(indexed, 'image/png');
+    await reject(animation(Buffer.from([0, 1, 2, 1]), includeDefault, true));
+    await assertStored(indexed, 'image/png');
   }
 
-  const large = grayscalePng(4097, 4096, Buffer.alloc((4097 + 1) * 4096));
+  const indexedRows = Buffer.from([0, 1, 1, 1, 1, 1, 0, 0, 2, 0, 0, 0, 3, 1, 0, 0, 4, 0, 0, 0]);
+  const indexed = png(3, 5, indexedRows, { indexed: true });
+  await accept(indexed, 'image/png');
+  indexedRows[17] = 1;
+  await reject(png(3, 5, indexedRows, { indexed: true }));
+  await assertStored(indexed, 'image/png');
+
+  // Four nonempty Adam7 passes. Padding bits beyond the last index are ignored.
+  const packed = Buffer.from([0, 0x3f, 0, 0x7f, 0, 0x3f, 0, 0x1f]);
+  const adam7 = { indexed: true, interlaced: true, depth: 2 };
+  const interlaced = png(5, 1, packed, adam7);
+  await accept(interlaced, 'image/png');
+  packed[7] = 0x2f;
+  await reject(png(5, 1, packed, adam7));
+  await assertStored(interlaced, 'image/png');
+
+  const large = png(4097, 4096, Buffer.alloc((4097 + 1) * 4096));
   await accept(large, 'image/png');
 
   const pixels = sharp({ create: { width: 9, height: 9, channels: 3, background: 'red' } });
   await accept(await pixels.clone().png({ progressive: true }).toBuffer(), 'image/png');
-  for (const format of ['jpeg', 'webp']) {
-    const bytes = await pixels.clone().toFormat(format).toBuffer();
-    await accept(bytes, 'image/' + format);
-    await reject(bytes.subarray(0, 16));
-    await assertStored(bytes, 'image/' + format);
-  }
+  const jpeg = await pixels.clone().jpeg().toBuffer();
+  await accept(jpeg, 'image/jpeg');
+  await reject(jpeg.subarray(0, 16));
+  const scan = jpeg.indexOf(Buffer.from([0xff, 0xda])) + 2;
+  const scanStart = scan + jpeg.readUInt16BE(scan);
+  const incompleteJpeg = Buffer.concat([jpeg.subarray(0, scanStart + 1), jpeg.subarray(-2)]);
+  assert.equal((await sharp(incompleteJpeg).metadata()).format, 'jpeg');
+  await reject(incompleteJpeg);
+  await assertStored(jpeg, 'image/jpeg');
+
+  const hugeJpeg = largeJpeg();
+  const { width, height } = await sharp(hugeJpeg, { limitInputPixels: 65_535 ** 2 }).metadata();
+  assert.ok(width * height > 268_402_689);
+  await accept(hugeJpeg, 'image/jpeg');
+  await reject(Buffer.concat([hugeJpeg.subarray(0, -1024), hugeJpeg.subarray(-2)]));
+  await assertStored(hugeJpeg, 'image/jpeg');
+
+  const size = 32;
+  const raw = { width: size, height: size, channels: 3 };
+  const rgb = Buffer.from(Array.from({ length: size ** 2 * 3 }, (_, i) => (i * 73 + (i >> 3)) % 256));
+  const staticWebp = await sharp(rgb, { raw }).webp({ lossless: true }).toBuffer();
+  assert.equal(staticWebp.toString('ascii', 12, 16), 'VP8L');
+  const lossless = staticWebp.subarray(20, 20 + staticWebp.readUInt32LE(16));
+  const incompleteFrame = webpChunk('VP8L', lossless.subarray(0, Math.floor(lossless.length / 2)));
+  const incompleteWebp = webp(incompleteFrame);
+  assert.equal((await sharp(incompleteWebp).metadata()).format, 'webp');
+  await accept(staticWebp, 'image/webp');
+  await reject(staticWebp.subarray(0, 16));
+  await reject(incompleteWebp);
+  await assertStored(staticWebp, 'image/webp');
+
+  const completeFrame = staticWebp.subarray(12);
+  const completeAnimation = animatedWebp(size, completeFrame, completeFrame);
+  const incompleteAnimation = animatedWebp(size, completeFrame, incompleteFrame);
+  assert.equal((await sharp(incompleteAnimation, { animated: true }).metadata()).pages, 2);
+  await accept(completeAnimation, 'image/webp');
+  await reject(incompleteAnimation);
+  await assertStored(completeAnimation, 'image/webp');
 });
