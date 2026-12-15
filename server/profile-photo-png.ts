@@ -2,7 +2,9 @@ import { Readable } from "node:stream";
 import { crc32, createInflate } from "node:zlib";
 
 type Image = { width: number; height: number; data: Buffer[] };
-type Pass = { columns: number; rowBytes: number; rows: number };
+type Pass = { columns: number; rowBytes: number; rows: number; edges?: Buffer };
+
+const paletteSliceBytes = 1024 * 1024;
 
 const colorModes: Record<number, { channels: number; depths: number[] }> = {
   0: { channels: 1, depths: [1, 2, 4, 8, 16] },
@@ -38,38 +40,67 @@ async function completeImage(image: Image, bitsPerPixel: number, interlaced: boo
   // A DEFLATE length/distance pair emits at most 258 bytes using at least two bits.
   if (expectedSize > compressedSize * 1032) return false;
 
-  const inflater = Readable.from(image.data).pipe(createInflate());
+  const checkPalette = paletteSize > 0 && paletteSize < 2 ** bitsPerPixel;
+  let widestRow = 0;
+  if (checkPalette) {
+    for (const pass of passes) {
+      if (pass.rows === 1) continue;
+      widestRow = Math.max(widestRow, pass.rowBytes);
+      if (pass.rowBytes > paletteSliceBytes) pass.edges = Buffer.alloc(pass.rows);
+    }
+  }
+  const previousRow = Buffer.alloc(Math.min(widestRow, paletteSliceBytes));
+  const checked = await completeScanlines(image.data, passes, expectedSize, compressedSize,
+    bitsPerPixel, checkPalette ? paletteSize : 0, previousRow);
+  if (checked !== null) return checked;
+
+  // Wide rows that depend on the row above need vertical slices. Replay the
+  // stream with one slice of the previous row and one boundary byte per row.
+  for (let start = 0; start < widestRow; start += paletteSliceBytes) {
+    if (!await completeScanlines(image.data, passes, expectedSize, compressedSize,
+      bitsPerPixel, checkPalette ? paletteSize : 0, previousRow, start)) return false;
+  }
+  return true;
+}
+
+async function completeScanlines(data: Buffer[], passes: Pass[], expectedSize: number, compressedSize: number,
+  bitsPerPixel: number, paletteSize: number, previousRow: Buffer, sliceStart?: number) {
+  const inflater = Readable.from(data).pipe(createInflate());
+  const start = sliceStart ?? 0;
   let passIndex = 0;
   let row = 0;
   let column = 0;
   let filter = -1;
   let left = 0;
   let upperLeft = 0;
-  let previousRow: Buffer | undefined;
+  let aboveEdge = 0;
   let inflatedSize = 0;
-  const checkPalette = paletteSize > 0 && paletteSize < 2 ** bitsPerPixel;
   const indicesPerByte = 8 / bitsPerPixel;
   const indexMask = (1 << bitsPerPixel) - 1;
   try {
-    // PNG filters act on packed bytes. One row per pass is enough to undo
-    // the filters, then check the actual indices without reading padding bits.
     for await (const chunk of inflater) {
       inflatedSize += chunk.length;
       if (inflatedSize > expectedSize) return false;
       let offset = 0;
       while (offset < chunk.length) {
         const pass = passes[passIndex];
+        const streamingRow = pass.rows === 1 || (sliceStart === undefined && pass.edges !== undefined);
+        const sliceEnd = streamingRow ? pass.rowBytes : Math.min(start + paletteSliceBytes, pass.rowBytes);
         if (filter === -1) {
           filter = chunk[offset++];
           if (filter > 4) return false;
-          left = upperLeft = 0;
-          if (checkPalette && pass.rows > 1 && !previousRow) previousRow = Buffer.alloc(pass.rowBytes);
+          if (streamingRow && row > 0 && filter > 1) return null;
+          left = start ? pass.edges?.[row] ?? 0 : 0;
+          upperLeft = aboveEdge;
+          aboveEdge = left;
         }
         const end = Math.min(chunk.length, offset + pass.rowBytes - column);
-        if (checkPalette) {
-          for (let byte = offset; byte < end; byte++, column++) {
-            const above = previousRow?.[column] ?? 0;
-            let decoded = chunk[byte];
+        if (paletteSize && (pass.rows > 1 || start === 0)) {
+          const firstColumn = Math.max(column, start);
+          const lastColumn = Math.min(column + end - offset, sliceEnd);
+          for (let x = firstColumn; x < lastColumn; x++) {
+            const above = !streamingRow && row > 0 ? previousRow[x - start] : 0;
+            let decoded = chunk[offset + x - column];
             switch (filter) {
               case 1: decoded += left; break;
               case 2: decoded += above; break;
@@ -77,26 +108,26 @@ async function completeImage(image: Image, bitsPerPixel: number, interlaced: boo
               case 4: decoded += paeth(left, above, upperLeft); break;
             }
             decoded &= 255;
-            if (previousRow) previousRow[column] = decoded;
+            if (!streamingRow && row + 1 < pass.rows) previousRow[x - start] = decoded;
             left = decoded;
             upperLeft = above;
-            const pixels = Math.min(indicesPerByte, pass.columns - column * indicesPerByte);
+            const pixels = Math.min(indicesPerByte, pass.columns - x * indicesPerByte);
             for (let pixel = 0; pixel < pixels; pixel++) {
               const index = (decoded >> (8 - (pixel + 1) * bitsPerPixel)) & indexMask;
               if (index >= paletteSize) return false;
             }
           }
-        } else {
-          column += end - offset;
         }
+        column += end - offset;
         offset = end;
         if (column === pass.rowBytes) {
+          if (!streamingRow && pass.edges && sliceEnd > start) pass.edges[row] = left;
           column = 0;
           filter = -1;
           if (++row === pass.rows) {
             passIndex++;
             row = 0;
-            previousRow = undefined;
+            aboveEdge = 0;
           }
         }
       }

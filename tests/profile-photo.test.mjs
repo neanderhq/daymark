@@ -94,9 +94,9 @@ function webp(...chunks) {
   return webpChunk('RIFF', Buffer.concat([Buffer.from('WEBP'), ...chunks]));
 }
 
-function animatedWebp(size, first, second) {
+function animatedWebp(size, frames, alpha = false) {
   const extended = Buffer.alloc(10);
-  extended[0] = 2;
+  extended[0] = alpha ? 0x12 : 0x02;
   extended.writeUIntLE(size - 1, 4, 3);
   extended.writeUIntLE(size - 1, 7, 3);
   const frame = Buffer.alloc(16);
@@ -105,7 +105,7 @@ function animatedWebp(size, first, second) {
   frame.writeUIntLE(100, 12, 3);
   return webp(
     webpChunk('VP8X', extended), webpChunk('ANIM', Buffer.alloc(6)),
-    ...[first, second].map((image) => webpChunk('ANMF', Buffer.concat([frame, image]))),
+    ...frames.map((image) => webpChunk('ANMF', Buffer.concat([frame, image]))),
   );
 }
 
@@ -219,6 +219,32 @@ test('profile photo validation preserves the saved image and profile on rejected
   await reject(png(5, 1, packed, adam7));
   await assertStored(interlaced, 'image/png');
 
+  const sliceBytes = 1024 * 1024;
+  const wideWidth = sliceBytes + 17;
+  const wideRows = Buffer.alloc(2 * (wideWidth + 1));
+  wideRows[0] = wideRows[1] = 1; // Sub, with index 1 throughout the first row.
+  wideRows[wideWidth + 1] = 4; // Paeth, with indices 0 then 1 across the slice boundary.
+  wideRows[wideWidth + 2] = 255;
+  const boundary = wideWidth + 2 + sliceBytes;
+  wideRows[boundary] = 1;
+  const wide = png(wideWidth, 2, wideRows, { indexed: true });
+  wideRows[boundary] = 2;
+  const invalidWide = png(wideWidth, 2, wideRows, { indexed: true });
+  const alloc = Buffer.alloc;
+  let largestAllocation = 0;
+  const allocation = t.mock.method(Buffer, 'alloc', (size, ...args) => {
+    largestAllocation = Math.max(largestAllocation, size);
+    return alloc(size, ...args);
+  });
+  try {
+    await accept(wide, 'image/png');
+    await reject(invalidWide);
+    await assertStored(wide, 'image/png');
+  } finally {
+    allocation.mock.restore();
+  }
+  assert.ok(largestAllocation <= sliceBytes, `Largest Buffer.alloc was ${largestAllocation} bytes`);
+
   const large = png(4097, 4096, Buffer.alloc((4097 + 1) * 4096));
   await accept(large, 'image/png');
 
@@ -256,10 +282,26 @@ test('profile photo validation preserves the saved image and profile on rejected
   await assertStored(staticWebp, 'image/webp');
 
   const completeFrame = staticWebp.subarray(12);
-  const completeAnimation = animatedWebp(size, completeFrame, completeFrame);
-  const incompleteAnimation = animatedWebp(size, completeFrame, incompleteFrame);
+  const completeAnimation = animatedWebp(size, [completeFrame, completeFrame]);
+  const incompleteAnimation = animatedWebp(size, [completeFrame, incompleteFrame]);
   assert.equal((await sharp(incompleteAnimation, { animated: true }).metadata()).pages, 2);
   await accept(completeAnimation, 'image/webp');
   await reject(incompleteAnimation);
   await assertStored(completeAnimation, 'image/webp');
+
+  const translucent = await sharp({
+    create: { width: size, height: size, channels: 4, background: '#ff000080' },
+  }).webp().toBuffer();
+  assert.equal(translucent.toString('ascii', 30, 34), 'ALPH');
+  const alphaFrame = translucent.subarray(30);
+  await accept(animatedWebp(size, [alphaFrame, alphaFrame], true), 'image/webp');
+
+  const frameSize = 2048;
+  const frameCount = 64;
+  const largeWebp = await sharp({
+    create: { width: frameSize, height: frameSize, channels: 3, background: 'red' },
+  }).webp().toBuffer();
+  assert.ok(frameSize ** 2 * frameCount > 268_402_689);
+  const largeAnimation = animatedWebp(frameSize, Array(frameCount).fill(largeWebp.subarray(12)));
+  await accept(largeAnimation, 'image/webp');
 });

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { Storage } from "@google-cloud/storage";
 import sharp from "sharp";
 import { completePng } from "./profile-photo-png";
+import { completeWebp } from "./profile-photo-webp";
 
 export const maximumPhotoBytes = 2 * 1024 * 1024;
 const sharpDefaultPixelLimit = 268_402_689;
@@ -19,15 +20,14 @@ export async function validatedPhotoContentType(bytes: Buffer): Promise<string |
   if (!type) return null;
   if (type === "image/png") return await completePng(bytes) ? type : null;
   try {
-    const jpeg = type === "image/jpeg";
+    if (type === "image/webp") return await completeWebp(bytes) ? type : null;
     const image = sharp(bytes, {
-      animated: !jpeg,
       failOn: "warning",
-      limitInputPixels: jpeg ? maximumJpegPixels : sharpDefaultPixelLimit,
+      limitInputPixels: maximumJpegPixels,
     });
     const { format, width, height } = await image.metadata();
     if (`image/${format}` !== type || !width || !height) return null;
-    if (jpeg && width * height > sharpDefaultPixelLimit) {
+    if (width * height > sharpDefaultPixelLimit) {
       // Decode with libjpeg's scaled loading and a one-pixel output. Keep
       // strict decoder warnings and store the original JPEG bytes on success.
       await image.resize(1, 1, { fit: "fill", fastShrinkOnLoad: true }).raw().toBuffer();
