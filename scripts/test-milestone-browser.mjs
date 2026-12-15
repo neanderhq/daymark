@@ -459,6 +459,29 @@ try {
     await db.query("UPDATE verification SET expires_at=now()-interval '1 second' WHERE id=$1", [unusedCodeId]);
     assert.deepEqual(await data(await visitor.post(path + '/vote', { data: { ...unused, code: unusedCode } }), 403), denied);
     assert.deepEqual(await votes(), [{ email: recipient }]);
+
+    // This isolated app receives synthetic forwarding chains in place of the managed ingress.
+    const requestFrom = (address, forwardedFor) => visitor.post(path + '/vote/request', {
+      headers: { ...originHeader, 'x-forwarded-for': forwardedFor }, data: { email: address },
+    });
+    const sameNetwork = Array.from({ length: 11 }, (_, index) => ({
+      address: email(`requester-${index}`),
+      forwardedFor: `192.0.2.${index + 1}, 2001:db8:1:2::${index + 1}`,
+    }));
+    const assertAccepted = async ({ address, forwardedFor }) => {
+      assert.deepEqual(await data(await requestFrom(address, forwardedFor), 202), requested);
+    };
+    for (const fixture of sameNetwork.slice(0, 9)) await assertAccepted(fixture);
+    await Promise.all(sameNetwork.slice(9).map(assertAccepted));
+    const inbox = (address) => [...provider.state.deliveries.values()].find(({ payload }) => payload.to[0] === address);
+    assert.equal(sameNetwork.filter(({ address }) => inbox(address)).length, 10,
+      'Concurrent requests share the admission limit for one requester network');
+
+    const separateVoter = email('separate-requester');
+    await assertAccepted({ address: separateVoter, forwardedFor: '2001:db8:1:3::1' });
+    assert.match(inbox(separateVoter)?.payload.text ?? '', /^[A-Za-z0-9_-]{22}$/m,
+      'A separate requester still receives a confirmation code');
+    assert.deepEqual(await votes(), [{ email: recipient }]);
   });
 
   await check('multiple-reusable-booking-pages-access', async () => {

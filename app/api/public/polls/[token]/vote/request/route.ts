@@ -11,6 +11,8 @@ export async function POST(request: Request, context: RouteContext) {
     return Response.json({ error: "Request origin rejected." }, { status: 403 });
   }
 
-  const { status, error } = await requestPollVoteCode(token, await readJsonBody(request));
+  const { status, error } = await requestPollVoteCode(
+    token, await readJsonBody(request), request.headers.get("x-forwarded-for"),
+  );
   return Response.json(error ? { error } : { ok: true }, { status });
 }

@@ -1,5 +1,6 @@
 import { and, asc, count, desc, eq, gt, gte, inArray, like, lte } from "drizzle-orm";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
+import { isIP } from "node:net";
 
 import { verification } from "./auth-schema";
 import { bookingEmailConfigured } from "./booking-email";
@@ -30,6 +31,7 @@ const voteVerificationPrefix = "daymark.poll-vote:";
 const voteCodeLifetime = 15 * 60_000;
 const voteEmailCooldown = 2 * 60_000;
 const voteEmailLimit = 100;
+const voteRequesterLimit = 10;
 
 export class PollNotFoundError extends Error {
   constructor() {
@@ -376,10 +378,35 @@ function voteCodeRecipient(scope: string, email: string) {
   return scope + createHash("sha256").update(email).digest("hex");
 }
 
-export async function requestPollVoteCode(token: string, body: unknown) {
+function voteRequesterNetwork(forwardedFor: string | null) {
+  // Daymark's Cloud Run ingress appends the peer address after any supplied entries.
+  const address = forwardedFor?.split(",").at(-1)?.trim() ?? "";
+  const family = isIP(address);
+  if (family === 4) return address;
+  if (family !== 6 || address.includes("%")) return "unknown";
+
+  const canonical = new URL(`http://[${address}]`).hostname.slice(1, -1);
+  const mapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(canonical);
+  if (mapped) {
+    const bytes = Buffer.from(mapped.slice(1).map((part) => part.padStart(4, "0")).join(""), "hex");
+    return [...bytes].join(".");
+  }
+  // Group IPv6 privacy addresses on the same /64.
+  const [head, tail] = canonical.split("::");
+  const leading = head ? head.split(":") : [];
+  const trailing = tail ? tail.split(":") : [];
+  const expanded = tail === undefined
+    ? leading
+    : [...leading, ...Array<string>(8 - leading.length - trailing.length).fill("0"), ...trailing];
+  return expanded.slice(0, 4).join(":");
+}
+
+export async function requestPollVoteCode(token: string, body: unknown, forwardedFor: string | null) {
   const email = isRecord(body) && Object.keys(body).length === 1 ? normalizeEmail(body.email) : null;
   if (email === null) return { status: 400, error: invalidEmailMessage };
-  if (!bookingEmailConfigured()) return { status: 503, error: voteEmailUnavailableMessage };
+  const secret = process.env.DAYMARK_APP_SECRET;
+  if (!bookingEmailConfigured() || !secret) return { status: 503, error: voteEmailUnavailableMessage };
+  const requester = voteRequesterNetwork(forwardedFor);
   const code = randomBytes(16).toString("base64url");
 
   const result = await getDb().transaction(async (transaction) => {
@@ -390,6 +417,13 @@ export async function requestPollVoteCode(token: string, body: unknown) {
     const now = new Date();
     const scope = voteCodeScope(record.id);
     const identifier = voteCodeRecipient(scope, email);
+    // Keep requester records outside the poll's delivery count and ballot-proof lookup.
+    const requesterIdentifier = voteVerificationPrefix + "requester:" + createHmac("sha256", secret)
+      .update(scope + requester).digest("hex");
+    const [requesterUsage] = await transaction.select({ total: count() }).from(verification)
+      .where(and(eq(verification.identifier, requesterIdentifier), gt(verification.expiresAt, now)));
+    if (requesterUsage.total >= voteRequesterLimit) return { status: 202, send: false };
+
     const [recent] = await transaction.select({ id: verification.id }).from(verification)
       .where(and(eq(verification.identifier, identifier),
         gte(verification.createdAt, new Date(now.getTime() - voteEmailCooldown)))).limit(1);
@@ -402,10 +436,12 @@ export async function requestPollVoteCode(token: string, body: unknown) {
       .where(and(like(verification.identifier, voteVerificationPrefix + "%"), lte(verification.expiresAt, now)))
       .limit(100).for("update", { skipLocked: true });
     await transaction.delete(verification).where(inArray(verification.id, expired));
-    await transaction.insert(verification).values({
-      id: voteCodeId(code), identifier, value: "pending",
-      createdAt: now, expiresAt: new Date(now.getTime() + voteCodeLifetime),
-    });
+    const id = voteCodeId(code);
+    const expiresAt = new Date(now.getTime() + voteCodeLifetime);
+    await transaction.insert(verification).values([
+      { id, identifier, value: "pending", createdAt: now, expiresAt },
+      { id: id + ":requester", identifier: requesterIdentifier, value: "request", createdAt: now, expiresAt },
+    ]);
     return { status: 202, send: true };
   });
 
@@ -413,7 +449,7 @@ export async function requestPollVoteCode(token: string, body: unknown) {
   return result;
 }
 
-export async function submitPollVote(token: string, body: unknown) {
+export async function submitPollVote(token: string, body: unknown): Promise<{ status: number; error?: string }> {
   const invalid = { status: 403, error: invalidVoteCodeMessage };
   if (!isRecord(body)) return invalid;
   const { code, ...input } = body;
