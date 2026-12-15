@@ -171,12 +171,19 @@ await data(await app('/api/public/availability?' + seed), 200, 'Read the seeded 
 const host = await createHostInbox();
 try {
   const userId = await signIn(host);
-  const photo = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+Kv9kAAAAASUVORK5CYII=', 'base64');
-  await data(await app('/api/profile/photo', 'POST', photo, true), 201, 'Write the test photo to GCS');
-  const fetched = await app('/api/profile/photo', 'GET', undefined, true);
+  const photoPath = '/api/profile/photo';
+  const photo = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=', 'base64');
+  const saved = await data(await app(photoPath, 'POST', photo, true), 201, 'Write the test photo to GCS');
+  await data(await app(photoPath, 'POST', photo.subarray(0, 45), true), 400, 'Reject the incomplete replacement');
+  const fetched = await app(photoPath, 'GET', undefined, true);
   assert.equal(fetched.status, 200, 'Read the staged bucket object');
+  assert.equal(fetched.headers.get('content-type'), 'image/png');
   assert.deepEqual(Buffer.from(await fetched.arrayBuffer()), photo);
-  assert.equal((await app('/api/profile/photo')).status, 401);
+  assert.match(saved.url, /^\/api\/profile\/photo\?v=\d+$/);
+  const settings = await app('/settings', 'GET', undefined, true);
+  assert.equal(settings.status, 200, 'Read the saved profile settings');
+  assert.ok((await settings.text()).includes(`src="${saved.url}"`), 'Keep the saved profile photo URL');
+  assert.equal((await app(photoPath)).status, 401);
 
   const title = 'Daymark certification ' + randomUUID();
   const slug = 'staging-certification';
