@@ -24,6 +24,7 @@ export async function GET(_request: Request, context: RouteContext) {
       name: vote.name,
       optionIds: vote.optionIds,
     })),
+    votesTruncated: publicPoll.votesTruncated,
     booking: publicPoll.booking
       ? {
           startUtc: publicPoll.booking.startUtc.toISOString(),

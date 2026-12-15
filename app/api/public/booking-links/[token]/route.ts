@@ -14,7 +14,8 @@ import {
   bookingLinkTokenPattern,
   getPublicBookingLink,
 } from "../../../../../server/booking-links";
-import { getQuestions, hasOnlyKeys, readJsonBody } from "../../../../../server/scheduling";
+import { publicJsonLimits, readPublicJsonBody } from "../../../../../server/public-json-body";
+import { getQuestions, hasOnlyKeys } from "../../../../../server/scheduling";
 import { getAvailabilityRules } from "../../../../../server/slots";
 
 type RouteContext = { params: Promise<{ token: string }> };
@@ -72,7 +73,8 @@ export async function POST(request: Request, context: RouteContext) {
     return Response.json({ error: "This link is no longer available" }, { status: 404 });
   }
 
-  const body = await readJsonBody(request);
+  const body = await readPublicJsonBody(request, publicJsonLimits.booking);
+  if (body instanceof Response) return body;
   const allowedKeys = ["name", "email", "timezone", "startUtc", "answers"];
   if (!body || !hasOnlyKeys(body, allowedKeys)) {
     return Response.json({ error: invalidBookingDetailsMessage }, { status: 400 });

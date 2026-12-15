@@ -1,14 +1,14 @@
 import { and, eq, gt, isNotNull } from "drizzle-orm";
 
-import { availabilityDates, availabilityPayload } from "../../../../server/calendar-availability";
+import { availabilityDates } from "../../../../server/calendar-availability";
 import { getAuth } from "../../../../server/auth";
-import { calendarErrorResponse, googleBusyForDates } from "../../../../server/google-calendar";
+import { calendarErrorResponse } from "../../../../server/google-calendar";
 import { getDb } from "../../../../server/db";
 import { invalidSlugMessage, invalidTimezoneMessage, normalizeSlug } from "../../../../server/profile-validation";
 import { getPublicEvent, retiredUsernameMessage } from "../../../../server/public-usernames";
-import { getAvailableSlots } from "../../../../server/slots";
+import { publicAvailability } from "../../../../server/public-availability";
 import { booking, user } from "../../../../server/schema";
-import { createZonedWallCalendar, isIanaTimezone } from "../../../../server/timezone";
+import { isIanaTimezone } from "../../../../server/timezone";
 
 export async function GET(request: Request) {
   const query = new URL(request.url).searchParams;
@@ -75,19 +75,16 @@ export async function GET(request: Request) {
   }
 
   try {
-    const busyTimes = await googleBusyForDates(hostId, dates);
-    const hostCalendar = createZonedWallCalendar(hostTimezone);
-    const payload = await availabilityPayload(dates, query.has("month"), date => getAvailableSlots({
+    const payload = await publicAvailability({
       hostId,
       hostTimezone,
-      hostCalendar,
       durationMinutes,
-      date,
+      dates,
       timezone,
+      month: query.has("month"),
       excludeBookingId,
       applySchedulingLimits: !isPollReschedule,
-      busyTimes,
-    }));
+    });
     return Response.json(payload);
   } catch (error) {
     const response = calendarErrorResponse(error);

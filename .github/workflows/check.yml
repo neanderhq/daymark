@@ -45,6 +45,31 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Check, test and build the app
         run: pnpm run verify
+      - name: Verify poll ballot database work
+        env:
+          DAYMARK_APP_URL: http://127.0.0.1:8080
+          DAYMARK_APP_SECRET: template-ci-only-daymark-DAYMARK_APP_SECRET-32-characters
+        run: |
+          postgres=$(docker run --detach --rm --publish 127.0.0.1::5432 \
+            --env POSTGRES_USER=template --env POSTGRES_PASSWORD=template_ci_only \
+            --env POSTGRES_DB=template_check postgres:16-alpine \
+            -c logging_collector=on -c log_destination=jsonlog \
+            -c session_preload_libraries=auto_explain -c auto_explain.log_min_duration=0 \
+            -c auto_explain.log_analyze=on -c auto_explain.log_timing=off \
+            -c auto_explain.log_format=json -c auto_explain.log_nested_statements=on)
+          trap 'docker stop "$postgres" >/dev/null' EXIT
+          for attempt in {1..30}; do
+            if docker exec "$postgres" pg_isready -h 127.0.0.1 -U template -d template_check; then
+              break
+            fi
+            sleep 1
+          done
+          docker exec "$postgres" pg_isready -h 127.0.0.1 -U template -d template_check
+          endpoint=$(docker port "$postgres" 5432/tcp)
+          export DATABASE_URL="postgresql://template:template_ci_only@$endpoint/template_check"
+          export NEANDER_TEMPLATE_TEST_DATABASE_URL="$DATABASE_URL"
+          node .neander/migrate.mjs
+          node scripts/test-poll-ballot-budget.mjs
   production:
     name: Runtime security
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'

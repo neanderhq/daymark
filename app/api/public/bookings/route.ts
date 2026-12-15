@@ -13,7 +13,8 @@ import { getDb } from "../../../../server/db";
 import { normalizeSlug } from "../../../../server/profile-validation";
 import { RetiredPublicBookingLinkError, StalePublicBookingDetailsError } from "../../../../server/public-booking-identity";
 import { getPublicEvent, retiredUsernameMessage } from "../../../../server/public-usernames";
-import { getQuestions, hasOnlyKeys, readJsonBody } from "../../../../server/scheduling";
+import { publicJsonLimits, readPublicJsonBody } from "../../../../server/public-json-body";
+import { getQuestions, hasOnlyKeys } from "../../../../server/scheduling";
 import { getAvailableSlots } from "../../../../server/slots";
 import { booking } from "../../../../server/schema";
 import { getDateInTimezone } from "../../../../server/timezone";
@@ -21,7 +22,8 @@ import { getDateInTimezone } from "../../../../server/timezone";
 const allowedKeys = ["username", "eventSlug", "startUtc", "timezone", "name", "email", "answers"];
 
 export async function POST(request: Request) {
-  const body = await readJsonBody(request);
+  const body = await readPublicJsonBody(request, publicJsonLimits.booking);
+  if (body instanceof Response) return body;
   if (!body || !hasOnlyKeys(body, allowedKeys)) {
     return Response.json({ error: invalidBookingDetailsMessage }, { status: 400 });
   }

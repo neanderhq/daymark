@@ -57,19 +57,16 @@ async function app(path, method = 'GET', body, authenticated = false) {
 async function signIn() {
   const config = await data(await app('/api/auth/managed'), 200, 'Read the active Firebase binding');
   assert.ok(config.projectId && config.tenantId && config.apiKey && !config.emulatorUrl, 'Require native Identity Platform');
-  const send = (action) => web(
+  const send = (action, fields) => web(
     'https://identitytoolkit.googleapis.com/v1/accounts:' + action + '?key=' + encodeURIComponent(config.apiKey),
     { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email, password, tenantId: config.tenantId, returnSecureToken: true }) },
+      body: JSON.stringify({ ...fields, tenantId: config.tenantId }) },
   );
-  let response = await send('signInWithPassword');
-  if (response.status === 400) {
-    const error = await response.json();
-    assert.ok(['EMAIL_NOT_FOUND', 'INVALID_LOGIN_CREDENTIALS'].includes(error.error?.message),
-      'Live fixture sign-in failed');
-    response = await send('signUp');
-  }
-  const native = await data(response, 200, 'Authenticate the test account with native Firebase');
+  const native = await data(await send('signInWithPassword', { email, password, returnSecureToken: true }),
+    200, 'Sign in with the pre-provisioned staging host in the active tenant');
+  const account = await data(await send('lookup', { idToken: native.idToken }), 200, 'Read the staging host account');
+  assert.ok(account.users?.some(user => user.localId === native.localId && user.emailVerified === true),
+    'The staging host fixture must have a verified email in the active tenant');
   const session = await app('/api/auth/managed', 'POST', {
     idToken: native.idToken, name: 'Daymark staging certification', timezone: 'UTC',
   });

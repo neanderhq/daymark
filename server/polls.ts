@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 
 import { createBooking } from "./bookings";
 import { getDb } from "./db";
+import { getPollBallots, maxPollBallots } from "./poll-ballots";
 import { invalidEmailMessage, normalizeEmail, normalizeUserName } from "./profile-validation";
 import { isUniqueViolation } from "./scheduling";
 import {
@@ -21,6 +22,7 @@ import { isIanaTimezone } from "./timezone";
 export const pollNotFoundMessage = "Poll not found.";
 export const invalidPollDetailsMessage = "Enter valid poll details.";
 export const invalidOptionIdsMessage = "Choose at least one proposed time.";
+const pollBallotLimitMessage = "This poll has reached its voting limit.";
 export const alreadyVotedMessage = "This email address has already voted in this poll.";
 
 export class PollNotFoundError extends Error {
@@ -286,40 +288,34 @@ export async function getPublicPoll(token: string) {
     .from(pollOption)
     .where(eq(pollOption.pollId, record.id))
     .orderBy(asc(pollOption.startUtc));
-  let votes: { name: string; optionIds: string[] }[] = [];
-  if (record.showVotes) {
-    const voteRows = await getDb()
-      .select({ id: pollVote.id, name: pollVote.name })
-      .from(pollVote)
-      .where(eq(pollVote.pollId, record.id))
-      .orderBy(asc(pollVote.createdAt), asc(pollVote.id));
-    const optionRows =
-      voteRows.length > 0
-        ? await getDb()
-            .select({ voteId: pollVoteOption.voteId, optionId: pollVoteOption.optionId })
-            .from(pollVoteOption)
-            .where(
-              inArray(
-                pollVoteOption.voteId,
-                voteRows.map((vote) => vote.id),
-              ),
-            )
-            .orderBy(asc(pollVoteOption.optionId))
-        : [];
-    const optionIdsByVote = new Map<string, string[]>(voteRows.map((vote) => [vote.id, []]));
-    for (const row of optionRows) optionIdsByVote.get(row.voteId)?.push(row.optionId);
-    votes = voteRows.map((vote) => ({
-      name: vote.name,
-      optionIds: optionIdsByVote.get(vote.id) ?? [],
-    }));
-  }
+  const { ballots, votesTruncated } = record.showVotes
+    ? await getPollBallots(record.id)
+    : { ballots: [], votesTruncated: false };
+  const optionIdsByVote = await getOptionIdsByVote(ballots.map((vote) => vote.id));
+  const votes = ballots.map((vote) => ({
+    name: vote.name,
+    optionIds: optionIdsByVote.get(vote.id) ?? [],
+  }));
 
   const [bookingRecord] = await getDb()
     .select({ startUtc: booking.startUtc, status: booking.status })
     .from(booking)
     .where(eq(booking.pollId, record.id))
     .limit(1);
-  return { ...record, options, votes, booking: bookingRecord ?? null };
+  return { ...record, options, votes, votesTruncated, booking: bookingRecord ?? null };
+}
+
+async function getOptionIdsByVote(voteIds: string[]) {
+  const optionIdsByVote = new Map<string, string[]>(voteIds.map((id) => [id, []]));
+  if (voteIds.length === 0) return optionIdsByVote;
+
+  const rows = await getDb()
+    .select({ voteId: pollVoteOption.voteId, optionId: pollVoteOption.optionId })
+    .from(pollVoteOption)
+    .where(inArray(pollVoteOption.voteId, voteIds))
+    .orderBy(asc(pollVoteOption.optionId));
+  for (const row of rows) optionIdsByVote.get(row.voteId)?.push(row.optionId);
+  return optionIdsByVote;
 }
 
 export function validateVoteInput(body: unknown): Validated<PollVoteInput> {
@@ -390,6 +386,23 @@ export async function submitPollVote(token: string, body: unknown) {
         return { ok: false as const, error: "Voting for this poll has closed." };
       }
 
+      const [ballotAtLimit] = await transaction
+        .select({ email: pollVote.email })
+        .from(pollVote)
+        .where(eq(pollVote.pollId, lockedPoll.id))
+        .orderBy(asc(pollVote.email))
+        .offset(maxPollBallots - 1)
+        .limit(1);
+      if (ballotAtLimit) {
+        const [existingBallot] = await transaction
+          .select({ id: pollVote.id })
+          .from(pollVote)
+          .where(and(eq(pollVote.pollId, lockedPoll.id), eq(pollVote.email, validated.value.email)))
+          .limit(1);
+        if (existingBallot) throw new AlreadyVotedError();
+        return { ok: false as const, error: pollBallotLimitMessage };
+      }
+
       const voteId = crypto.randomUUID();
       await transaction.insert(pollVote).values({
         id: voteId,
@@ -436,32 +449,18 @@ export async function getPollResults(hostId: string, pollId: string) {
     .select({ startUtc: booking.startUtc, endUtc: booking.endUtc })
     .from(booking)
     .where(and(eq(booking.hostId, hostId), eq(booking.status, "active")));
-  const voterRows =
-    options.length > 0
-      ? await getDb()
-          .select({
-            optionId: pollVoteOption.optionId,
-            name: pollVote.name,
-            email: pollVote.email,
-          })
-          .from(pollVoteOption)
-          .innerJoin(pollVote, eq(pollVote.id, pollVoteOption.voteId))
-          .where(
-            inArray(
-              pollVoteOption.optionId,
-              options.map((option) => option.id),
-            ),
-          )
-          .orderBy(asc(pollVote.createdAt), asc(pollVote.id))
-      : [];
+  const { ballots, votesTruncated } = await getPollBallots(record.id);
+  const optionIdsByVote = await getOptionIdsByVote(ballots.map((vote) => vote.id));
   const votersByOption = new Map<string, { name: string; email: string }[]>(
     options.map((option) => [option.id, []]),
   );
-  for (const row of voterRows) {
-    votersByOption.get(row.optionId)?.push({ name: row.name, email: row.email });
+  for (const { id, name, email } of ballots) {
+    for (const optionId of optionIdsByVote.get(id) ?? []) {
+      votersByOption.get(optionId)?.push({ name, email });
+    }
   }
 
-  return options.map((option) => {
+  const results = options.map((option) => {
     const optionInterval = bufferedInterval(
       option.startUtc,
       new Date(option.startUtc.getTime() + record.durationMinutes * 60_000),
@@ -477,6 +476,7 @@ export async function getPollResults(hostId: string, pollId: string) {
       ),
     };
   });
+  return { results, votesTruncated };
 }
 
 export async function bookPollOption({
@@ -529,48 +529,18 @@ export async function bookPollOption({
     throw new Error(invalidPollDetailsMessage);
   }
 
-  const voterRows = await getDb()
-    .select({ name: pollVote.name, email: pollVote.email })
-    .from(pollVote)
-    .where(eq(pollVote.pollId, record.id))
-    .orderBy(asc(pollVote.createdAt), asc(pollVote.id));
-  const attendees: { name: string; email: string }[] = [];
-  const seenEmails = new Set<string>();
-  for (const voter of voterRows) {
-    const name = normalizeUserName(voter.name);
-    const email = normalizeEmail(voter.email);
-    if (name === null || email === null) throw new Error(invalidPollDetailsMessage);
-    if (!seenEmails.has(email)) {
-      seenEmails.add(email);
-      attendees.push({ name, email });
-    }
-  }
-  for (const attendee of extraAttendees ?? []) {
-    const name = normalizeUserName(attendee.name);
-    const email = normalizeEmail(attendee.email);
-    if (name === null || email === null) throw new Error(invalidPollDetailsMessage);
-    if (!seenEmails.has(email)) {
-      seenEmails.add(email);
-      attendees.push({ name, email });
-    }
-  }
-
-  const primary = attendees.shift() ?? {
-    name: normalizeUserName(host.name) ?? host.name,
-    email: normalizeEmail(host.email) ?? host.email,
-  };
   const endUtc = new Date(startUtc.getTime() + record.durationMinutes * 60_000);
   return createBooking({
     hostId,
     eventTypeId: event.id,
     startUtc,
     endUtc,
-    inviteeName: primary.name,
-    inviteeEmail: primary.email,
+    inviteeName: host.name,
+    inviteeEmail: host.email,
     inviteeTimezone: host.timezone,
     answers: [],
     durationMinutes: record.durationMinutes,
     pollId: record.id,
-    attendees,
+    attendees: extraAttendees,
   });
 }

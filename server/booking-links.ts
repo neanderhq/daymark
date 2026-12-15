@@ -11,7 +11,6 @@ import {
 import { getDb } from "./db";
 import { normalizeUserName } from "./profile-validation";
 import { booking, bookingLink, eventType, user } from "./schema";
-import { getDateInTimezone } from "./timezone";
 
 export const invalidBookingLinkDetailsMessage = "Enter valid booking link details.";
 export const bookingLinkTokenPattern = /^[A-Za-z0-9_-]{32}$/;
@@ -289,8 +288,4 @@ export async function getPublicBookingLink(token: string): Promise<PublicBooking
     eventTypeId: null,
     proposedStarts: record.proposedStarts,
   };
-}
-
-export function proposedStartsForDate(starts: Date[], date: string, timezone: string) {
-  return starts.filter((start) => getDateInTimezone(start, timezone) === date);
 }

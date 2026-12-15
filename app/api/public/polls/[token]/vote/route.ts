@@ -6,7 +6,7 @@ import {
   pollNotFoundMessage,
   submitPollVote,
 } from "../../../../../../server/polls";
-import { readJsonBody } from "../../../../../../server/scheduling";
+import { publicJsonLimits, readPublicJsonBody } from "../../../../../../server/public-json-body";
 
 type RouteContext = { params: Promise<{ token: string }> };
 
@@ -16,7 +16,8 @@ export async function POST(request: Request, context: RouteContext) {
   const { token } = await context.params;
   if (!pollTokenPattern.test(token)) return Response.json({ error: pollNotFoundMessage }, { status: 404 });
 
-  const body = await readJsonBody(request);
+  const body = await readPublicJsonBody(request, publicJsonLimits.vote);
+  if (body instanceof Response) return body;
   if (!body) return Response.json({ error: invalidPollDetailsMessage }, { status: 400 });
 
   try {

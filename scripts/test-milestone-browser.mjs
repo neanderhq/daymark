@@ -360,7 +360,7 @@ try {
     await migrate(drizzle(firstUseDb), { migrationsFolder: 'drizzle' });
     await startApp(firstUseUrl);
     await check('first-host-and-invitee', () => firstUseJourney({
-      browser, origin: origin.origin, database: firstUseDb, provider, restart, capture, fit, tabTo, dates, evidence,
+      browser, origin: origin.origin, database: firstUseDb, auth: authFixture.auth, provider, restart, capture, fit, tabTo, dates, evidence,
     }));
     await check('first-host-and-invitee-access', async () => {
       assert.equal(measurements.filter(({state}) => state.startsWith('first-use')).length, 7);

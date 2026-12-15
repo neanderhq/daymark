@@ -12,9 +12,9 @@ export async function GET(request: Request, context: RouteContext) {
   if (!session) return Response.json({ error: "Sign in to view poll results." }, { status: 401 });
 
   const { id } = await context.params;
-  const results = await getPollResults(session.user.id, id);
-  if (!results) return Response.json({ error: pollNotFoundMessage }, { status: 404 });
+  const pollResults = await getPollResults(session.user.id, id);
+  if (!pollResults) return Response.json({ error: pollNotFoundMessage }, { status: 404 });
   const hostPoll = await getHostPoll(session.user.id, id);
   if (!hostPoll) return Response.json({ error: pollNotFoundMessage }, { status: 404 });
-  return Response.json({ poll: hostPoll, results });
+  return Response.json({ poll: hostPoll, ...pollResults });
 }
