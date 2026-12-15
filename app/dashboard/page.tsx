@@ -1,9 +1,10 @@
+import { sections } from "../components/workspace-routes";
+import { WorkspaceHeader } from "@/app/components/workspace-header";
 import Link from "next/link";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { and, asc, count, eq, gte } from "drizzle-orm";
 
-import { SignOutButton } from "../components/sign-out-button";
 import { CopyButton } from "../components/copy-button";
 import { Card, EmptyState, PageHeader } from "../components/ui";
 import { Button as FoundationButton } from "../../components/ui/button";
@@ -15,15 +16,6 @@ import { availabilityRange, booking, bookingLink, contact, eventType, poll, user
 import { formatInstant } from "../../server/timezone";
 
 export const dynamic = "force-dynamic";
-
-const sections = [
-  { title: "Event type", description: "Set your meeting details, public link, and questions.", href: "/dashboard/event-type" },
-  { title: "Availability", description: "Set the weekly hours people can book.", href: "/dashboard/availability" },
-  { title: "Bookings", description: "Upcoming meetings with your invitees.", href: "/dashboard/bookings" },
-  { title: "Contacts", description: "People you meet will have a home here.", href: "/dashboard/contacts" },
-  { title: "Polls", description: "A simple way to find a time together, when you need it.", href: "/dashboard/polls" },
-  { title: "Links", description: "Create and manage your shareable booking links.", href: "/dashboard/links" },
-];
 
 const shortWeekdays = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
@@ -88,14 +80,7 @@ export default async function DashboardPage() {
 
   return (
     <main className="app-shell">
-      <header className="app-header">
-        <Link className="brand" href="/"><span className="brand-mark" aria-hidden="true">d</span><span>daymark</span></Link>
-        <nav className="account-nav" aria-label="Account navigation">
-          <span className="account-greeting">{session.user.name}</span>
-          <Link className="text-link" href="/settings">Settings</Link>
-          <SignOutButton />
-        </nav>
-      </header>
+      <WorkspaceHeader user={{ name: session.user.name, email: session.user.email }} />
       <div className="dashboard-content">
         <PageHeader eyebrow="Your workspace" title={`Hello, ${session.user.name.split(" ")[0]}.`} description="Everything you need for the conversations ahead, all in one place." />
         {!anyBooking && (
@@ -176,7 +161,7 @@ export default async function DashboardPage() {
               ) : (
                 <EmptyState title="Nothing here yet" description={section.description} />
               )}
-              {section.href && <Link className="card-link text-link" href={section.href}>Open</Link>}
+              {section.href && <Link className="card-link text-link" href={section.href}>Open {section.title.toLowerCase()} →</Link>}
             </Card>
           ))}
         </div>

@@ -1,3 +1,4 @@
+import { BrandMark } from "@/app/components/brand-mark";
 import Link from "next/link";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
@@ -13,7 +14,7 @@ export default async function LoginPage() {
   return (
     <main className="auth-shell">
       <div className="auth-column">
-        <Link className="brand auth-brand" href="/"><span className="brand-mark" aria-hidden="true">d</span><span>daymark</span></Link>
+        <Link className="brand auth-brand" href="/"><BrandMark auth /><span data-ui="brand-name">Daymark</span></Link>
         <section className="auth-panel">
           <h1>Welcome back</h1>
           <p className="auth-intro">Log in to manage your availability and bookings.</p>

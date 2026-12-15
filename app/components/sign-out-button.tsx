@@ -2,6 +2,8 @@
 
 import { useRouter } from "next/navigation";
 import { useState } from "react";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
+import { LogOut } from "lucide-react";
 import { authClient } from "./auth-client";
 
 export function SignOutButton() {
@@ -24,7 +26,7 @@ export function SignOutButton() {
   }
 
   return <>
-    <button className="text-link" onClick={signOut} disabled={pending}>{pending ? "Signing out…" : "Log out"}</button>
+    <DropdownMenuItem onSelect={event => { event.preventDefault(); void signOut(); }} disabled={pending}><LogOut aria-hidden />{pending ? "Signing out…" : "Sign out"}</DropdownMenuItem>
     {error && <span role="alert">{error}</span>}
   </>;
 }

@@ -135,6 +135,24 @@ export async function firstUseJourney({ browser, origin, database, auth, provide
       await wide.goto(origin + '/dashboard');
       await expect(wide.getByRole('heading', { name: 'Set up your first booking' })).toBeVisible();
       await capture(wide, 'first-use-owner-desktop');
+      const sidebar = wide.getByRole('complementary', { name: 'Daymark' });
+      const header = wide.locator('[data-ui="shell-header"]');
+      await expect(header).toHaveCount(1);
+      await expect(header).toHaveCSS('height', '56px');
+      await expect(sidebar).toHaveCSS('width', '256px');
+      await expect(sidebar.locator('[data-ui="brand-name"]')).toHaveCSS('font-size', '14px');
+      await sidebar.getByRole('button', { name: 'Collapse sidebar' }).click();
+      await expect(sidebar).toHaveCSS('width', '48px');
+      await expect(sidebar.locator('[data-ui="brand-mark"]')).toHaveCSS('width', '28px');
+      await sidebar.getByRole('link', { name: 'Availability' }).click();
+      await expect(wide.getByRole('navigation', { name: 'Breadcrumb' })).toContainText('Availability');
+      await expect(header).toHaveCount(1);
+      await expect(header).toHaveCSS('height', '56px');
+      const expand = sidebar.getByRole('button', { name: 'Expand sidebar' });
+      await expand.hover();
+      await expect(expand.locator('svg').last()).toBeVisible();
+      await expand.press('Enter');
+      await expect(sidebar).toHaveCSS('width', '256px');
     } finally {
       await desktop.close();
     }
@@ -158,7 +176,7 @@ export async function firstUseJourney({ browser, origin, database, auth, provide
     await capture(page, 'first-use-hours-saved');
     await show(page, 'hours-reopened');
 
-    await page.getByRole('link', { name: /Back to your workspace/ }).click();
+    await page.getByRole('link', { name: 'Daymark dashboard' }).click();
     await activate(page, page.getByRole('link', { name: 'Edit first booking page' }));
     await page.getByLabel('Event name').fill('Studio introduction');
     const active = page.getByRole('checkbox', { name: 'Active and ready to share' });
@@ -167,7 +185,7 @@ export async function firstUseJourney({ browser, origin, database, auth, provide
     await page.keyboard.press('Space');
     await activate(page, page.getByRole('button', { name: 'Save event type' }));
     await expect(page.getByText('Your event type is up to date.')).toBeVisible();
-    await page.getByRole('link', { name: /Back to your workspace/ }).click();
+    await page.getByRole('link', { name: 'Daymark dashboard' }).click();
     const publicPage = page.getByRole('link', { name: 'Open booking page' });
     await expect(publicPage).toBeVisible();
     assert.equal(await publicPage.getAttribute('data-slot'), 'button');

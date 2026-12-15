@@ -1,10 +1,10 @@
+import { WorkspaceHeader } from "@/app/components/workspace-header";
 import Link from "next/link";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { eq } from "drizzle-orm";
 
 import { PollDetail } from "../../../components/forms/poll-detail";
-import { SignOutButton } from "../../../components/sign-out-button";
 import { PageHeader } from "../../../components/ui";
 import { getAuth } from "../../../../server/auth";
 import { getDb } from "../../../../server/db";
@@ -31,15 +31,7 @@ export default async function PollDetailPage({ params }: { params: Promise<{ id:
 
   return (
     <main className="app-shell">
-      <header className="app-header">
-        <Link className="brand" href="/"><span className="brand-mark" aria-hidden="true">d</span><span>daymark</span></Link>
-        <Link className="text-link" href="/dashboard/polls">← Back to your polls</Link>
-        <nav className="account-nav" aria-label="Account navigation">
-          <span className="account-greeting">{session.user.name}</span>
-          <Link className="text-link" href="/settings">Settings</Link>
-          <SignOutButton />
-        </nav>
-      </header>
+      <WorkspaceHeader user={{ name: session.user.name, email: session.user.email }} record={hostPoll.title} />
       <div className="dashboard-content scheduling-content">
         <PageHeader eyebrow="Your workspace" title={hostPoll.title} description="Review votes, share the poll, and book the winning time." />
         <PollDetail

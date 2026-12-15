@@ -1,4 +1,5 @@
 "use client";
+import { LoaderCircle } from "lucide-react";
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -65,6 +66,7 @@ export function LoginForm() {
   const ready = useClientReady();
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [operation, setOperation] = useState("login");
   const [showResend, setShowResend] = useState(false);
   const [pending, setPending] = useState(false);
   const [replacementCount, setReplacementCount] = useState(0);
@@ -87,6 +89,7 @@ export function LoginForm() {
         email: String(values.get("email")).trim().toLowerCase(),
         password: String(values.get("password")),
       };
+      setOperation(action || "login");
       if (action === "resend-verification") {
         const result = await authClient.resendVerification(credentials);
         if (result.error) setError(result.error.message);
@@ -122,10 +125,10 @@ export function LoginForm() {
       <Input name="password" label="Password" type="password" autoComplete="current-password" required />
       {error && <ErrorField>{error}</ErrorField>}
       {notice && <p role="status">{notice}</p>}
-      <Button type="submit" disabled={!ready || pending}>{pending ? "Signing in…" : "Log in"}</Button>
-      {showResend && <Button type="submit" name="resend-verification" variant="secondary" disabled={!ready || pending}>Resend verification email</Button>}
+      <Button type="submit" disabled={!ready || pending}>{pending && operation === "login" ? <><LoaderCircle aria-hidden className="motion-safe:animate-spin" />Signing in…</> : "Log in"}</Button>
+      {showResend && <Button type="submit" name="resend-verification" variant="secondary" disabled={!ready || pending}>{pending && operation === "resend-verification" ? <><LoaderCircle aria-hidden className="motion-safe:animate-spin" />Sending…</> : "Resend verification email"}</Button>}
       {replacementCount > 0 && <Button type="submit" name="replace-device" variant="secondary" disabled={!ready || pending}>
-        {replacementCount === 1 ? "Replace oldest session" : `Replace ${replacementCount} oldest sessions`}
+        {pending && operation === "replace-device" ? <><LoaderCircle aria-hidden className="motion-safe:animate-spin" />Replacing…</> : replacementCount === 1 ? "Replace oldest session" : `Replace ${replacementCount} oldest sessions`}
       </Button>}
       <div className="auth-alternatives"><Link className="auth-secondary" href="/signup">Create an account</Link></div>
     </form>

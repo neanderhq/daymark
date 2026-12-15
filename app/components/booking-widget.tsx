@@ -1,11 +1,11 @@
 "use client";
+import { LoaderCircle } from "lucide-react";
 
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 
 import { Button, ErrorField, Input } from "./ui";
 import { BookingCalendar } from "./booking-calendar";
-import { formatInstant } from "../../server/timezone";
 
 type Question = {
   id: string;
@@ -94,7 +94,10 @@ function formatTime(iso: string, timezone: string): string {
 }
 
 function formatDateTime(iso: string, timezone: string): string {
-  return formatInstant(new Date(iso), timezone);
+  return new Intl.DateTimeFormat("en-US", {
+    timeZone: timezone, weekday: "short", month: "short", day: "numeric", year: "numeric",
+    hour: "numeric", minute: "2-digit", timeZoneName: "long",
+  }).format(new Date(iso));
 }
 
 export function BookingWidget({
@@ -233,7 +236,7 @@ export function BookingWidget({
 
   async function submitBooking(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!selected) return;
+    if (!selected || submitPending) return;
     setSubmitPending(true);
     setSubmitError("");
     try {
@@ -462,10 +465,10 @@ export function BookingWidget({
             );
           })}
           <div className="booking-form-actions">
-            <Button type="submit" disabled={submitPending}>{submitPending
+            <Button type="submit" disabled={submitPending} aria-busy={submitPending}>{submitPending && <LoaderCircle aria-hidden className="motion-safe:animate-spin" />}{submitPending
               ? reschedule ? "Rescheduling…" : "Booking…"
               : reschedule ? "Confirm new time" : "Book meeting"}</Button>
-            <Button type="button" variant="secondary" onClick={() => setSelected(null)}>Choose another time</Button>
+            <Button type="button" variant="secondary" disabled={submitPending} onClick={() => setSelected(null)}>Choose another time</Button>
           </div>
         </form>
       )}

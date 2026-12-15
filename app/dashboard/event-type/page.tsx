@@ -1,3 +1,4 @@
+import { WorkspaceHeader } from "@/app/components/workspace-header";
 import Link from "next/link";
 import { headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
@@ -5,7 +6,6 @@ import { asc, desc, eq } from "drizzle-orm";
 
 import { EventTypeForm } from "../../components/forms/event-type-form";
 import { EventBookingLinkButton } from "../../components/forms/event-booking-link-button";
-import { SignOutButton } from "../../components/sign-out-button";
 import { Card, PageHeader } from "../../components/ui";
 import { getAuth } from "../../../server/auth";
 import { getDb } from "../../../server/db";
@@ -35,15 +35,7 @@ export default async function EventTypePage({ searchParams }: { searchParams: Pr
 
   return (
     <main className="app-shell">
-      <header className="app-header">
-        <a className="brand" href="/"><span className="brand-mark" aria-hidden="true">d</span><span>daymark</span></a>
-        <Link className="text-link" href="/dashboard">← Back to your workspace</Link>
-        <nav className="account-nav" aria-label="Account navigation">
-          <span className="account-greeting">{session.user.name}</span>
-          <a className="text-link" href="/settings">Settings</a>
-          <SignOutButton />
-        </nav>
-      </header>
+      <WorkspaceHeader user={{ name: session.user.name, email: session.user.email }} />
       <div className="dashboard-content scheduling-content">
         <PageHeader eyebrow="Host settings" title="Event type" description="Manage the reusable links invitees use to book with you." />
         <Card className="scheduling-card">

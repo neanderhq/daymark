@@ -1,3 +1,4 @@
+import { WorkspaceHeader } from "@/app/components/workspace-header";
 import Link from "next/link";
 import { headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
@@ -5,7 +6,6 @@ import { and, desc, eq } from "drizzle-orm";
 
 import { ContactDeleteButton } from "../../../components/forms/contact-delete-button";
 import { ContactEditForm } from "../../../components/forms/contact-edit-form";
-import { SignOutButton } from "../../../components/sign-out-button";
 import { Card, EmptyState, PageHeader } from "../../../components/ui";
 import { getAuth } from "../../../../server/auth";
 import { getContact } from "../../../../server/contacts";
@@ -44,15 +44,7 @@ export default async function ContactDetailsPage({ params }: { params: Promise<{
 
   return (
     <main className="app-shell">
-      <header className="app-header">
-        <Link className="brand" href="/"><span className="brand-mark" aria-hidden="true">d</span><span>daymark</span></Link>
-        <Link className="text-link" href="/dashboard/contacts">← Back to contacts</Link>
-        <nav className="account-nav" aria-label="Account navigation">
-          <span className="account-greeting">{session.user.name}</span>
-          <Link className="text-link" href="/settings">Settings</Link>
-          <SignOutButton />
-        </nav>
-      </header>
+      <WorkspaceHeader user={{ name: session.user.name, email: session.user.email }} record={contact.name} />
       <div className="dashboard-content scheduling-content">
         <PageHeader eyebrow="Contact" title={contact.name} description={contact.email} />
         <div className="contact-detail-grid">
