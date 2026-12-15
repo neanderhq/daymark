@@ -6,7 +6,7 @@ import { mailTransport } from './test-provider-transport.mjs';
 
 const scope = 'https://www.googleapis.com/auth/calendar.freebusy';
 
-export async function controlledProviders() {
+export async function controlledProviders({ proxyMail = true } = {}) {
   const state = {
     mail: 'ok', calendar: 'ok', revoked: false, busy: [], deliveries: new Map(), attempts: [], busyRequests: [],
     exchanged: 0, refreshed: 0, schedules:new Map(), scheduleCalls:[],
@@ -97,12 +97,12 @@ export async function controlledProviders() {
   server.listen(0, process.platform === 'linux' ? '0.0.0.0' : '127.0.0.1');
   await once(server, 'listening');
   let transport;
-  try { transport=await mailTransport(server.address().port); }
+  try { if (proxyMail) transport = await mailTransport(server.address().port); }
   catch(error){server.closeAllConnections();await new Promise(resolve=>server.close(resolve));throw error;}
   return {
     state,
-    origin: `http://${process.platform === 'darwin' ? 'host.docker.internal' : '127.0.0.1'}:${server.address().port}`,
-    mailOrigin:transport.appOrigin,
+    origin: `http://${proxyMail && process.platform === 'darwin' ? 'host.docker.internal' : '127.0.0.1'}:${server.address().port}`,
+    mailOrigin:transport?.appOrigin,
     loseMailReplies:()=>transport.loseReplies(),
     restoreMail:()=>transport.restore(),
     issueCode(authorization) {
@@ -114,6 +114,6 @@ export async function controlledProviders() {
       codes.set(code, { redirectUri: authorization.searchParams.get('redirect_uri'), challenge: authorization.searchParams.get('code_challenge') });
       return code;
     },
-    async close() { await transport.close();server.closeAllConnections();await new Promise(resolve=>server.close(resolve)); },
+    async close() { await transport?.close();server.closeAllConnections();await new Promise(resolve=>server.close(resolve)); },
   };
 }

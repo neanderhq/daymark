@@ -5,7 +5,8 @@ import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { request } from '@playwright/test';
 import { Client } from 'pg';
-import { checkPollBallotBudget } from './poll-ballot-budget.mjs';
+import { checkPollBallotBudget, checkPollSendBudget } from './poll-ballot-budget.mjs';
+import { controlledProviders } from './test-milestone-providers.mjs';
 import { nativeLogin, startAuthEmulator } from './test-native-auth.mjs';
 
 const databaseUrl = process.env.NEANDER_TEMPLATE_TEST_DATABASE_URL;
@@ -79,6 +80,7 @@ async function measureLegacyRead(label, optionBudget, read) {
 }
 
 let auth;
+let provider;
 let app;
 let appExit;
 let owner;
@@ -87,8 +89,15 @@ try {
   await db.connect();
   await db.query('SET auto_explain.log_min_duration = -1');
   auth = await startAuthEmulator();
+  provider = await controlledProviders({ proxyMail: false });
   app = spawn(process.execPath, ['.next/standalone/server.js'], {
-    env: { ...process.env, ...auth.environment, HOSTNAME: origin.hostname, PORT: origin.port },
+    env: {
+      ...process.env, ...auth.environment, HOSTNAME: origin.hostname, PORT: origin.port,
+      DAYMARK_TEST_SES_ORIGIN: provider.origin,
+      AWS_REGION: 'ap-south-1', AWS_ACCESS_KEY_ID: 'fixture-daymark',
+      AWS_SECRET_ACCESS_KEY: 'fictional-test-secret-only',
+      NEANDER_EMAIL_FROM: 'daymark@example.invalid', AWS_SES_CONFIGURATION_SET: 'fixture-config',
+    },
     stdio: 'inherit',
   });
   appExit = once(app, 'exit');
@@ -117,12 +126,29 @@ try {
     date.setUTCHours(hour, 0, 0, 0);
     return date.toISOString();
   };
-  await checkPollBallotBudget({ db, owner, anonymous, dateAt, measureLegacyRead });
+  async function codeFor(poll, email) {
+    const response = await anonymous.post(`/api/public/polls/${poll.token}/vote/request`, { data: { email } });
+    assert.equal(response.status(), 202);
+    assert.deepEqual(await response.json(), { ok: true });
+    const repeated = await anonymous.post(`/api/public/polls/${poll.token}/vote/request`, { data: { email } });
+    assert.equal(repeated.status(), 202);
+    assert.deepEqual(await repeated.json(), { ok: true });
+    assert.equal(provider.state.attempts.filter(({ payload }) => payload.to.includes(email)).length, 1,
+      'The recipient cooldown allows only one attempt');
+    const deliveries = [...provider.state.deliveries.values()].filter(({ payload }) => payload.to.includes(email));
+    assert.equal(deliveries.length, 1);
+    const code = deliveries[0].payload.text.match(/^([A-Za-z0-9_-]{22})$/m)?.[1];
+    assert.ok(code, 'The test mailbox must receive a confirmation code');
+    return code;
+  }
+  await checkPollBallotBudget({ db, owner, anonymous, dateAt, measureLegacyRead, codeFor });
+  await checkPollSendBudget({ db, owner, anonymous, dateAt, provider });
   console.log('PASS poll ballot cap, concurrent voting, results and booking');
 } finally {
   await owner?.dispose();
   await anonymous?.dispose();
   if (app?.kill()) await appExit;
   await auth?.close();
+  await provider?.close();
   await db.end();
 }

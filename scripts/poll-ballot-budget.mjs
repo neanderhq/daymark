@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 
 async function json(response, status = 200) {
@@ -6,7 +7,26 @@ async function json(response, status = 200) {
   return response.json();
 }
 
-export async function checkPollBallotBudget({ db, owner, anonymous, dateAt, measureLegacyRead }) {
+const namespace = 'daymark.poll-vote:';
+const digest = value => createHash('sha256').update(value).digest('hex');
+
+async function hostScope(db, pollId) {
+  const { rows: [record] } = await db.query('SELECT host_id FROM poll WHERE id=$1', [pollId]);
+  return namespace + digest(record.host_id) + ':';
+}
+
+export async function seedPollVoteProof(db, poll, email) {
+  const host = await hostScope(db, poll.id);
+  const code = randomBytes(16).toString('base64url');
+  const recipient = createHmac('sha256', process.env.DAYMARK_APP_SECRET)
+    .update(JSON.stringify([poll.id, email])).digest('hex');
+  await db.query(`INSERT INTO verification (id, identifier, value, expires_at)
+    VALUES ($1, $2, 'pending', (now() AT TIME ZONE 'UTC') + interval '15 minutes')`,
+  [namespace + digest(code), host + recipient]);
+  return code;
+}
+
+export async function checkPollBallotBudget({ db, owner, anonymous, dateAt, measureLegacyRead, codeFor = (poll, email) => seedPollVoteProof(db, poll, email) }) {
   const cap = 100;
   async function createFixture(offset, ballotCount) {
     const options = [dateAt(offset, 10), dateAt(offset, 11)];
@@ -56,14 +76,36 @@ export async function checkPollBallotBudget({ db, owner, anonymous, dateAt, meas
   }
 
   const poll = await createFixture(6, cap - 1);
-  const vote = (email) => anonymous.post(`/api/public/polls/${poll.token}/vote`, {
-    data: { name: 'Boundary voter', email, optionIds: [poll.options[0].id] },
+  const vote = (email, code) => anonymous.post(`/api/public/polls/${poll.token}/vote`, {
+    data: { name: 'Boundary voter', email, code, optionIds: [poll.options[0].id] },
   });
+  const usedAddress = 'voter-00001@example.invalid';
+  const firstAddress = 'boundary-a@example.invalid';
+  const secondAddress = 'boundary-b@example.invalid';
+  const firstCode = await codeFor(poll, firstAddress);
+  const secondCode = await codeFor(poll, secondAddress);
+  const expiredAddress = 'expired@example.invalid';
+  const expiredCode = await seedPollVoteProof(db, poll, expiredAddress);
+  await db.query("UPDATE verification SET expires_at=(now() AT TIME ZONE 'UTC') - interval '1 second' WHERE id=$1",
+    [namespace + digest(expiredCode)]);
+  assert.equal((await vote(expiredAddress, expiredCode)).status(), 403, 'Expired proofs must be denied');
+  const differentPoll = await createFixture(5, 0);
+  await json(await anonymous.post(`/api/public/polls/${differentPoll.token}/vote`, { data: {
+    name: 'Boundary voter', email: firstAddress, code: firstCode, optionIds: [differentPoll.options[0].id],
+  } }), 403);
+  assert.equal((await db.query('SELECT id FROM poll_vote WHERE poll_id=$1', [differentPoll.id])).rowCount, 0);
+  for (const code of [undefined, secondCode]) {
+    const denied = await Promise.all([vote(usedAddress, code), vote(firstAddress, code)]);
+    const denials = await Promise.all(denied.map(response => json(response, 403)));
+    assert.deepEqual(denials[0], denials[1]);
+    assert.equal((await db.query('SELECT id FROM poll_vote WHERE poll_id=$1', [poll.id])).rowCount, cap - 1);
+  }
+
   await db.query('BEGIN');
   let pending;
   try {
     await db.query('SELECT id FROM poll WHERE id=$1 FOR UPDATE', [poll.id]);
-    pending = Promise.all([vote('boundary-a@example.invalid'), vote('boundary-b@example.invalid')]);
+    pending = Promise.all([vote(firstAddress, firstCode), vote(secondAddress, secondCode)]);
     const deadline = Date.now() + 10_000;
     let waiting = 0;
     while (Date.now() < deadline) {
@@ -86,7 +128,10 @@ export async function checkPollBallotBudget({ db, owner, anonymous, dateAt, meas
   assert.deepEqual(await responses.find(response => response.status() === 400).json(),
     { error: 'This poll has reached its voting limit.' });
   assert.equal((await db.query('SELECT id FROM poll_vote WHERE poll_id=$1', [poll.id])).rowCount, cap);
-  assert.equal((await vote('voter-00001@example.invalid')).status(), 409, 'Duplicate ballots keep their normal response');
+  const [winner, winnerCode] = responses[0].status() === 201 ? [firstAddress, firstCode] : [secondAddress, secondCode];
+  assert.equal((await vote(winner, winnerCode)).status(), 403, 'A used proof cannot be replayed');
+  assert.equal((await vote(usedAddress, await codeFor(poll, usedAddress))).status(), 409,
+    'Only a verified duplicate keeps the normal duplicate response');
   await checkResultsAndBooking(poll, false);
 
   // Give the planner realistic statistics and enough rows to distinguish
@@ -97,4 +142,59 @@ export async function checkPollBallotBudget({ db, owner, anonymous, dateAt, meas
   await checkResultsAndBooking(legacy, true, measureLegacyRead);
   const stored = await db.query('SELECT count(*)::int AS count FROM poll_vote WHERE poll_id=$1', [legacy.id]);
   assert.equal(stored.rows[0].count, legacyCount);
+}
+
+export async function checkPollSendBudget({ db, owner, anonymous, dateAt, provider }) {
+  const polls = [];
+  for (const offset of [8, 9]) {
+    polls.push(await json(await owner.post('/api/polls', { data: {
+      title: 'Shared send budget fixture', durationMinutes: 30, showVotes: false, options: [dateAt(offset, 10), dateAt(offset, 11)],
+    } }), 201));
+  }
+
+  const scope = await hostScope(db, polls[0].id);
+  const countActive = async () => (await db.query(
+    "SELECT count(*)::int AS count FROM verification WHERE identifier LIKE $1 AND expires_at > (now() AT TIME ZONE 'UTC')",
+    [scope + '%'],
+  )).rows[0].count;
+  const headroom = 99 - await countActive();
+  assert.ok(headroom > 0);
+  await db.query(`INSERT INTO verification (id, identifier, value, expires_at)
+    SELECT $1::text || n::text, $1::text || n::text, 'used', (now() AT TIME ZONE 'UTC') + interval '15 minutes'
+    FROM generate_series(1, $2::int) AS n`, [scope, headroom]);
+
+  const attempts = () => provider.state.attempts.filter(({ payload }) => payload.subject === 'Confirm your Daymark poll vote').length;
+  const before = attempts();
+  const request = ({ token }, email) => anonymous.post(`/api/public/polls/${token}/vote/request`, { data: { email } });
+  await db.query('BEGIN');
+  let pending;
+  try {
+    await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [scope]);
+    pending = Promise.all(polls.map((poll, index) => request(poll, `shared-budget-${index}@example.invalid`)));
+    let waiting = 0;
+    const deadline = Date.now() + 10_000;
+    while (Date.now() < deadline) {
+      await db.query('SELECT pg_stat_clear_snapshot()');
+      const result = await db.query(`SELECT count(*)::int AS waiting FROM pg_stat_activity
+        WHERE datname=current_database() AND wait_event_type='Lock' AND wait_event='advisory'
+          AND query LIKE 'select pg_advisory_xact_lock%'`);
+      waiting = result.rows[0].waiting;
+      if (waiting === 2) break;
+      await delay(50);
+    }
+    assert.equal(waiting, 2, 'Both polls must reach the shared host lock');
+    await db.query('COMMIT');
+  } catch (error) {
+    await db.query('ROLLBACK');
+    await pending?.catch(() => {});
+    throw error;
+  }
+
+  const responses = await pending;
+  assert.deepEqual(await Promise.all(responses.map(response => json(response, 202))), [{ ok: true }, { ok: true }]);
+  assert.equal(attempts(), before + 1, 'The host has one remaining send across both polls');
+  assert.equal(await countActive(), 100);
+  assert.deepEqual(await json(await request(polls[0], 'over-budget@example.invalid'), 202), { ok: true });
+  assert.equal(attempts(), before + 1, 'Suppressed requests must never reach the mail provider');
+  console.log('PASS concurrent confirmation emails share the host send budget');
 }

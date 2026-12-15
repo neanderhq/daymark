@@ -60,6 +60,8 @@ export function PublicPoll({ token }: { token: string }) {
   const [selectedOptionIds, setSelectedOptionIds] = useState<string[]>([]);
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
+  const [code, setCode] = useState("");
+  const [codeRequested, setCodeRequested] = useState(false);
   const [voteError, setVoteError] = useState("");
   const [votePending, setVotePending] = useState(false);
   const [submitted, setSubmitted] = useState(false);
@@ -121,9 +123,34 @@ export function PublicPoll({ token }: { token: string }) {
     setVoteError("");
   }
 
+  async function requestCode() {
+    setVotePending(true);
+    setVoteError("");
+    try {
+      const response = await fetch(`/api/public/polls/${encodeURIComponent(token)}/vote/request`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ email }),
+      });
+      if (!response.ok) {
+        setVoteError(await readError(response, "The confirmation code couldn’t be requested. Try again."));
+        return;
+      }
+      setCodeRequested(true);
+    } catch {
+      setVoteError("The confirmation code couldn’t be requested. Check your connection and try again.");
+    } finally {
+      setVotePending(false);
+    }
+  }
+
   async function submitVote(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!poll || poll.status !== "open") return;
+    if (!poll || poll.status !== "open" || votePending) return;
+    if (!codeRequested) {
+      await requestCode();
+      return;
+    }
 
     setVotePending(true);
     setVoteError("");
@@ -131,7 +158,7 @@ export function PublicPoll({ token }: { token: string }) {
       const response = await fetch(`/api/public/polls/${encodeURIComponent(token)}/vote`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ name, email, optionIds: selectedOptionIds }),
+        body: JSON.stringify({ name, email, optionIds: selectedOptionIds, code: code.trim() }),
       });
       if (!response.ok) {
         setVoteError(await readError(response, "Your vote couldn’t be submitted. Please try again."));
@@ -276,7 +303,7 @@ export function PublicPoll({ token }: { token: string }) {
                 </datalist>
 
                 {isOpen && !submitted && (
-                  <form className="form-stack" onSubmit={submitVote}>
+                  <form className="form-stack" onSubmit={submitVote} aria-busy={votePending}>
                     <Input
                       id="poll-invitee-name"
                       label="Your name"
@@ -292,12 +319,34 @@ export function PublicPoll({ token }: { token: string }) {
                       autoComplete="email"
                       required
                       value={email}
-                      onChange={(event) => setEmail(event.target.value)}
+                      onChange={(event) => {
+                        setEmail(event.target.value);
+                        setCode("");
+                        setCodeRequested(false);
+                        setVoteError("");
+                      }}
+                      readOnly={votePending}
                     />
+                    {codeRequested && (
+                      <Input
+                        id="poll-vote-code"
+                        label="Confirmation code"
+                        autoComplete="one-time-code"
+                        required
+                        value={code}
+                        onChange={(event) => setCode(event.target.value)}
+                        hint="Check your email. If you recently requested a code, use that one."
+                      />
+                    )}
                     {voteError && <ErrorField>{voteError}</ErrorField>}
                     <Button type="submit" disabled={votePending || selectedOptionIds.length === 0}>
-                      {votePending ? "Submitting…" : "Submit vote"}
+                      {codeRequested ? "Submit vote" : "Email me a code"}
                     </Button>
+                    {codeRequested && (
+                      <Button type="button" variant="secondary" onClick={requestCode} disabled={votePending}>
+                        Request another code
+                      </Button>
+                    )}
                   </form>
                 )}
                 {isClosed && <p className="field-hint">Voting is closed. You can no longer submit a vote.</p>}

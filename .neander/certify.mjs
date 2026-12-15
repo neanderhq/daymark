@@ -134,15 +134,46 @@ async function inbox(path) {
     200, 'Read the approved staging inbox');
 }
 
-async function received(subject, deadline) {
+async function received(subject, deadline, excluded = new Set()) {
   while (Date.now() < deadline) {
     const page = await inbox('messages?page=1');
-    const match = page['hydra:member'].find(message => message.subject === subject
+    const match = page['hydra:member'].find(message => !excluded.has(message.id) && message.subject === subject
       && message.to.some(recipient => recipient.address.toLowerCase() === mailbox.toLowerCase()));
     if (match) return match.id;
     await delay(10_000);
   }
   throw new Error('Expected live email did not arrive in the approved inbox');
+}
+
+async function certifyPollVote() {
+  const { options, token, id } = await data(await app('/api/polls', 'POST', {
+    title: 'Daymark certification poll', durationMinutes: 30, showVotes: true,
+    options: [86_400_000, 90_000_000].map(offset => new Date(Date.now() + offset).toISOString()),
+  }, true), 201, 'Create the staging poll');
+  const path = '/api/public/polls/' + encodeURIComponent(token);
+  const ballot = { name: 'Staging certification', email: mailbox, optionIds: [options[0].id] };
+  try {
+    const denied = await data(await app(path + '/vote', 'POST', ballot), 403, 'Deny a ballot without mailbox proof');
+    assert.deepEqual((await data(await app(path), 200, 'Check the empty poll')).votes, []);
+
+    const existing = new Set((await inbox('messages?page=1'))['hydra:member'].map(message => message.id));
+    await data(await app(path + '/vote/request', 'POST', { email: mailbox }), 202, 'Request the confirmation email');
+    const messageId = await received('Confirm your Daymark poll vote', Date.now() + 120_000, existing);
+    const message = await inbox('messages/' + encodeURIComponent(messageId));
+    const code = message.text?.match(/^([A-Za-z0-9_-]{22})\s*$/m)?.[1];
+    if (!code) throw new Error('The staging inbox did not contain a poll confirmation code');
+    await data(await app(path + '/vote', 'POST', { ...ballot, code }), 201, 'Record the verified vote');
+
+    const unused = { ...ballot, email: 'unused-voter@example.invalid' };
+    const usedDenial = await data(await app(path + '/vote', 'POST', ballot), 403, 'Deny an unverified request for a used address');
+    const unusedDenial = await data(await app(path + '/vote', 'POST', unused), 403, 'Deny an unverified request for an unused address');
+    assert.deepEqual(usedDenial, denied);
+    assert.deepEqual(unusedDenial, denied);
+    const { votes } = await data(await app(path), 200, 'Confirm the verified ballot stayed unchanged');
+    assert.deepEqual(votes, [{ name: ballot.name, optionIds: ballot.optionIds }]);
+  } finally {
+    await data(await app('/api/polls/' + encodeURIComponent(id), 'DELETE', undefined, true), 200, 'Clean up the staging poll');
+  }
 }
 
 async function chooseBooking(username, slug) {
@@ -171,6 +202,8 @@ await data(await app('/api/public/availability?' + seed), 200, 'Read the seeded 
 const host = await createHostInbox();
 try {
   const userId = await signIn(host);
+  await certifyPollVote();
+  console.log('PASS managed email and verified poll voting');
   const photo = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+Kv9kAAAAASUVORK5CYII=', 'base64');
   await data(await app('/api/profile/photo', 'POST', photo, true), 201, 'Write the test photo to GCS');
   const fetched = await app('/api/profile/photo', 'GET', undefined, true);

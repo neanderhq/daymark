@@ -5,7 +5,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { chromium, expect, request } from '@playwright/test';
 import { Client } from 'pg';
-import { checkPollBallotBudget } from './poll-ballot-budget.mjs';
+import { checkPollBallotBudget, seedPollVoteProof } from './poll-ballot-budget.mjs';
 import { nativeLogin } from './test-native-auth.mjs';
 
 const origin = process.env.DAYMARK_APP_URL;
@@ -195,7 +195,11 @@ try {
   await check('meeting-poll', async () => {
     const poll = await json(await owner.post('/api/polls', { data: { title: 'Project planning', description: 'Fictional planning poll', durationMinutes: 30, showVotes: true, options: [dateAt(2, 10), dateAt(2, 11)] } }), 201);
     const pub = await json(await anonymous.get(`/api/public/polls/${poll.token}`));
-    await json(await anonymous.post(`/api/public/polls/${poll.token}/vote`, { data: { name: 'Jordan Lee', email: `poll-${suffix}@example.invalid`, optionIds: [pub.options[0].id] } }), 201);
+    const email = `poll-${suffix}@example.invalid`;
+    const code = await seedPollVoteProof(db, poll, email);
+    await json(await anonymous.post(`/api/public/polls/${poll.token}/vote`, {
+      data: { name: 'Jordan Lee', email, optionIds: [pub.options[0].id], code },
+    }), 201);
     assert.equal((await json(await anonymous.get(`/api/public/polls/${poll.token}`))).votes[0].name, 'Jordan Lee');
     await json(await owner.post(`/api/polls/${poll.id}/book`, { data: { startUtc: dateAt(2, 10) } }), 201);
     const final = await json(await anonymous.get(`/api/public/polls/${poll.token}`));

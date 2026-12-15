@@ -57,6 +57,7 @@ async function checkPublicJsonLimits() {
     ['/api/public/bookings', publicJsonLimits.booking],
     [`/api/public/booking-links/${token}`, publicJsonLimits.booking],
     [`/api/public/polls/${token}/vote`, publicJsonLimits.vote],
+    [`/api/public/polls/${token}/vote/request`, publicJsonLimits.voteCodeRequest],
     [`/api/public/bookings/${token}/cancel`, publicJsonLimits.cancellation],
     [`/api/public/bookings/${token}/reschedule`, publicJsonLimits.reschedule],
   ];
@@ -70,7 +71,7 @@ async function checkPublicJsonLimits() {
       },
     });
     const request = new Request(new URL(path, origin), {
-      method: 'POST', headers: { 'content-type': 'application/json' }, body, duplex: 'half',
+      method: 'POST', headers: { 'content-type': 'application/json', origin: origin.origin }, body, duplex: 'half',
       signal: AbortSignal.timeout(10_000),
     });
     assert.equal(request.headers.has('content-length'), false);
