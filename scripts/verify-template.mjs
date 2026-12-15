@@ -10,6 +10,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { chromium, expect } from '@playwright/test';
 import { Client } from 'pg';
 import { DEMO_EMAIL, DEMO_HOST_ID, futureWeekday, seed } from '../.neander/seed.mjs';
+import { publicJsonLimits } from '../server/public-json-body.ts';
 import { startAuthEmulator, nativeLogin } from './test-native-auth.mjs';
 
 const exec = promisify(execFile);
@@ -48,6 +49,35 @@ async function ready() {
 async function json(response, status = 200) {
   assert.equal(response.status(), status, await response.text());
   return response.json();
+}
+
+async function checkPublicJsonLimits() {
+  const token = 'a'.repeat(32);
+  const routes = [
+    ['/api/public/bookings', publicJsonLimits.booking],
+    [`/api/public/booking-links/${token}`, publicJsonLimits.booking],
+    [`/api/public/polls/${token}/vote`, publicJsonLimits.vote],
+    [`/api/public/bookings/${token}/cancel`, publicJsonLimits.cancellation],
+    [`/api/public/bookings/${token}/reschedule`, publicJsonLimits.reschedule],
+  ];
+  for (const [path, limit] of routes) {
+    // An incomplete JSON object crosses the byte limit in a streamed request.
+    const body = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new Uint8Array(limit).fill(0x20));
+        controller.enqueue(Uint8Array.of(0x7b));
+        controller.close();
+      },
+    });
+    const request = new Request(new URL(path, origin), {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body, duplex: 'half',
+      signal: AbortSignal.timeout(10_000),
+    });
+    assert.equal(request.headers.has('content-length'), false);
+    const response = await fetch(request);
+    assert.equal(response.status, 413, path);
+    assert.deepEqual(await response.json(), { error: 'Request body is too large.' }, path);
+  }
 }
 
 async function checkSignOutDuringFirstSignIn() {
@@ -332,6 +362,7 @@ try {
   const networking = process.platform === 'linux' ? ['--network', 'host'] : ['--publish', `127.0.0.1:${origin.port || 80}:8080`];
   await exec('docker', ['run', '--detach', '--name', name, '--env-file', environmentPath, ...networking, image], { timeout: 60000 });
   await ready();
+  await checkPublicJsonLimits();
   await exec('python3', ['scripts/test_entrypoint.py'], { timeout: 60000 });
   await exec('python3', ['scripts/smoke.py', origin.origin], { timeout: 60000 });
   await db.connect(); connected = true;
