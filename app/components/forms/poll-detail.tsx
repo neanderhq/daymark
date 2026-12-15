@@ -88,10 +88,12 @@ function validateAttendee(attendee: AttendeeDraft) {
 export function PollDetail({
   poll,
   results,
+  votesTruncated,
   timezone,
 }: {
   poll: PollRecord;
   results: PollResultRecord[];
+  votesTruncated: boolean;
   timezone: string;
 }) {
   const router = useRouter();
@@ -258,6 +260,7 @@ export function PollDetail({
           <div className="section-heading">
             <h2>Results</h2>
             <p>Times use {timezone}.</p>
+            {votesTruncated && <p>These results show a limited set of ballots.</p>}
           </div>
           <div className="poll-option-list">
             {results.map((result) => {
@@ -312,6 +315,7 @@ export function PollDetail({
             <div className="section-heading">
               <h2>Book a time</h2>
               <p>Choose one option and optionally add attendees.</p>
+              {votesTruncated && <p>Booking includes the voters shown in Results and any attendees you add.</p>}
             </div>
             <form className="form-stack" onSubmit={bookTime}>
               <fieldset className="poll-time-picker">
