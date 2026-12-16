@@ -486,16 +486,6 @@ label.booking-option:not(.poll-option-row) { justify-content: center; }
   .dashboard-card { transition: transform 150ms ease, box-shadow 150ms ease; }
   .dashboard-card:hover { transform: translateY(-1px); box-shadow: 0 3px 8px #0001; }
 }
-.button[data-variant="default"] {
-  background: linear-gradient(#3376b7, #1769b0 55%, #2069aa);
-  border: 1px solid #0c589c;
-  color: white;
-  box-shadow: inset 0 1px 0 #ffffff50, 0 1px 2px #0002;
-}
-.button[data-variant="default"]:enabled:hover {
-  background: linear-gradient(#205c97, #0c4781);
-  border-color: #083d70;
-}
 .booking-tabs { width: fit-content; gap: 2px; padding: 2px; border: 0; border-radius: 10px; background: var(--muted); }
 .booking-tabs .booking-tab { padding: 7px 10px; border: 0; border-radius: 8px; }
 .booking-tabs .booking-tab[aria-current="page"] { background: var(--background); box-shadow: 0 1px 3px #0002; }
