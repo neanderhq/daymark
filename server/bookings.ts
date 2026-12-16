@@ -1,5 +1,6 @@
 import { googleBusyTimes, recordCalendarFailure } from "./google-calendar";
 import { deliverBookingEmail, queueBookingEmail } from "./booking-email";
+import { bookingVerificationResponse, checkBookingRecipient } from "./booking-verification";
 import { reconcileBookingReminder } from "./booking-reminders";
 import { randomBytes } from "node:crypto";
 
@@ -195,7 +196,7 @@ export function validateBookingInput(
   };
 }
 
-export async function createBooking(input: {
+type NewBooking = {
   hostId: string;
   eventTypeId?: string;
   publicLink?: { username: string; eventSlug: string };
@@ -209,7 +210,26 @@ export async function createBooking(input: {
   durationMinutes?: number;
   pollId?: string;
   attendees?: { name: string; email: string }[];
-}): Promise<{ id: string; confirmationToken: string }> {
+};
+
+export async function createBooking(input: Omit<NewBooking, "publicLink" | "bookingLinkId">) {
+  const result = await writeBooking(input);
+  if (result.kind !== "created") throw new Error(invalidBookingDetailsMessage);
+  return { id: result.id, confirmationToken: result.confirmationToken };
+}
+
+type PublicBooking = Omit<NewBooking, "pollId" | "attendees" | "durationMinutes"> & (
+  | { publicLink: NonNullable<NewBooking["publicLink"]>; eventTypeId: string; bookingLinkId?: never }
+  | { bookingLinkId: string; publicLink?: never }
+);
+
+export async function createPublicBooking(input: PublicBooking, verificationCode: unknown) {
+  const result = await writeBooking(input, verificationCode);
+  if (result.kind !== "created") return bookingVerificationResponse(result);
+  return Response.json({ id: result.id, confirmationToken: result.confirmationToken }, { status: 201 });
+}
+
+async function writeBooking(input: NewBooking, verificationCode?: unknown) {
   const fallbackName = normalizeUserName(input.inviteeName);
   const fallbackEmail = normalizeEmail(input.inviteeEmail);
   if (!input.pollId && (fallbackName === null || fallbackEmail === null)) {
@@ -390,6 +410,11 @@ export async function createBooking(input: {
 
     await checkCalendarConflict(transaction, input.hostId, candidateInterval);
 
+    if (publicLink || link) {
+      const pending = await checkBookingRecipient(transaction, input.hostId, inviteeEmail, verificationCode);
+      if (pending) return pending;
+    }
+
     const id = crypto.randomUUID();
     const confirmationToken = randomBytes(24).toString("base64url");
     await transaction.insert(booking).values({
@@ -463,11 +488,13 @@ export async function createBooking(input: {
     }
 
     const deliveryId = await queueBookingEmail(transaction, id, "confirmed");
-    return { id, confirmationToken, deliveryId };
+    return { kind: "created" as const, id, confirmationToken, deliveryId };
     }));
-    await deliverBookingEmail(result.deliveryId);
-    await reconcileBookingReminder(result.id);
-    return { id: result.id, confirmationToken: result.confirmationToken };
+    if (result.kind === "created") {
+      await deliverBookingEmail(result.deliveryId);
+      await reconcileBookingReminder(result.id);
+    }
+    return result;
   } catch (error) {
     if (isUniqueViolation(error, "booking_bookingLinkId_unique")) throw new BookingLinkAlreadyUsedError();
     await recordCalendarFailure(error);
