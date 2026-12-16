@@ -21,12 +21,12 @@ function chunk(type, data = Buffer.alloc(0)) {
 
 const palette = Buffer.from([0, 0, 0, 255, 255, 255]);
 
-function png(width, height, scanlines, { depth = 8, indexed = false, interlaced = false, colors = palette } = {}) {
+function png(width, height, scanlines, { depth = 8, indexed = false, alpha = false, interlaced = false, colors = palette } = {}) {
   const header = Buffer.alloc(13);
   header.writeUInt32BE(width);
   header.writeUInt32BE(height, 4);
   header[8] = depth;
-  header[9] = indexed ? 3 : 0;
+  header[9] = indexed ? 3 : alpha ? 4 : 0;
   header[12] = interlaced ? 1 : 0;
   return Buffer.concat([
     pngSignature, chunk('IHDR', header), ...(indexed ? [chunk('PLTE', colors)] : []),
@@ -88,9 +88,9 @@ function webp(...chunks) {
   return webpChunk('RIFF', Buffer.concat([Buffer.from('WEBP'), ...chunks]));
 }
 
-function animatedWebp(size, frames) {
+function animatedWebp(size, frames, alpha = false) {
   const extended = Buffer.alloc(10);
-  extended[0] = 0x02;
+  extended[0] = alpha ? 0x12 : 0x02;
   extended.writeUIntLE(size - 1, 4, 3);
   extended.writeUIntLE(size - 1, 7, 3);
   const frame = Buffer.alloc(16);
@@ -234,6 +234,20 @@ test('profile photo validation preserves the saved image and profile on rejected
   await assertStored(wide, 'image/png');
   await assertStored(original, 'image/png', 'other');
 
+  // Adam7 pass 6 needs exactly 16 MiB of unpacked row storage. Pass 7
+  // needs compressed blocks and uses Up to read the previous row.
+  const adamWidth = 32 * 1024 * 1024;
+  const shortPassBytes = 2 * (adamWidth / 8 + 1) + (adamWidth / 4 + 1) + 3 * (adamWidth / 2 + 1);
+  const adamRows = Buffer.alloc(shortPassBytes + 2 * (adamWidth + 1));
+  adamRows[shortPassBytes + adamWidth] = 1;
+  adamRows[shortPassBytes + adamWidth + 1] = 2;
+  const adamOptions = { ...wideIndexed, interlaced: true };
+  const wideAdam = png(adamWidth, 4, adamRows, adamOptions);
+  await accept(wideAdam, 'image/png');
+  adamRows[adamRows.length - 1] = 16;
+  await reject(png(adamWidth, 4, adamRows, adamOptions));
+  await assertStored(wideAdam, 'image/png');
+
   const jpeg = await encode('cjpeg', [], ppm(16, 16, Buffer.alloc(16 * 3, 96)));
   await accept(jpeg, 'image/jpeg');
   const scan = jpeg.indexOf(Buffer.from([0xff, 0xda])) + 2;
@@ -241,8 +255,8 @@ test('profile photo validation preserves the saved image and profile on rejected
   await reject(Buffer.concat([jpeg.subarray(0, scanStart + 1), jpeg.subarray(-2)]));
   await assertStored(jpeg, 'image/jpeg');
 
-  // This color progressive image exceeds the old 128 MB coefficient budget.
-  const dimension = 7000;
+  // The padded 4:2:0 coefficient planes exceed the previous 192 MB budget.
+  const dimension = 8400;
   const colorRow = Buffer.alloc(dimension * 3);
   for (let x = 0; x < dimension; x++) colorRow[x * 3] = 120;
   const progressive = await encode('cjpeg', ['-progressive', '-sample', '2x2'],
@@ -281,6 +295,21 @@ test('profile photo validation preserves the saved image and profile on rejected
 
   const largeWebpSize = 6000;
   const photoRows = Buffer.alloc((largeWebpSize + 1) * largeWebpSize);
+  const largeLossless = await encode('cwebp', ['-quiet', '-lossless', '-m', '0', '-o', '-', '--', '-'],
+    [png(largeWebpSize, largeWebpSize, photoRows)]);
+  assert.equal(largeLossless.toString('ascii', 12, 16), 'VP8L');
+  await accept(largeLossless, 'image/webp');
+  await accept(animatedWebp(largeWebpSize, [largeLossless.subarray(12)]), 'image/webp');
+
+  const alphaStride = 2 * largeWebpSize + 1;
+  const alphaRows = Buffer.alloc(alphaStride * largeWebpSize);
+  for (let y = 0; y < largeWebpSize; y++) alphaRows.fill(128, y * alphaStride + 1, (y + 1) * alphaStride);
+  const largeAlpha = await encode('cwebp', ['-quiet', '-m', '0', '-o', '-', '--', '-'],
+    [png(largeWebpSize, largeWebpSize, alphaRows, { alpha: true })]);
+  assert.equal(largeAlpha.toString('ascii', 30, 34), 'ALPH');
+  await accept(largeAlpha, 'image/webp');
+  await accept(animatedWebp(largeWebpSize, [largeAlpha.subarray(30)], true), 'image/webp');
+
   const distinctFrames = [];
   for (let i = 0; i < 15; i++) {
     photoRows.fill(i * 16);

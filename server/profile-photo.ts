@@ -28,7 +28,7 @@ export async function checkPhotoUpload(bytes: Buffer, type: string): Promise<boo
       const jpeg = type === "image/jpeg";
       const command = jpeg ? "djpeg" : process.execPath;
       const args = jpeg
-        ? ["-strict", "-scale", "1/8", "-maxmemory", "192m", "-outfile", "/dev/null"]
+        ? ["-strict", "-scale", "1/8", "-maxmemory", "256m", "-outfile", "/dev/null"]
         : [resolve(type === "image/webp" ? ".neander/profile-photo-webp.mjs" : ".neander/profile-photo-png.mjs")];
       const child = spawn(command, args, {
         env: { NODE_ENV: process.env.NODE_ENV ?? "production", PATH: process.env.PATH },

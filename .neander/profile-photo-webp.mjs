@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 
 const maximumUploadBytes = 2 * 1024 * 1024;
 const maximumFramePixels = 32 * 1024 * 1024;
+const maximumLosslessOrAlphaPixels = 48 * 1024 * 1024;
 
 function* chunks(bytes, offset) {
   while (offset < bytes.length) {
@@ -49,7 +50,7 @@ function decodeFrame(frame, width, height) {
   if (actualWidth !== width || actualHeight !== height ||
       parts.slice(alpha ? 2 : 1).some(part => ["ALPH", "VP8 ", "VP8L", "VP8X", "ANIM", "ANMF"].includes(part.type))) return false;
   const scaled = width * height > maximumFramePixels;
-  if (scaled && (alpha || picture.type !== "VP8 ")) return false;
+  if ((alpha || picture.type === "VP8L") && width * height > maximumLosslessOrAlphaPixels) return false;
   // Decode each frame as a standalone picture to avoid a full animation canvas.
   const header = Buffer.alloc(alpha ? 30 : 12);
   header.write("RIFF", 0);
@@ -119,7 +120,8 @@ function completeWebp(bytes) {
   if (!pictureSize) return false;
   const [width, height] = pictureSize;
   const scaled = width * height > maximumFramePixels;
-  return width * height > 0 && (!scaled || (!hasAlpha && pictureType === "VP8 ")) &&
+  return width * height > 0 &&
+    (!(hasAlpha || pictureType === "VP8L") || width * height <= maximumLosslessOrAlphaPixels) &&
     (!canvas || canvas[0] === width && canvas[1] === height) && decode(bytes, scaled);
 }
 

@@ -24,7 +24,7 @@ USER node
 # Exercise all three profile-photo validators in the final image.
 RUN node -e 'process.stdout.write(Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=", "base64"))' \
     | node .neander/profile-photo-png.mjs
-RUN printf 'P6\n1 1\n255\nabc' | cjpeg | djpeg -strict -scale 1/8 -maxmemory 192m -outfile /dev/null \
+RUN printf 'P6\n1 1\n255\nabc' | cjpeg | djpeg -strict -scale 1/8 -maxmemory 256m -outfile /dev/null \
     && node -e 'process.stdout.write(Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=", "base64"))' \
        | cwebp -quiet -lossless -o - -- - | node .neander/profile-photo-webp.mjs
 EXPOSE 8080

@@ -48,19 +48,16 @@ async function completeImage(image, bitsPerPixel, interlaced, paletteSize) {
   const storedMask = (1 << storedBits) - 1;
   const indicesPerByte = 8 / bitsPerPixel;
   const indexMask = (1 << bitsPerPixel) - 1;
-  let previousRowBytes = 0;
-  if (checkPalette) {
-    for (const pass of passes) {
-      const bytes = Math.ceil((pass.stride - 1) * storedBits / 8);
-      pass.keepPrevious = pass.rows > 1 && bytes <= maximumPaletteRowBytes;
-      if (pass.keepPrevious) previousRowBytes = Math.max(previousRowBytes, bytes);
-    }
+  function directRowBytes(pass) {
+    if (!checkPalette || !pass || pass.rows < 2) return 0;
+    const bytes = Math.ceil((pass.stride - 1) * storedBits / 8);
+    return bytes <= maximumPaletteRowBytes ? bytes : 0;
   }
-  const previousRow = Buffer.alloc(previousRowBytes);
+  let previousRow = Buffer.alloc(directRowBytes(passes[0]));
   // Keep wide, compressible rows in bounded blocks. Replace each block
   // after consuming it so reconstruction never needs two full rows.
   const previousBlocks = new Map();
-  const block = Buffer.alloc(passes.some(pass => pass.rows > 1 && !pass.keepPrevious) && checkPalette
+  const block = Buffer.alloc(checkPalette && passes.some(pass => pass.rows > 1 && !directRowBytes(pass))
     ? paletteBlockBytes : 0);
   let cachedBytes = 0;
 
@@ -79,7 +76,7 @@ async function completeImage(image, bitsPerPixel, interlaced, paletteSize) {
       let offset = 0;
       while (offset < chunk.length) {
         const pass = passes[passIndex];
-        const blockedRow = checkPalette && pass.rows > 1 && !pass.keepPrevious;
+        const blockedRow = checkPalette && pass.rows > 1 && previousRow.length === 0;
         if (remaining === 0) {
           filter = chunk[offset++];
           if (filter > 4) return false;
@@ -127,7 +124,7 @@ async function completeImage(image, bitsPerPixel, interlaced, paletteSize) {
               (blockOffset + count === paletteBlockBytes || count === remaining)) {
             const encoded = deflateRawSync(block.subarray(0, blockOffset + count), { level: 1 });
             cachedBytes += encoded.length - (previousBlocks.get(blockIndex)?.length ?? 0);
-            if (cachedBytes + previousRowBytes > maximumPaletteRowBytes) return false;
+            if (cachedBytes > maximumPaletteRowBytes) return false;
             // zlib can return a small view into a much larger output buffer.
             const stored = Buffer.allocUnsafeSlow(encoded.length);
             encoded.copy(stored);
@@ -140,6 +137,7 @@ async function completeImage(image, bitsPerPixel, interlaced, paletteSize) {
           rowsLeft = passes[++passIndex]?.rows ?? 0;
           previousBlocks.clear();
           cachedBytes = 0;
+          previousRow = Buffer.alloc(directRowBytes(passes[passIndex]));
         }
       }
     }
