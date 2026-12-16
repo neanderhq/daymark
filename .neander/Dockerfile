@@ -21,6 +21,9 @@ COPY --from=build --chown=node:node /app/.next/static ./.next/static
 COPY --from=build --chown=node:node /app/public ./public
 COPY .neander/entrypoint.sh /entrypoint.sh
 USER node
+# Verify the PNG checker and Node built-ins in the final image.
+RUN node -e 'process.stdout.write(Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=", "base64"))' \
+    | node .neander/profile-photo-png.mjs
 EXPOSE 8080
 ENTRYPOINT ["sh", "/entrypoint.sh"]
 CMD ["node", "server.js"]

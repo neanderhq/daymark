@@ -1,12 +1,49 @@
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import { resolve } from "node:path";
 import { Storage } from "@google-cloud/storage";
 
 export const maximumPhotoBytes = 2 * 1024 * 1024;
+const maximumPendingPngChecks = 3;
+let pendingPngChecks = 0;
+let pngCheckTail = Promise.resolve();
+
 export function photoContentType(bytes: Buffer): string | null {
   if (bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) return "image/png";
   if (bytes.length > 3 && bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255) return "image/jpeg";
   if (bytes.subarray(0, 4).toString() === "RIFF" && bytes.subarray(8, 12).toString() === "WEBP") return "image/webp";
   return null;
+}
+
+export async function checkPngUpload(bytes: Buffer): Promise<boolean | null> {
+  // Only one inflate can use CPU at a time. Two ordinary uploads can wait.
+  if (pendingPngChecks >= maximumPendingPngChecks) return null;
+  pendingPngChecks++;
+  const previous = pngCheckTail;
+  const slot = Promise.withResolvers<void>();
+  pngCheckTail = slot.promise;
+  await previous;
+  try {
+    return await new Promise<boolean | null>((done) => {
+      const child = spawn(process.execPath, [resolve(".neander/profile-photo-png.mjs")], {
+        env: { NODE_ENV: process.env.NODE_ENV ?? "production" },
+        stdio: ["pipe", "ignore", "ignore"],
+      });
+      const deadline = setTimeout(() => child.kill("SIGKILL"), 30_000);
+      deadline.unref();
+      // The validator may stop reading as soon as the image is rejected.
+      child.stdin.on("error", () => {});
+      child.once("error", () => done(null));
+      child.once("close", (code) => {
+        clearTimeout(deadline);
+        done(code === 0 ? true : code === 1 ? false : null);
+      });
+      child.stdin.end(bytes);
+    });
+  } finally {
+    pendingPngChecks--;
+    slot.resolve();
+  }
 }
 
 export function profilePhoto(userId: string) {
