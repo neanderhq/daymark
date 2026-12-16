@@ -76,6 +76,9 @@ importers:
       react-dom:
         specifier: 19.2.8
         version: 19.2.8(react@19.2.8)
+      sharp:
+        specifier: 0.35.5
+        version: 0.35.5(@types/node@26.6.11)
       tailwind-merge:
         specifier: 3.7.3
         version: 3.7.3
@@ -6001,8 +6004,7 @@ snapshots:
     dependencies:
       hono: 4.13.23
 
-  '@img/colour@1.1.0':
-    optional: true
+  '@img/colour@1.1.0': {}
 
   '@img/sharp-darwin-arm64@0.35.5':
     optionalDependencies:
@@ -9786,7 +9788,6 @@ snapshots:
       '@img/sharp-win32-ia32': 0.35.5
       '@img/sharp-win32-x64': 0.35.5
       '@types/node': 26.6.11
-    optional: true
 
   shebang-command@2.0.0:
     dependencies:

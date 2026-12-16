@@ -21,6 +21,14 @@ COPY --from=build --chown=node:node /app/.next/static ./.next/static
 COPY --from=build --chown=node:node /app/public ./public
 COPY .neander/entrypoint.sh /entrypoint.sh
 USER node
+# Exercise the traced native decoder in the final image.
+RUN node --input-type=module -e '\
+  import sharp from "sharp"; \
+  const pixel = sharp({ create: { width: 1, height: 1, channels: 3, background: "white" } }); \
+  for (const format of ["jpeg", "webp"]) { \
+    const bytes = await pixel.clone().toFormat(format).toBuffer(); \
+    await sharp(bytes, { failOn: "warning" }).resize(1, 1).raw().toBuffer(); \
+  }'
 EXPOSE 8080
 ENTRYPOINT ["sh", "/entrypoint.sh"]
 CMD ["node", "server.js"]

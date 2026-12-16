@@ -9,6 +9,7 @@ import { availabilityDates, availabilityPayload } from '../server/calendar-avail
 import { getDateInTimezone, isIanaTimezone, zonedWallTimeToUtc } from '../server/timezone.ts';
 import { futureWeekday, samplePollDates, seed } from '../.neander/seed.mjs';
 import '../tests/managed-session.test.mjs';
+import '../tests/profile-photo.test.mjs';
 import '../tests/public-json-body.test.mjs';
 import { requireCurrentPublicBooking, RetiredPublicBookingLinkError, runLockedBookingWrite, StalePublicBookingDetailsError } from '../server/public-booking-identity.ts';
 
@@ -615,13 +616,6 @@ test('calendar snapshots escape event fields and fold UTF-8 lines', async () => 
   assert.doesNotMatch(result, /\r\nDESCRIPTION:/);
 });
 
-
-test('profile photos reject active HTML/SVG and accept supported image signatures', async () => {
-  const {photoContentType}=await import('../server/profile-photo.ts');
-  assert.equal(photoContentType(Buffer.from('<svg onload="alert(1)"></svg>')),null);
-  assert.equal(photoContentType(Buffer.from('<html>not an image</html>')),null);
-  assert.equal(photoContentType(Buffer.from([137,80,78,71,13,10,26,10])), 'image/png');
-});
 
 test('reminder handler uses bound origin and sender, not event-supplied URLs', async () => {
   const {reminderEmail}=await import('../lambda/booking-reminder.mjs');

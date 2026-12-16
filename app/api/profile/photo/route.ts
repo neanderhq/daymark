@@ -2,7 +2,7 @@ import { eq } from "drizzle-orm";
 import { getAuth } from "../../../../server/auth";
 import { getDb } from "../../../../server/db";
 import { user } from "../../../../server/schema";
-import { maximumPhotoBytes, photoContentType, profilePhoto } from "../../../../server/profile-photo";
+import { maximumPhotoBytes, photoContentType, profilePhoto, validatedPhotoContentType } from "../../../../server/profile-photo";
 
 export async function GET(request: Request) {
   const session = await getAuth().api.getSession({ headers: request.headers });
@@ -31,8 +31,8 @@ export async function POST(request: Request) {
     chunks.push(value);
   }
   const bytes = Buffer.concat(chunks);
-  const type = photoContentType(bytes);
-  if (!type) return Response.json({ error: "Choose a PNG, JPEG or WebP photo." }, { status: 400 });
+  const type = await validatedPhotoContentType(bytes);
+  if (!type) return Response.json({ error: "Choose a complete PNG, JPEG or WebP photo, or try a smaller image." }, { status: 400 });
   try {
     await profilePhoto(session.user.id).save(bytes, { resumable: false, contentType: type, metadata: { cacheControl: "private, no-store" } });
     const url = "/api/profile/photo?v=" + Date.now();
