@@ -5,7 +5,7 @@ import {
   BookingLinkUnavailableError,
   SlotTakenError,
   StaleBookingDetailsError,
-  createBooking,
+  createPublicBooking,
   invalidBookingDetailsMessage,
   slotTakenMessage,
   validateBookingInput,
@@ -75,7 +75,7 @@ export async function POST(request: Request, context: RouteContext) {
 
   const body = await readPublicJsonBody(request, publicJsonLimits.booking);
   if (body instanceof Response) return body;
-  const allowedKeys = ["name", "email", "timezone", "startUtc", "answers"];
+  const allowedKeys = ["name", "email", "timezone", "startUtc", "answers", "verificationCode"];
   if (!body || !hasOnlyKeys(body, allowedKeys)) {
     return Response.json({ error: invalidBookingDetailsMessage }, { status: 400 });
   }
@@ -86,7 +86,7 @@ export async function POST(request: Request, context: RouteContext) {
     const validated = validateBookingInput(body, questions);
     if (!validated.ok) return Response.json({ error: validated.error }, { status: 400 });
 
-    const created = await createBooking({
+    return await createPublicBooking({
       hostId: link.hostId,
       bookingLinkId: link.id,
       ...(link.eventTypeId ? { eventTypeId: link.eventTypeId } : {}),
@@ -96,8 +96,7 @@ export async function POST(request: Request, context: RouteContext) {
       inviteeEmail: validated.value.inviteeEmail,
       inviteeTimezone: validated.value.inviteeTimezone,
       answers: validated.value.answers,
-    });
-    return Response.json(created, { status: 201 });
+    }, body.verificationCode);
   } catch (error) {
     const calendarUnavailable = calendarErrorResponse(error);
     if (calendarUnavailable) return calendarUnavailable;

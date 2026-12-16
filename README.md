@@ -12,7 +12,8 @@ resources. Its declared reminder function is deployed for preview and publishing
 The app builder does not create cloud resources or supply provider credentials.
 
 Create a host account, edit your booking page and availability, then share your
-public booking link. Invitees receive booking confirmation/change emails and a
+public booking link. Invitees verify their email with a one-time code to reserve
+a time. They then receive booking confirmation/change emails and a
 reminder five minutes before the meeting, when booked sufficiently ahead.
 Booking receipts retain cancellation, rescheduling and calendar-file downloads.
 Hosts can upload a private profile photo in Settings.
