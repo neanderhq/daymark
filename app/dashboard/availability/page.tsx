@@ -46,6 +46,8 @@ export default async function AvailabilityPage() {
     .where(eq(user.id, session.user.id))
     .limit(1);
   const timezone = profile?.timezone ?? session.user.timezone;
+  const zoneName = new Intl.DateTimeFormat("en", { timeZone: timezone, timeZoneName: "long" })
+    .formatToParts(new Date()).find(part => part.type === "timeZoneName")?.value ?? timezone;
   const rules = await getAvailabilityRules(session.user.id);
   const overrides = await getDb()
     .select({
@@ -80,16 +82,23 @@ export default async function AvailabilityPage() {
       <div className="dashboard-content scheduling-content">
         <PageHeader eyebrow="Host settings" title="Weekly availability" description="Set the hours invitees can book, in your own time zone." />
         <Card className="scheduling-card">
-          <p className="timezone-note">Time zone: {timezone}</p>
-          <p className="rules-summary">
-            Buffers: {bufferLabel(rules.bufferBeforeMinutes)} before, {bufferLabel(rules.bufferAfterMinutes)} after
-            · Minimum notice: {noticeLabel(rules.minimumNoticeHours)}
-            · Booking horizon: {rules.bookingHorizonDays} days
-            · Start spacing: {rules.startTimeIncrementMinutes === null ? "same as event duration" : `${rules.startTimeIncrementMinutes} min`}
-            · Meeting limits: {rules.dailyMeetingLimit ?? "No daily limit"} / day, {rules.weeklyMeetingLimit ?? "No weekly limit"} / week, {rules.monthlyMeetingLimit ?? "No monthly limit"} / month
-            · Date-specific days: {overrideDates.size} ({closedDates.size} closed)
-            · Blocked ranges: {blocks.length}
-          </p>
+          <p className="timezone-note">Time zone: <span title={timezone}>{zoneName}</span></p>
+          <details className="rules-summary">
+            <summary>View current booking rules</summary>
+            <ul>
+              <li>Buffers: {bufferLabel(rules.bufferBeforeMinutes)} before, {bufferLabel(rules.bufferAfterMinutes)} after</li>
+              <li>Minimum notice: {noticeLabel(rules.minimumNoticeHours)}</li>
+              <li>Booking horizon: {rules.bookingHorizonDays} days</li>
+              <li>Start spacing: {rules.startTimeIncrementMinutes === null ? "same as event duration" : `${rules.startTimeIncrementMinutes} min`}</li>
+              <li>Meeting limits: {[
+              rules.dailyMeetingLimit == null ? null : `${rules.dailyMeetingLimit} per day`,
+              rules.weeklyMeetingLimit == null ? null : `${rules.weeklyMeetingLimit} per week`,
+              rules.monthlyMeetingLimit == null ? null : `${rules.monthlyMeetingLimit} per month`,
+            ].filter(Boolean).join(", ") || "None"}</li>
+              <li>Date-specific days: {overrideDates.size} ({closedDates.size} closed)</li>
+              <li>Blocked ranges: {blocks.length}</li>
+            </ul>
+          </details>
           <AvailabilityForm ranges={ranges} />
         </Card>
         <Card className="scheduling-card rules-card">
@@ -102,14 +111,14 @@ export default async function AvailabilityPage() {
         <Card className="scheduling-card rules-card">
           <div className="section-heading">
             <h2>Date-specific hours</h2>
-            <p>Override your weekly hours for one date, or close the whole day. Times are in your time zone: {timezone}.</p>
+            <p>Override your weekly hours for one date, or close the whole day. Times are in your time zone: {zoneName}.</p>
           </div>
           <AvailabilityOverrideForm overrides={overrides} />
         </Card>
         <Card className="scheduling-card rules-card">
           <div className="section-heading">
             <h2>Blocked times</h2>
-            <p>Block a time range on one date, like an appointment or a break. Times are in your time zone: {timezone}.</p>
+            <p>Block a time range on one date, like an appointment or a break. Times are in your time zone: {zoneName}.</p>
           </div>
           <BlockedTimesForm blocks={blocks} />
         </Card>
