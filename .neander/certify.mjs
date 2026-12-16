@@ -184,7 +184,7 @@ async function chooseBooking(username, slug) {
     const result = await data(await app('/api/public/availability?' + query), 200, 'Read persisted availability');
     const slot = result.slots.find((value, index) => {
       const start = Date.parse(value);
-      return start >= now + 8 * 60_000 && start < now + 40 * 60_000
+      return start >= now + 12 * 60_000 && start < now + 40 * 60_000
         && Date.parse(result.slots[index + 1]) === start + 5 * 60_000;
     });
     if (slot) return slot;
@@ -231,10 +231,25 @@ try {
     startTimeIncrementMinutes: 5, dailyMeetingLimit: null, weeklyMeetingLimit: null, monthlyMeetingLimit: null,
   }, true), 200, 'Save test scheduling rules');
   const start = await chooseBooking(event.username, slug);
-  const booking = await data(await app('/api/public/bookings', 'POST', {
+  const details = {
     username: event.username, eventSlug: slug, startUtc: start, timezone: 'UTC',
     name: 'Staging certification', email: mailbox, answers: [],
-  }), 201, 'Create the real booking and schedule its reminder');
+  };
+  const existingMail = new Set((await inbox('messages?page=1'))['hydra:member'].map(message => message.id));
+  const pending = await data(await app('/api/public/bookings', 'POST', details), 202, 'Request booking email proof');
+  assert.deepEqual(pending, { verificationRequired: true });
+  const pendingAvailability = new URLSearchParams({
+    username: event.username, eventSlug: slug, tz: 'UTC', date: start.slice(0, 10),
+  });
+  const { slots: pendingSlots } = await data(await app('/api/public/availability?' + pendingAvailability),
+    200, 'Check that pending email proof leaves the slot open');
+  assert.ok(pendingSlots.includes(start));
+  const codeMail = await received('Verify your email for Daymark', Date.now() + 120_000, existingMail);
+  const message = await inbox('messages/' + encodeURIComponent(codeMail));
+  const bookingCode = message.text?.match(/^Daymark booking code: ([A-Za-z0-9_-]{16})\s*$/m)?.[1];
+  if (!bookingCode) throw new Error('The staging inbox did not contain a booking code');
+  const booking = await data(await app('/api/public/bookings', 'POST', { ...details, verificationCode: bookingCode }),
+    201, 'Create the verified booking and schedule its reminder');
   const path = '/api/public/bookings/' + encodeURIComponent(booking.confirmationToken);
   try {
     assert.equal((await app('/booking/' + encodeURIComponent(booking.confirmationToken))).status, 200,
