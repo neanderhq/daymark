@@ -1,6 +1,7 @@
 // Real application acceptance for the ten Daymark v1 journeys. Fictional actors only.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { bookWithProof, enterBookingCode, readSharedVerificationCode } from './booking-verification-fixture.mjs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { chromium, expect, request } from '@playwright/test';
@@ -63,7 +64,10 @@ const slotLabel = (start, timeZone) => new Intl.DateTimeFormat('en-US', {
 }).format(new Date(start));
 const bookingInput = (start, name = 'Alex Morgan', timezone = 'UTC') => ({ username, eventSlug: 'discovery-call', startUtc: start,
   timezone, name, email: `${name.toLowerCase().replaceAll(' ', '-')}-${suffix}@example.invalid`, answers: [] });
-const book = async (start, name, timezone) => json(await anonymous.post('/api/public/bookings', { data: bookingInput(start, name, timezone) }), 201);
+const readCode = email => readSharedVerificationCode(process.env.DAYMARK_FIXTURE_INBOX_DIRECTORY, email);
+const book = async (start, name, timezone) => json(await bookWithProof(
+  data => anonymous.post('/api/public/bookings', { data }), bookingInput(start, name, timezone), readCode,
+), 201);
 const cancel = async b => json(await anonymous.post(`/api/public/bookings/${b.confirmationToken}/cancel`, { data: { reason: 'Fictional acceptance completed.' } }));
 const publicPath = `/${username}/discovery-call`;
 async function chooseDate(page, d = date) {
@@ -219,7 +223,8 @@ try {
     await invitee.getByRole('button', { name: 'Choose 10:00 AM', exact: true }).click();
     await invitee.getByLabel('Your name', { exact: true }).fill('Casey Chen');
     await invitee.getByLabel('Email', { exact: true }).fill(`link-${suffix}@example.invalid`);
-    await invitee.getByRole('button', { name: 'Book meeting', exact: true }).click();
+    await invitee.getByRole('button', { name: 'Send email code', exact: true }).click();
+    await enterBookingCode(invitee, readCode, `link-${suffix}@example.invalid`);
     await expect(invitee).toHaveURL(/\/booking\//);
     await expect(invitee.getByText('Status: Confirmed')).toBeVisible();
     assert.equal((await anonymous.get(`/api/public/booking-links/${link.token}`)).status(), 410);
@@ -253,16 +258,17 @@ try {
     await small.getByRole('button', { name: /^Choose \d/ }).first().click();
     await expect(small.getByRole('heading', { name: 'Your details', exact: true })).toBeFocused();
     await fits(small, 375); await capture(small, 'details-phone');
-    await small.getByRole('button', { name: 'Book meeting', exact: true }).click();
+    await small.getByRole('button', { name: 'Send email code', exact: true }).click();
     await expect(small.getByLabel('Your name', { exact: true })).toBeFocused();
     assert.ok(await small.getByLabel('Your name', { exact: true }).evaluate(el => el.validationMessage.length > 0));
     await small.getByLabel('Your name', { exact: true }).fill('Phone guest');
     await small.getByLabel('Email', { exact: true }).fill('not-an-email');
-    await small.getByRole('button', { name: 'Book meeting', exact: true }).click();
+    await small.getByRole('button', { name: 'Send email code', exact: true }).click();
     await expect(small.getByLabel('Email', { exact: true })).toBeFocused();
     assert.ok(small.url().endsWith(publicPath));
     await small.getByLabel('Email', { exact: true }).fill(`phone-${suffix}@example.invalid`);
-    await small.getByRole('button', { name: 'Book meeting', exact: true }).click();
+    await small.getByRole('button', { name: 'Send email code', exact: true }).click();
+    await enterBookingCode(small, readCode, `phone-${suffix}@example.invalid`);
     await expect(small).toHaveURL(/\/booking\//); await expect(small.getByText('Status: Confirmed')).toBeVisible();
     await fits(small, 375); await capture(small, 'confirmation-phone');
     await small.reload(); await expect(small.getByText('Status: Confirmed')).toBeVisible();
@@ -296,6 +302,12 @@ try {
     await invitee.keyboard.press('Tab'); await expect(invitee.getByLabel('Your name', { exact: true })).toBeFocused();
     await invitee.keyboard.type('Keyboard guest'); await invitee.keyboard.press('Tab');
     await invitee.keyboard.type(`keyboard-${suffix}@example.invalid`);
+    await tabTo(() => document.activeElement?.textContent === 'Send email code');
+    await invitee.keyboard.press('Enter');
+    await expect(invitee.getByRole('heading', { name: 'Check your email' })).toBeFocused();
+    await invitee.keyboard.press('Tab');
+    await expect(invitee.getByLabel('Email code')).toBeFocused();
+    await invitee.keyboard.type(await readCode(`keyboard-${suffix}@example.invalid`));
     await tabTo(() => document.activeElement?.textContent === 'Book meeting');
     await invitee.keyboard.press('Enter'); await expect(invitee).toHaveURL(/\/booking\//);
     await expect(invitee.getByText('Status: Confirmed')).toBeVisible();
