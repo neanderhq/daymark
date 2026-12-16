@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 
 const maximumUploadBytes = 2 * 1024 * 1024;
 const maximumFramePixels = 32 * 1024 * 1024;
@@ -65,6 +66,7 @@ function completeWebp(bytes) {
   let animated = false;
   let animationHeader = false;
   let animationPixels = 0;
+  const decodedFrames = new Set();
   let pictureSize;
   for (const { type, data } of chunks(bytes, 12)) {
     switch (type) {
@@ -85,10 +87,16 @@ function completeWebp(bytes) {
         const width = 1 + data.readUIntLE(6, 3);
         const height = 1 + data.readUIntLE(9, 3);
         const pixels = width * height;
-        animationPixels += pixels;
         if (x + width > canvas[0] || y + height > canvas[1] ||
-            pixels > maximumFramePixels || animationPixels > maximumAnimationPixels ||
-            !decodeFrame(data, width, height)) return false;
+            pixels > maximumFramePixels) return false;
+        // Encoded dimensions and payload determine the decoder's input.
+        // Position, timing and blend flags are checked per frame above.
+        const frameKey = createHash("sha256").update(data.subarray(6, 12)).update(data.subarray(16)).digest("hex");
+        if (!decodedFrames.has(frameKey)) {
+          animationPixels += pixels;
+          if (animationPixels > maximumAnimationPixels || !decodeFrame(data, width, height)) return false;
+          decodedFrames.add(frameKey);
+        }
         break;
       }
       case "VP8 ":
@@ -98,7 +106,7 @@ function completeWebp(bytes) {
         break;
     }
   }
-  if (animated) return animationPixels > 0;
+  if (animated) return decodedFrames.size > 0;
   if (!pictureSize) return false;
   const [width, height] = pictureSize;
   return width * height > 0 && width * height <= maximumFramePixels &&

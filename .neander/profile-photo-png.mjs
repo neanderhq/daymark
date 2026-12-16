@@ -47,9 +47,14 @@ async function completeImage(image, bitsPerPixel, interlaced, paletteSize) {
   const storedMask = (1 << storedBits) - 1;
   const indicesPerByte = 8 / bitsPerPixel;
   const indexMask = (1 << bitsPerPixel) - 1;
-  const previousRowBytes = checkPalette ? Math.max(0, ...passes.filter(pass => pass.rows > 1)
-    .map(pass => Math.ceil((pass.stride - 1) * storedBits / 8))) : 0;
-  if (previousRowBytes > maximumPaletteRowBytes) return false;
+  let previousRowBytes = 0;
+  if (checkPalette) {
+    for (const pass of passes) {
+      const bytes = Math.ceil((pass.stride - 1) * storedBits / 8);
+      pass.keepPrevious = pass.rows > 1 && bytes <= maximumPaletteRowBytes;
+      if (pass.keepPrevious) previousRowBytes = Math.max(previousRowBytes, bytes);
+    }
+  }
   const previousRow = Buffer.alloc(previousRowBytes);
 
   const inflater = Readable.from(image.data).pipe(createInflate());
@@ -70,6 +75,9 @@ async function completeImage(image, bitsPerPixel, interlaced, paletteSize) {
         if (remaining === 0) {
           filter = chunk[offset++];
           if (filter > 4) return false;
+          // None and Sub need no previous row. Even Up, Average and Paeth
+          // can reconstruct the first row, where the previous samples are zero.
+          if (checkPalette && filter > 1 && rowsLeft < pass.rows && !pass.keepPrevious) return false;
           remaining = pass.stride - 1;
           left = 0;
           upperLeft = 0;
@@ -82,7 +90,7 @@ async function completeImage(image, bitsPerPixel, interlaced, paletteSize) {
             const bit = x * storedBits;
             const address = bit >>> 3;
             const shift = bit & 7;
-            const above = rowsLeft < pass.rows ? (previousRow[address] >>> shift) & storedMask : 0;
+            const above = filter > 1 && rowsLeft < pass.rows ? (previousRow[address] >>> shift) & storedMask : 0;
             let value = chunk[offset + i];
             switch (filter) {
               case 1: value += left; break;
@@ -95,7 +103,7 @@ async function completeImage(image, bitsPerPixel, interlaced, paletteSize) {
             for (let pixel = 0; pixel < pixels; pixel++) {
               if (((value >>> (8 - (pixel + 1) * bitsPerPixel)) & indexMask) >= paletteSize) return false;
             }
-            if (rowsLeft > 1) {
+            if (pass.keepPrevious && rowsLeft > 1) {
               previousRow[address] = (previousRow[address] & ~(storedMask << shift)) | value << shift;
             }
             left = value;

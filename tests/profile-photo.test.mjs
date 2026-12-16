@@ -21,7 +21,7 @@ function chunk(type, data = Buffer.alloc(0)) {
 
 const palette = Buffer.from([0, 0, 0, 255, 255, 255]);
 
-function png(width, height, scanlines, { depth = 8, indexed = false, interlaced = false } = {}) {
+function png(width, height, scanlines, { depth = 8, indexed = false, interlaced = false, colors = palette } = {}) {
   const header = Buffer.alloc(13);
   header.writeUInt32BE(width);
   header.writeUInt32BE(height, 4);
@@ -29,7 +29,7 @@ function png(width, height, scanlines, { depth = 8, indexed = false, interlaced 
   header[9] = indexed ? 3 : 0;
   header[12] = interlaced ? 1 : 0;
   return Buffer.concat([
-    pngSignature, chunk('IHDR', header), ...(indexed ? [chunk('PLTE', palette)] : []),
+    pngSignature, chunk('IHDR', header), ...(indexed ? [chunk('PLTE', colors)] : []),
     chunk('IDAT', deflateSync(scanlines)), chunk('IEND'),
   ]);
 }
@@ -218,13 +218,18 @@ test('profile photo validation preserves the saved image and profile on rejected
 
   // Check a complete indexed PNG whose rows exceed 16 MiB.
   const width = 16 * 1024 * 1024 + 1;
-  const wide = png(width, 2, Buffer.alloc(2 * (width + 1)), { indexed: true });
+  const wideRows = Buffer.alloc(2 * (width + 1));
+  const wideIndexed = { indexed: true, colors: Buffer.from(Array.from({ length: 17 * 3 }, (_, i) => i)) };
+  wideRows[width + 1] = 1; // The second row uses Sub and needs no prior row.
+  const wide = png(width, 2, wideRows, wideIndexed);
   assert.ok(wide.length <= maximumPhotoBytes);
   const count = storageWrites.length;
   const responses = await Promise.all([POST(request(wide)), POST(request(original, 'other'))]);
   assert.deepEqual(responses.map(response => response.status), [201, 201]);
   assert.equal(storageWrites.length, count + 2);
   assert.equal(profileWrites.length, count + 2);
+  wideRows[wideRows.length - 1] = 17;
+  await reject(png(width, 2, wideRows, wideIndexed));
   await assertStored(wide, 'image/png');
   await assertStored(original, 'image/png', 'other');
 
@@ -262,4 +267,14 @@ test('profile photo validation preserves the saved image and profile on rejected
   await accept(animationWebp, 'image/webp');
   await reject(animatedWebp(size, [fullFrame, incompleteFrame]));
   await assertStored(animationWebp, 'image/webp');
+
+  const repeatedFrameSize = 2048;
+  const repeatedFrameCount = 129;
+  const flatPng = png(repeatedFrameSize, repeatedFrameSize,
+    Buffer.alloc((repeatedFrameSize + 1) * repeatedFrameSize));
+  const repeatedFrame = await encode('cwebp', ['-quiet', '-lossless', '-o', '-', '--', '-'], [flatPng]);
+  assert.ok(repeatedFrameSize ** 2 * repeatedFrameCount > 512 * 1024 * 1024);
+  const repeatedAnimation = animatedWebp(repeatedFrameSize,
+    Array(repeatedFrameCount).fill(repeatedFrame.subarray(12)));
+  await accept(repeatedAnimation, 'image/webp');
 });
