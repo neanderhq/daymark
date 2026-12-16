@@ -509,8 +509,12 @@ try {
 
   await check('public-booking-recipient-verification', async () => {
     const namespace = 'daymark.booking-recipient:';
-    const recipientId = address => namespace + createHmac('sha256', env.DAYMARK_APP_SECRET).update(address).digest('hex');
-    const hostScope = namespace + createHash('sha256').update(host.id).digest('hex');
+    const hostDigest = createHash('sha256').update(host.id).digest('hex');
+    const challengeId = address => {
+      const recipientDigest = createHmac('sha256', env.DAYMARK_APP_SECRET).update(address).digest('hex');
+      return `${namespace}${recipientDigest}:${hostDigest}`;
+    };
+    const hostScope = namespace + hostDigest;
     const startUtc = at(4, 10);
     const link = await data(await owner.post('/api/booking-links', {
       data: { kind: 'one_off', name: 'Verified one-off', durationMinutes: 30, proposedStarts: [startUtc] },
@@ -544,7 +548,7 @@ try {
     await data(await postLink({ name: details.name, email: details.email, timezone: details.timezone, startUtc, answers: [] }), 202);
     assert.equal(sends(), beforeCrossRoute, 'The two public routes share the recipient mail budget');
     const proof = readCode(details.email);
-    const challenge = recipientId(details.email);
+    const challenge = challengeId(details.email);
     assert.equal((await postBooking({ ...details, email: email('different-recipient'), verificationCode: proof })).status(), 422);
     const expired = await db.query("UPDATE verification SET expires_at=(now() AT TIME ZONE 'UTC')-interval '1 second' WHERE id=$1", [challenge]);
     assert.equal(expired.rowCount, 1);
@@ -568,11 +572,32 @@ try {
     assert.equal(provider.state.attempts.filter(forBookingRecipient(email('verify-link'))).length, 1);
     await data(await visitor.post(`/api/public/bookings/${once.confirmationToken}/cancel`, { data: {} }));
 
+    const secondUsername = `other-${suffix}`;
+    await data(await other.patch('/api/event-type', { data: { ...defaultEvent, username: secondUsername } }));
+    const sharedMailbox = input(defaultEvent.slug, startUtc, 'shared-mailbox');
+    const otherBooking = { ...sharedMailbox, username: secondUsername, email: sharedMailbox.email.toUpperCase() };
+    const sharedStart = sends();
+    await data(await postBooking(sharedMailbox), 202);
+    const firstCode = readCode(sharedMailbox.email);
+    await data(await postBooking(otherBooking), 202);
+    const secondCode = readCode(sharedMailbox.email);
+    assert.equal(sends(), sharedStart + 2, 'Each host sends one verification email to the shared mailbox');
+    await data(await postBooking(sharedMailbox), 202);
+    await data(await postBooking(otherBooking), 202);
+    assert.equal(sends(), sharedStart + 2, 'Each host deduplicates its own pending challenge');
+    assert.equal((await postBooking({ ...sharedMailbox, verificationCode: secondCode })).status(), 422);
+    assert.equal((await postBooking({ ...otherBooking, verificationCode: firstCode })).status(), 422);
+    const firstBooking = await data(await postBooking({ ...sharedMailbox, verificationCode: firstCode }), 201);
+    const secondBooking = await data(await postBooking({ ...otherBooking, verificationCode: secondCode }), 201);
+    for (const booking of [firstBooking, secondBooking]) {
+      await data(await visitor.post(`/api/public/bookings/${booking.confirmationToken}/cancel`, { data: {} }));
+    }
+
     const advanceBackoff = async address => {
-      const { rows } = await db.query('SELECT value FROM verification WHERE id=$1', [recipientId(address)]);
+      const { rows } = await db.query('SELECT value FROM verification WHERE id=$1', [challengeId(address)]);
       assert.match(rows[0].value, /^retry:\d+$/);
       assert.ok(Number(rows[0].value.slice('retry:'.length)) > Date.now(), 'A throttle records a future retry time');
-      await db.query("UPDATE verification SET value='retry:0' WHERE id=$1", [recipientId(address)]);
+      await db.query("UPDATE verification SET value='retry:0' WHERE id=$1", [challengeId(address)]);
     };
     const retry = input(defaultEvent.slug, startUtc, 'verify-retry');
     const retryStart = sends();
@@ -588,6 +613,9 @@ try {
       assert.deepEqual(await data(response, 202), { verificationRequired: true });
     }
     assert.equal(sends(), retryStart + 2, 'Concurrent retries share a single delivery attempt');
+    assert.equal((await postBooking({ ...retry, username: secondUsername })).status(), 429,
+      'The initial send and retry use the recipient budget across hosts');
+    assert.equal(sends(), retryStart + 2);
     assert.deepEqual((await pendingRows()).rows, beforeRetry);
     assert.equal(provider.state.scheduleCalls.length, schedulesBeforeRetry);
     const recovered = await data(await postBooking({ ...retry, verificationCode: readCode(retry.email) }), 201);
@@ -619,8 +647,6 @@ try {
     const delivered = await data(await postRetryLink({ ...unknown, verificationCode: readCode(unknown.email) }), 201);
     await data(await visitor.post(`/api/public/bookings/${delivered.confirmationToken}/cancel`, { data: {} }));
 
-    const secondUsername = `other-${suffix}`;
-    await data(await other.patch('/api/event-type', { data: { ...defaultEvent, username: secondUsername } }));
     const otherDetails = { ...input(defaultEvent.slug, startUtc, 'other-host-budget'), username: secondUsername };
     const fixturePrefix = `verification-budget-${suffix}-`;
     try {

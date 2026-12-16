@@ -10,6 +10,7 @@ const windowMs = 10 * 60_000;
 const retryBackoffMs = 30_000;
 const deploymentSendLimit = 100;
 const hostSendLimit = 25;
+const recipientSendLimit = 2;
 const codePattern = /^[A-Za-z0-9_-]{16}$/;
 const retryPrefix = "retry:";
 
@@ -32,8 +33,11 @@ export async function checkBookingRecipient(
 ): Promise<VerificationResult | undefined> {
   const secret = process.env.DAYMARK_APP_SECRET;
   if (!secret) return { kind: "unavailable" };
-  const id = namespace + createHmac("sha256", secret).update(email).digest("hex");
-  const identifier = namespace + digest(hostId);
+  // Challenge and retry rows share a mailbox prefix so both count toward its send limit.
+  const recipientScope = namespace + createHmac("sha256", secret).update(email).digest("hex") + ":";
+  const hostDigest = digest(hostId);
+  const id = recipientScope + hostDigest;
+  const identifier = namespace + hostDigest;
   if (submittedCode !== undefined) {
     if (typeof submittedCode !== "string" || !codePattern.test(submittedCode)) return { kind: "invalid" };
     const hash = digest(submittedCode);
@@ -55,7 +59,7 @@ export async function checkBookingRecipient(
   await transaction.delete(verification).where(and(scope, lte(verification.expiresAt, now)));
   const [existing] = await transaction.select().from(verification).where(eq(verification.id, id)).for("update");
   if (existing) {
-    if (existing.identifier !== identifier || existing.value === "used") return { kind: "limited" };
+    if (existing.value === "used") return { kind: "limited" };
     if (existing.value.startsWith("accepted:") || existing.value.startsWith("unknown:")) return { kind: "pending" };
     if (!existing.value.startsWith(retryPrefix) ||
         now.getTime() < Number(existing.value.slice(retryPrefix.length))) return { kind: "unavailable" };
@@ -64,8 +68,10 @@ export async function checkBookingRecipient(
   const [budget] = await transaction.select({
     total: count(),
     hostTotal: sql<number>`count(*) filter (where ${eq(verification.identifier, identifier)})`.mapWith(Number),
+    recipientTotal: sql<number>`count(*) filter (where ${like(verification.id, recipientScope + "%")})`.mapWith(Number),
   }).from(verification).where(scope);
-  if (budget.total >= deploymentSendLimit || budget.hostTotal >= hostSendLimit) return { kind: "limited" };
+  if (budget.total >= deploymentSendLimit || budget.hostTotal >= hostSendLimit ||
+      budget.recipientTotal >= recipientSendLimit) return { kind: "limited" };
 
   // Unknown includes in-flight requests, lost replies, and interrupted workers.
   // SES has no idempotency key, so only an explicit throttle permits a retry.
@@ -75,7 +81,7 @@ export async function checkBookingRecipient(
   if (existing) {
     await transaction.update(verification).set({ value: claim, expiresAt }).where(eq(verification.id, id));
     await transaction.insert(verification).values({
-      id: namespace + "attempt:" + randomUUID(), identifier, value: "attempt", expiresAt,
+      id: id + ":attempt:" + randomUUID(), identifier, value: "attempt", expiresAt,
     });
   } else {
     await transaction.insert(verification).values({ id, identifier, value: claim, expiresAt });
