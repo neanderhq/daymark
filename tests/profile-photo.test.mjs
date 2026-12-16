@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import test from 'node:test';
-import { crc32, deflateSync, Inflate } from 'node:zlib';
+import { crc32, deflateSync } from 'node:zlib';
+import { setImmediate } from 'node:timers/promises';
 import { Storage } from '@google-cloud/storage';
 import sharp from 'sharp';
 
@@ -219,33 +220,26 @@ test('profile photo validation preserves the saved image and profile on rejected
   await reject(png(5, 1, packed, adam7));
   await assertStored(interlaced, 'image/png');
 
-  const sliceBytes = 1024 * 1024;
-  const wideWidth = sliceBytes + 17;
+  const wideWidth = 8 * 1024 * 1024 + 17;
   const wideRows = Buffer.alloc(2 * (wideWidth + 1));
   wideRows[0] = wideRows[1] = 1; // Sub, with index 1 throughout the first row.
-  wideRows[wideWidth + 1] = 4; // Paeth, with indices 0 then 1 across the slice boundary.
+  wideRows[wideWidth + 1] = 4; // Paeth depends on the prior row across file reads.
   wideRows[wideWidth + 2] = 255;
-  const boundary = wideWidth + 2 + sliceBytes;
+  const boundary = wideWidth + 2 + wideWidth - 1;
   wideRows[boundary] = 1;
   const wide = png(wideWidth, 2, wideRows, { indexed: true });
   wideRows[boundary] = 2;
   const invalidWide = png(wideWidth, 2, wideRows, { indexed: true });
-  const push = Inflate.prototype.push;
-  let inflatedBytes = 0;
-  const inflateOutput = t.mock.method(Inflate.prototype, 'push', function (chunk, ...args) {
-    inflatedBytes += chunk?.length ?? 0;
-    return push.call(this, chunk, ...args);
-  });
+  const wideUpload = accept(wide, 'image/png');
   try {
-    await accept(wide, 'image/png');
-    assert.equal(inflatedBytes, wideRows.length, 'Inflate the wide PNG exactly once');
-    inflatedBytes = 0;
-    await reject(invalidWide);
-    assert.ok(inflatedBytes <= wideRows.length, 'Reject the invalid PNG in a single pass');
-    await assertStored(wide, 'image/png');
+    await setImmediate();
+    await reject(original, 503);
+    await assertStored(interlaced, 'image/png');
   } finally {
-    inflateOutput.mock.restore();
+    await wideUpload;
   }
+  await reject(invalidWide);
+  await assertStored(wide, 'image/png');
 
   const large = png(4097, 4096, Buffer.alloc((4097 + 1) * 4096));
   await accept(large, 'image/png');
@@ -263,9 +257,11 @@ test('profile photo validation preserves the saved image and profile on rejected
   await assertStored(jpeg, 'image/jpeg');
 
   const progressive = await sharp({
-    create: { width: 4097, height: 4096, channels: 3, background: 'white' },
-  }).grayscale().jpeg({ progressive: true }).toBuffer();
-  assert.equal((await sharp(progressive).metadata()).isProgressive, true);
+    create: { width: 6000, height: 6000, channels: 3, background: 'white' },
+  }).toColourspace('b-w').jpeg({ progressive: true }).toBuffer();
+  const progressiveMetadata = await sharp(progressive).metadata();
+  assert.equal(progressiveMetadata.isProgressive, true);
+  assert.ok(progressiveMetadata.width * progressiveMetadata.height > 32 * 1024 * 1024);
   await accept(progressive, 'image/jpeg');
 
   const hugeJpeg = largeJpeg();

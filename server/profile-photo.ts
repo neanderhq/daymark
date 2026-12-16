@@ -1,11 +1,12 @@
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import { resolve } from "node:path";
 import { Storage } from "@google-cloud/storage";
-import sharp from "sharp";
-import { completePng } from "./profile-photo-png";
 import { completeWebp } from "./profile-photo-webp";
 
 export const maximumPhotoBytes = 2 * 1024 * 1024;
-const maximumMultiscanJpegPixels = 32 * 1024 * 1024;
+const decoderTimeoutMs = 30_000;
+let validatingPhoto = false;
 
 export function photoContentType(bytes: Buffer): string | null {
   if (bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) return "image/png";
@@ -14,40 +15,56 @@ export function photoContentType(bytes: Buffer): string | null {
   return null;
 }
 
-function firstJpegScanIncludesAllComponents(bytes: Buffer, channels: number) {
-  // Start after SOI and walk length-prefixed segments up to the first scan.
-  // Skipping segment payloads avoids mistaking metadata for a scan marker.
-  let offset = 2;
-  while (offset + 4 <= bytes.length && bytes[offset++] === 0xff) {
-    while (bytes[offset] === 0xff) offset++;
-    const marker = bytes[offset++];
-    if (offset + 2 > bytes.length) return false;
-    const length = bytes.readUInt16BE(offset);
-    if (length < 2 || offset + length > bytes.length) return false;
-    if (marker === 0xda) return length >= 6 && bytes[offset + 2] === channels;
-    offset += length;
-  }
-  return false;
+function validateWithDecoder(command: string, args: string[], bytes: Buffer, invalidCodes: number[]) {
+  return new Promise<boolean>((resolve, reject) => {
+    const child = spawn(command, args, {
+      env: { PATH: process.env.PATH, TMPDIR: process.env.TMPDIR },
+      stdio: ["pipe", "ignore", "ignore"],
+    });
+    const deadline = setTimeout(() => child.kill("SIGKILL"), decoderTimeoutMs);
+    deadline.unref();
+    // A decoder may reject an image before it has read all of stdin.
+    child.stdin.on("error", () => {});
+    child.once("error", reject);
+    child.once("close", (code) => {
+      clearTimeout(deadline);
+      if (code === 0) resolve(true);
+      else if (code !== null && invalidCodes.includes(code)) resolve(false);
+      else reject(new Error("Profile photo decoder failed"));
+    });
+    child.stdin.end(bytes);
+  });
 }
 
-export async function validatedPhotoContentType(bytes: Buffer): Promise<string | null> {
-  const type = photoContentType(bytes);
-  if (!type) return null;
-  try {
-    if (type === "image/png") return await completePng(bytes) ? type : null;
-    if (type === "image/webp") return await completeWebp(bytes) ? type : null;
+type PhotoValidation = { status: "valid"; type: string } | { status: "invalid" } | { status: "busy" };
 
-    const image = sharp(bytes, { failOn: "warning", limitInputPixels: 65_535 ** 2 });
-    const { format, width, height, channels, isProgressive } = await image.metadata();
-    if (format !== "jpeg" || !width || !height || !channels) return null;
-    // Multi-scan decoders retain DCT coefficients for the whole image even
-    // with scaled output. Single-scan JPEGs can be decoded a row at a time.
-    if (width * height > maximumMultiscanJpegPixels &&
-        (isProgressive || !firstJpegScanIncludesAllComponents(bytes, channels))) return null;
-    await image.resize(1, 1, { fit: "fill", fastShrinkOnLoad: true }).raw().toBuffer();
-    return type;
-  } catch {
-    return null;
+export async function validateProfilePhoto(bytes: Buffer): Promise<PhotoValidation> {
+  const type = photoContentType(bytes);
+  if (!type) return { status: "invalid" };
+  if (validatingPhoto) return { status: "busy" };
+  validatingPhoto = true;
+  try {
+    let valid: boolean;
+    switch (type) {
+      case "image/png":
+        valid = await validateWithDecoder(process.execPath, [resolve(".neander/profile-photo-png.mjs")], bytes, [1]);
+        break;
+      case "image/jpeg":
+        // djpeg consumes every scan and checks the trailer. Scaling at decode
+        // time keeps the discarded output small even for large source images.
+        valid = await validateWithDecoder("djpeg",
+          ["-strict", "-scale", "1/8", "-maxmemory", "128m", "-outfile", "/dev/null"], bytes, [1, 2]);
+        break;
+      default:
+        try {
+          valid = await completeWebp(bytes);
+        } catch {
+          valid = false;
+        }
+    }
+    return valid ? { status: "valid", type } : { status: "invalid" };
+  } finally {
+    validatingPhoto = false;
   }
 }
 

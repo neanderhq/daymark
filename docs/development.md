@@ -8,6 +8,8 @@ Use Node and pnpm from `mise.toml`, then `pnpm install --frozen-lockfile`.
 `pnpm verify` runs source checks, unit tests, repository policy and the production
 build. `pnpm test:production` exercises the built image with an explicitly
 isolated PostgreSQL database and the official Firebase Auth emulator.
+Install libjpeg-turbo's `djpeg` command for local profile-photo uploads and
+their regression tests. The production image installs it with the app.
 The suite supplies fictional credentials and cleans up its own app/emulator.
 See `docs/testing.md` and `docs/native-service-test-mapping.md` for coverage.
 
