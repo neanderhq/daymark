@@ -9,6 +9,7 @@ import { availabilityDates, availabilityPayload } from '../server/calendar-avail
 import { getDateInTimezone, isIanaTimezone, zonedWallTimeToUtc } from '../server/timezone.ts';
 import { futureWeekday, samplePollDates, seed } from '../.neander/seed.mjs';
 import '../tests/managed-session.test.mjs';
+import '../tests/profile-photo.test.mjs';
 import '../tests/public-json-body.test.mjs';
 import { requireCurrentPublicBooking, RetiredPublicBookingLinkError, runLockedBookingWrite, StalePublicBookingDetailsError } from '../server/public-booking-identity.ts';
 
@@ -616,7 +617,7 @@ test('calendar snapshots escape event fields and fold UTF-8 lines', async () => 
 });
 
 
-test('profile photos reject active HTML/SVG and accept supported image signatures', async () => {
+test('profile photo content types are identified by signature', async () => {
   const {photoContentType}=await import('../server/profile-photo.ts');
   assert.equal(photoContentType(Buffer.from('<svg onload="alert(1)"></svg>')),null);
   assert.equal(photoContentType(Buffer.from('<html>not an image</html>')),null);
