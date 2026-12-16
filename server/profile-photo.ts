@@ -6,7 +6,10 @@ import { completeWebp } from "./profile-photo-webp";
 
 export const maximumPhotoBytes = 2 * 1024 * 1024;
 const decoderTimeoutMs = 30_000;
-let validatingPhoto = false;
+// One active decoder and at most two buffered uploads waiting for it.
+const maximumPendingValidations = 3;
+let pendingValidations = 0;
+let validationTail = Promise.resolve();
 
 export function photoContentType(bytes: Buffer): string | null {
   if (bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) return "image/png";
@@ -18,7 +21,10 @@ export function photoContentType(bytes: Buffer): string | null {
 function validateWithDecoder(command: string, args: string[], bytes: Buffer, invalidCodes: number[]) {
   return new Promise<boolean>((resolve, reject) => {
     const child = spawn(command, args, {
-      env: { PATH: process.env.PATH, TMPDIR: process.env.TMPDIR },
+      env: {
+        NODE_ENV: process.env.NODE_ENV ?? "production",
+        PATH: process.env.PATH,
+      },
       stdio: ["pipe", "ignore", "ignore"],
     });
     const deadline = setTimeout(() => child.kill("SIGKILL"), decoderTimeoutMs);
@@ -41,8 +47,12 @@ type PhotoValidation = { status: "valid"; type: string } | { status: "invalid" }
 export async function validateProfilePhoto(bytes: Buffer): Promise<PhotoValidation> {
   const type = photoContentType(bytes);
   if (!type) return { status: "invalid" };
-  if (validatingPhoto) return { status: "busy" };
-  validatingPhoto = true;
+  if (pendingValidations >= maximumPendingValidations) return { status: "busy" };
+  pendingValidations++;
+  const previous = validationTail;
+  const slot = Promise.withResolvers<void>();
+  validationTail = slot.promise;
+  await previous;
   try {
     let valid: boolean;
     switch (type) {
@@ -64,7 +74,8 @@ export async function validateProfilePhoto(bytes: Buffer): Promise<PhotoValidati
     }
     return valid ? { status: "valid", type } : { status: "invalid" };
   } finally {
-    validatingPhoto = false;
+    pendingValidations--;
+    slot.resolve();
   }
 }
 

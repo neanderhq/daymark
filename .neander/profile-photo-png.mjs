@@ -1,10 +1,8 @@
-import { mkdtemp, open, rm, unlink } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { Readable } from "node:stream";
 import { crc32, createInflate } from "node:zlib";
 
-const memoryRowBytes = 1024 * 1024;
+// Cloud Run charges its writable filesystem against instance memory too.
+const maximumPaletteRowBytes = 16 * 1024 * 1024;
 
 const colorModes = {
   0: { channels: 1, depths: [1, 2, 4, 8, 16] },
@@ -42,51 +40,13 @@ async function completeImage(image, bitsPerPixel, interlaced, paletteSize) {
 
   const checkPalette = paletteSize > 0 && paletteSize < 2 ** bitsPerPixel;
   const widestRow = checkPalette ? Math.max(0, ...passes.filter(pass => pass.rows > 1).map(pass => pass.rowBytes)) : 0;
-  const rowFile = widestRow > memoryRowBytes ? await openRowFile() : undefined;
-  try {
-    return await completeScanlines(image.data, passes, expectedSize, compressedSize,
-      bitsPerPixel, checkPalette ? paletteSize : 0, Buffer.alloc(Math.min(widestRow, memoryRowBytes)), rowFile);
-  } finally {
-    await rowFile?.close();
-  }
+  if (widestRow > maximumPaletteRowBytes) return false;
+  return completeScanlines(image.data, passes, expectedSize, compressedSize,
+    bitsPerPixel, checkPalette ? paletteSize : 0, Buffer.alloc(widestRow));
 }
 
-async function openRowFile() {
-  const directory = await mkdtemp(join(tmpdir(), "daymark-png-"));
-  const path = join(directory, "row");
-  try {
-    const file = await open(path, "wx+", 0o600);
-    try {
-      // The OS reclaims an unlinked row even if the validator is terminated.
-      await unlink(path);
-      return file;
-    } catch (error) {
-      await file.close();
-      throw error;
-    }
-  } finally {
-    await rm(directory, { recursive: true, force: true });
-  }
-}
-
-async function transferRow(file, method, buffer, length, column) {
-  let offset = 0;
-  while (offset < length) {
-    if (method === "read") {
-      const { bytesRead } = await file.read(buffer, offset, length - offset, column + offset);
-      if (!bytesRead) throw new Error("Incomplete temporary PNG row");
-      offset += bytesRead;
-    } else {
-      const { bytesWritten } = await file.write(buffer, offset, length - offset, column + offset);
-      if (!bytesWritten) throw new Error("Could not write temporary PNG row");
-      offset += bytesWritten;
-    }
-  }
-}
-
-async function completeScanlines(data, passes, expectedSize, compressedSize, bitsPerPixel, paletteSize, previousRow, rowFile) {
+async function completeScanlines(data, passes, expectedSize, compressedSize, bitsPerPixel, paletteSize, previousRow) {
   const inflater = Readable.from(data).pipe(createInflate());
-  const diskRow = rowFile && Buffer.alloc(inflater.readableHighWaterMark * 2);
   let passIndex = 0;
   let row = 0;
   let column = 0;
@@ -109,16 +69,12 @@ async function completeScanlines(data, passes, expectedSize, compressedSize, bit
           left = 0;
           upperLeft = 0;
         }
-        const onDisk = diskRow && pass.rowBytes > previousRow.length && pass.rows > 1;
-        const count = Math.min(chunk.length - offset, pass.rowBytes - column, onDisk ? diskRow.length : Infinity);
+        const count = Math.min(chunk.length - offset, pass.rowBytes - column);
         const end = offset + count;
         if (paletteSize && count) {
-          const rowBuffer = onDisk ? diskRow : previousRow;
-          const start = onDisk ? 0 : column;
-          if (onDisk && row > 0 && filter > 1) await transferRow(rowFile, "read", rowBuffer, count, column);
           for (let i = 0; i < count; i++) {
-            const above = row > 0 && filter > 1 ? rowBuffer[start + i] : 0;
             const x = column + i;
+            const above = row > 0 && filter > 1 ? previousRow[x] : 0;
             let decoded = chunk[offset + i];
             switch (filter) {
               case 1: decoded += left; break;
@@ -127,7 +83,7 @@ async function completeScanlines(data, passes, expectedSize, compressedSize, bit
               case 4: decoded += paeth(left, above, upperLeft); break;
             }
             decoded &= 255;
-            if (row + 1 < pass.rows) rowBuffer[start + i] = decoded;
+            if (row + 1 < pass.rows) previousRow[x] = decoded;
             left = decoded;
             upperLeft = above;
             const pixels = Math.min(indicesPerByte, pass.columns - x * indicesPerByte);
@@ -136,7 +92,6 @@ async function completeScanlines(data, passes, expectedSize, compressedSize, bit
               if (index >= paletteSize) return false;
             }
           }
-          if (onDisk && row + 1 < pass.rows) await transferRow(rowFile, "write", rowBuffer, count, column);
         }
         column += count;
         offset = end;

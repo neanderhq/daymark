@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import test from 'node:test';
 import { crc32, deflateSync } from 'node:zlib';
-import { setImmediate } from 'node:timers/promises';
 import { Storage } from '@google-cloud/storage';
 import sharp from 'sharp';
 
@@ -115,8 +114,12 @@ test('profile photo validation preserves the saved image and profile on rejected
   const serverUrl = new URL('../server/', import.meta.url);
   const moduleUrl = (source) => 'data:text/javascript,' + encodeURIComponent(source);
   const auth = moduleUrl(`
-    export const getAuth = () => ({ api: { getSession: ({ headers }) =>
-      headers.has('cookie') ? { user: { id: 'fixture-host' } } : null } });
+    export const getAuth = () => ({ api: { getSession: ({ headers }) => {
+      const account = headers.get('cookie');
+      if (account === 'session=host') return { user: { id: 'fixture-host' } };
+      if (account === 'session=other') return { user: { id: 'fixture-other' } };
+      return null;
+    } } });
   `);
   const database = moduleUrl(`
     export const writes = [];
@@ -146,21 +149,25 @@ test('profile photo validation preserves the saved image and profile on rejected
     else process.env.NEANDER_STORAGE_BUCKET = bucket;
   });
   const storageWrites = [];
+  const photos = new Map();
   t.mock.method(Storage.prototype, 'bucket', () => ({
-    file: () => ({
-      save: async (bytes) => { storageWrites.push(bytes); },
-      download: async () => [storageWrites.at(-1)],
+    file: (key) => ({
+      save: async (bytes) => {
+        storageWrites.push(bytes);
+        photos.set(key, bytes);
+      },
+      download: async () => [photos.get(key)],
     }),
   }));
 
   const { writes: profileWrites } = await import(database);
   const { GET, POST } = await import(routeUrl.href);
   const { maximumPhotoBytes } = await import('../server/profile-photo.ts');
-  const request = (body, signedIn = true) => new Request('http://localhost/api/profile/photo', {
-    method: body ? 'POST' : 'GET', body, headers: signedIn ? { cookie: 'session=fixture' } : {},
+  const request = (body, account = 'host') => new Request('http://localhost/api/profile/photo', {
+    method: body ? 'POST' : 'GET', body, headers: account ? { cookie: 'session=' + account } : {},
   });
-  async function assertStored(bytes, mime) {
-    const response = await GET(request());
+  async function assertStored(bytes, mime, account = 'host') {
+    const response = await GET(request(undefined, account));
     assert.equal(response.status, 200);
     assert.equal(response.headers.get('content-type'), mime);
     assert.deepEqual(Buffer.from(await response.arrayBuffer()), bytes);
@@ -176,9 +183,9 @@ test('profile photo validation preserves the saved image and profile on rejected
     assert.equal(profileWrites.at(-1).image, url);
     await assertStored(bytes, mime);
   }
-  async function reject(bytes, status = 400, signedIn = true) {
+  async function reject(bytes, status = 400, account = 'host') {
     const count = storageWrites.length;
-    assert.equal((await POST(request(bytes, signedIn))).status, status);
+    assert.equal((await POST(request(bytes, account))).status, status);
     assert.equal(storageWrites.length, count);
     assert.equal(profileWrites.length, count);
   }
@@ -223,21 +230,20 @@ test('profile photo validation preserves the saved image and profile on rejected
   const wideWidth = 8 * 1024 * 1024 + 17;
   const wideRows = Buffer.alloc(2 * (wideWidth + 1));
   wideRows[0] = wideRows[1] = 1; // Sub, with index 1 throughout the first row.
-  wideRows[wideWidth + 1] = 4; // Paeth depends on the prior row across file reads.
+  wideRows[wideWidth + 1] = 4; // Paeth depends on the prior row across inflater chunks.
   wideRows[wideWidth + 2] = 255;
   const boundary = wideWidth + 2 + wideWidth - 1;
   wideRows[boundary] = 1;
   const wide = png(wideWidth, 2, wideRows, { indexed: true });
   wideRows[boundary] = 2;
   const invalidWide = png(wideWidth, 2, wideRows, { indexed: true });
-  const wideUpload = accept(wide, 'image/png');
-  try {
-    await setImmediate();
-    await reject(original, 503);
-    await assertStored(interlaced, 'image/png');
-  } finally {
-    await wideUpload;
-  }
+  assert.ok(wide.length <= maximumPhotoBytes);
+  const writeCount = storageWrites.length;
+  const responses = await Promise.all([POST(request(wide)), POST(request(original, 'other'))]);
+  assert.deepEqual(responses.map(response => response.status), [201, 201]);
+  assert.equal(storageWrites.length, writeCount + 2);
+  assert.equal(profileWrites.length, writeCount + 2);
+  await assertStored(original, 'image/png', 'other');
   await reject(invalidWide);
   await assertStored(wide, 'image/png');
 
