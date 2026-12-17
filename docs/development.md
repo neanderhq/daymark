@@ -10,6 +10,8 @@ build. `pnpm test:production` exercises the built image with an explicitly
 isolated PostgreSQL database and the official Firebase Auth emulator.
 The suite supplies fictional credentials and cleans up its own app/emulator.
 See `docs/testing.md` and `docs/native-service-test-mapping.md` for coverage.
+Install the libjpeg-turbo and libwebp command-line tools for local profile photo
+uploads and tests. The production image installs both.
 
 `.env.example` contains only loopback test-fixture names. Production and preview
 bindings are supplied by Neander; do not copy operator credentials into it.
