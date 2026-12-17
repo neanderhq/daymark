@@ -30,7 +30,6 @@ screenshots:
   - .neander/screenshots/booking-email-and-calendar-download.png
   - .neander/screenshots/calendar-download-on-phone.png
 commands:
-  gallery: [pnpm, run, gallery]
   install: [pnpm, install, --frozen-lockfile]
   check: [pnpm, run, check]
   test: [pnpm, run, test]
