@@ -43,6 +43,7 @@ jobs:
           package_json_file: package.json
           run_install: false
       - run: pnpm install --frozen-lockfile
+      - run: sudo apt-get update && sudo apt-get install --yes libjpeg-turbo-progs webp
       - name: Check, test and build the app
         run: pnpm run verify
       - name: Verify poll ballot database work
