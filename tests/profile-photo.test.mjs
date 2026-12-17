@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { registerHooks } from 'node:module';
 import { Readable } from 'node:stream';
@@ -78,6 +78,15 @@ async function encode(command, args, raster) {
   ]);
   assert.equal(status, 0, command);
   return Buffer.concat(chunks);
+}
+
+function assertNeedsMoreDecoderMemory(command, args, bytes) {
+  const result = spawnSync('/bin/sh', [
+    '-c', 'ulimit -v 393216 || exit 125; exec "$@"', 'photo-fixture', command, ...args,
+  ], { input: bytes, encoding: 'utf8', stdio: ['pipe', 'ignore', 'pipe'] });
+  assert.equal(result.signal, null);
+  assert.notEqual(result.status, 0, command);
+  assert.match(result.stderr, /out.of.memory|insufficient memory|could not allocate|backing store|memory allocation/i);
 }
 
 function webpChunk(type, data) {
@@ -242,9 +251,10 @@ test('profile photo validation preserves the saved image and profile on rejected
   await reject(Buffer.concat([jpeg.subarray(0, scanStart + 1), jpeg.subarray(-2)]));
   await assertStored(jpeg, 'image/jpeg');
 
-  // The 4:2:0 coefficient planes for this progressive image exceed 256 MB.
-  const progressive = await encode('cjpeg', ['-progressive', '-sample', '2x2'], ppm(10000));
+  // The full 4:2:0 coefficient planes exceed the normal 384 MiB budget.
+  const progressive = await encode('cjpeg', ['-progressive', '-sample', '2x2'], ppm(12000));
   assert.ok(progressive.includes(Buffer.from([0xff, 0xc2])));
+  assertNeedsMoreDecoderMemory('djpeg', ['-strict', '-scale', '1/8', '-outfile', '/dev/null'], progressive);
   await accept(progressive, 'image/jpeg');
 
   const size = 32;
@@ -266,18 +276,29 @@ test('profile photo validation preserves the saved image and profile on rejected
   await reject(animatedWebp(size, [still.subarray(12), incomplete]));
   await assertStored(animated, 'image/webp');
 
-  const large = 7200;
-  assert.ok(large ** 2 > 48 * 1024 * 1024);
-  const largeLossless = await encode('cwebp', losslessArgs, [png(large, large, Buffer.alloc((large + 1) * large))]);
+  const large = 10400;
+  const losslessStride = 2 * large + 1;
+  const pattern = Buffer.alloc(losslessStride);
+  // More than 256 distinct colors prevents a packed palette from shrinking
+  // the decoder's raster. Repeating the row keeps the upload under 2 MB.
+  for (let x = 0; x < large; x++) {
+    pattern[2 * x + 1] = x % 256;
+    pattern[2 * x + 2] = 128 + Math.floor(x / 256);
+  }
+  const losslessRows = Buffer.alloc(losslessStride * large, pattern);
+  const largeLossless = await encode('cwebp', losslessArgs, [png(large, large, losslessRows, { alpha: true })]);
+  assert.equal(largeLossless.toString('ascii', 12, 16), 'VP8L');
+  assertNeedsMoreDecoderMemory('dwebp', ['-quiet', '-pam', '-resize', '1', '1', '-o', '/dev/null', '--', '-'], largeLossless);
   await accept(largeLossless, 'image/webp');
-  await accept(animatedWebp(large, [largeLossless.subarray(12)]), 'image/webp');
+  await accept(animatedWebp(large, [largeLossless.subarray(12)], true), 'image/webp');
 
-  const alphaStride = 2 * large + 1;
-  const alphaRows = Buffer.alloc(alphaStride * large);
-  for (let y = 0; y < large; y++) alphaRows.fill(128, y * alphaStride + 1, (y + 1) * alphaStride);
+  const alphaSize = 7200;
+  const alphaStride = 2 * alphaSize + 1;
+  const alphaRows = Buffer.alloc(alphaStride * alphaSize);
+  for (let y = 0; y < alphaSize; y++) alphaRows.fill(128, y * alphaStride + 1, (y + 1) * alphaStride);
   const largeAlpha = await encode('cwebp', ['-quiet', '-m', '0', '-o', '-', '--', '-'],
-    [png(large, large, alphaRows, { alpha: true })]);
+    [png(alphaSize, alphaSize, alphaRows, { alpha: true })]);
   assert.equal(largeAlpha.toString('ascii', 30, 34), 'ALPH');
   await accept(largeAlpha, 'image/webp');
-  await accept(animatedWebp(large, [largeAlpha.subarray(30)], true), 'image/webp');
+  await accept(animatedWebp(alphaSize, [largeAlpha.subarray(30)], true), 'image/webp');
 });

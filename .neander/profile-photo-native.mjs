@@ -2,14 +2,21 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 
 const maximumUploadBytes = 2 * 1024 * 1024;
-// Bound native decoder scratch independently of the app and wrapper. The
-// upload handler limits concurrency and kills the process group on timeout.
-const decoderAddressSpaceKiB = 384 * 1024;
+const regularAddressSpaceKiB = 384 * 1024;
+const minimumHeadroomKiB = 64 * 1024;
+const memoryFailure = /out.of.memory|insufficient memory|could not allocate|backing store|memory allocation/i;
 
-function decode(bytes, command, args) {
+function availableAddressSpaceKiB() {
+  // Node accounts for the current container's memory limit when exposed by
+  // the kernel. Leave room for the app to continue serving other requests.
+  const available = Math.floor(process.availableMemory() / 1024);
+  return available - Math.max(minimumHeadroomKiB, Math.ceil(available / 8));
+}
+
+function runDecoder(bytes, command, args, addressSpaceKiB) {
   const result = spawnSync("/bin/sh", [
     "-c", 'ulimit -v "$1" || exit 125; shift; exec "$@"',
-    "photo-decoder", String(decoderAddressSpaceKiB), command, ...args,
+    "photo-decoder", String(addressSpaceKiB), command, ...args,
   ], {
     input: bytes,
     encoding: "utf8",
@@ -18,11 +25,28 @@ function decode(bytes, command, args) {
   });
   if (result.status === 0) return true;
   if ((result.error && result.error.code !== "EPIPE") || result.signal || result.status === null ||
-      [125, 126, 127].includes(result.status) ||
-      /out.of.memory|could not allocate|backing store|memory allocation/i.test(result.stderr ?? "")) {
+      [125, 126, 127].includes(result.status)) {
     throw new Error("Photo decoder unavailable");
   }
+  if (memoryFailure.test(result.stderr ?? "")) return null;
   return false;
+}
+
+function decode(bytes, command, args) {
+  const regularBudget = Math.min(regularAddressSpaceKiB, availableAddressSpaceKiB());
+  if (regularBudget > 0) {
+    const result = runDecoder(bytes, command, args, regularBudget);
+    if (result !== null) return result;
+
+    // Retry a decoder allocation failure once when this runtime has space.
+    // Both attempts share the upload handler's validation slot and deadline.
+    const retryBudget = availableAddressSpaceKiB();
+    if (retryBudget > regularBudget) {
+      const retry = runDecoder(bytes, command, args, retryBudget);
+      if (retry !== null) return retry;
+    }
+  }
+  throw new Error("Photo decoder memory unavailable");
 }
 
 function* chunks(bytes, offset) {
@@ -49,7 +73,7 @@ function pictureDimensions({ type, data }) {
 }
 
 function decodeWebp(bytes) {
-  // Resize output without cropping the input. The process limit covers
+  // Resize output without cropping the input. The process budget covers
   // full-resolution scratch used by the lossless and alpha decoders.
   return decode(bytes, "dwebp", ["-quiet", "-pam", "-resize", "1", "1", "-o", "/dev/null", "--", "-"]);
 }
