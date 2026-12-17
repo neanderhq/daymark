@@ -171,7 +171,9 @@ export function BookingWidget({
               return `/api/public/availability?${params}`;
             })();
         const response = await fetch(availabilityUrl, { signal: controller.signal });
-        const result = (await response.json().catch(() => ({}))) as { days?: Record<string, string[]>; error?: string };
+        const result = (await response.json()) as { days?: Record<string, string[]>; error?: string };
+        // The month or zone can change while the response body is still arriving.
+        if (controller.signal.aborted) return;
         if (
           bookingLink &&
           (response.status === 404 || response.status === 410) &&
@@ -189,8 +191,8 @@ export function BookingWidget({
         setLoadedKey(`${month}|${timezone}`);
         const freeDays = Object.keys(result.days).filter(day => result.days![day].length > 0);
         setDate(current => result.days![current]?.length ? current : freeDays[0] ?? `${month}-01`);
-      } catch (error) {
-        if (!(error instanceof DOMException && error.name === "AbortError")) {
+      } catch {
+        if (!controller.signal.aborted) {
           setAvailabilityError("Times couldn’t be loaded. Please try again.");
         }
       } finally {
