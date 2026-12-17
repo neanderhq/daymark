@@ -132,6 +132,32 @@ try {
   invitee.setDefaultTimeout(20000);
   invitee.on('pageerror', error => errors.push(error.message));
   await check('timezones', async () => {
+    // Change months after headers arrive but before the first body can be read.
+    // Only the interrupted response is simulated. The next month uses the real API.
+    const switching = await visitor.newPage();
+    await switching.addInitScript(() => {
+      const fetch = window.fetch;
+      window.fetch = async (url, options) => {
+        if (!String(url).startsWith('/api/public/availability?')) return fetch(url, options);
+        window.fetch = fetch;
+        const { signal } = options;
+        const response = new Response(null);
+        response.json = () => new Promise((_, reject) => {
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+          window.readingAvailability = true;
+        });
+        return response;
+      };
+    });
+    await switching.goto(origin + publicPath);
+    await switching.waitForFunction(() => window.readingAvailability, null, { timeout: 10_000 });
+    const heading = switching.locator('.calendar-nav h3');
+    const previous = await heading.innerText();
+    await switching.getByRole('button', { name: 'Next month', exact: true }).press('Enter');
+    await expect(heading).not.toHaveText(previous);
+    await expect(switching.locator('[data-calendar-date]:enabled').first()).toBeVisible();
+    await switching.close();
+
     const expected = await slots();
     for (const tz of ['UTC', 'Asia/Kolkata', 'America/New_York']) {
       assert.deepEqual(await slots(date, tz), expected);
