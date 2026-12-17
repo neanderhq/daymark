@@ -15,7 +15,7 @@ export function photoContentType(bytes: Buffer): string | null {
   return null;
 }
 
-export async function checkPngUpload(bytes: Buffer): Promise<boolean | null> {
+export async function checkPhotoUpload(bytes: Buffer, type: string): Promise<boolean | null> {
   // Run one validator per app process and let two uploads wait for it.
   if (pendingPhotoChecks >= maximumPendingPhotoChecks) return null;
   pendingPhotoChecks++;
@@ -25,11 +25,22 @@ export async function checkPngUpload(bytes: Buffer): Promise<boolean | null> {
   await previous;
   try {
     return await new Promise<boolean | null>((done) => {
-      const child = spawn(process.execPath, [resolve(".neander/profile-photo-png.mjs")], {
-        env: { NODE_ENV: process.env.NODE_ENV ?? "production" },
+      const args = type === "image/png"
+        ? [resolve(".neander/profile-photo-png.mjs")]
+        : [resolve(".neander/profile-photo-native.mjs"), type];
+      const child = spawn(process.execPath, args, {
+        env: { NODE_ENV: process.env.NODE_ENV ?? "production", PATH: process.env.PATH },
+        detached: true,
         stdio: ["pipe", "ignore", "ignore"],
       });
-      const deadline = setTimeout(() => child.kill("SIGKILL"), 30_000);
+      const deadline = setTimeout(() => {
+        if (!child.pid) return;
+        try {
+          process.kill(-child.pid, "SIGKILL");
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ESRCH") child.kill("SIGKILL");
+        }
+      }, 30_000);
       deadline.unref();
       // The validator may stop reading as soon as the image is rejected.
       child.stdin.on("error", () => {});

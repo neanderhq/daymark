@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { registerHooks } from 'node:module';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import test from 'node:test';
 import { crc32, deflateSync } from 'node:zlib';
 import { Storage } from '@google-cloud/storage';
@@ -17,12 +21,12 @@ function chunk(type, data = Buffer.alloc(0)) {
 
 const palette = Buffer.from([0, 0, 0, 255, 255, 255]);
 
-function png(width, height, scanlines, { depth = 8, indexed = false, interlaced = false, colors = palette } = {}) {
+function png(width, height, scanlines, { depth = 8, indexed = false, alpha = false, interlaced = false, colors = palette } = {}) {
   const header = Buffer.alloc(13);
   header.writeUInt32BE(width);
   header.writeUInt32BE(height, 4);
   header[8] = depth;
-  header[9] = indexed ? 3 : 0;
+  header[9] = indexed ? 3 : alpha ? 4 : 0;
   header[12] = interlaced ? 1 : 0;
   return Buffer.concat([
     pngSignature, chunk('IHDR', header), ...(indexed ? [chunk('PLTE', colors)] : []),
@@ -56,6 +60,49 @@ function animation(secondFrameRows, includeDefault, indexed = false) {
     ...(includeDefault ? [] : [frame(0), frameData(1, firstFrameRows)]),
     frame(includeDefault ? 1 : 2), frameData(includeDefault ? 2 : 3, secondFrameRows), chunk('IEND'),
   ]);
+}
+
+function* ppm(size) {
+  yield Buffer.from(`P6\n${size} ${size}\n255\n`);
+  const row = Buffer.alloc(size * 3);
+  for (let x = 0; x < size; x++) row[x * 3] = 120;
+  for (let y = 0; y < size; y++) yield row;
+}
+
+async function encode(command, args, raster) {
+  const child = spawn(command, args, { stdio: ['pipe', 'pipe', 'inherit'] });
+  const [chunks, , [status]] = await Promise.all([
+    Array.fromAsync(child.stdout),
+    pipeline(Readable.from(raster), child.stdin),
+    once(child, 'close'),
+  ]);
+  assert.equal(status, 0, command);
+  return Buffer.concat(chunks);
+}
+
+function webpChunk(type, data) {
+  const result = Buffer.alloc(8 + data.length + (data.length % 2));
+  result.write(type, 'ascii');
+  result.writeUInt32LE(data.length, 4);
+  data.copy(result, 8);
+  return result;
+}
+
+function webp(...chunks) {
+  return webpChunk('RIFF', Buffer.concat([Buffer.from('WEBP'), ...chunks]));
+}
+
+function animatedWebp(size, frames, alpha = false) {
+  const extended = Buffer.alloc(10);
+  extended[0] = alpha ? 0x12 : 0x02;
+  extended.writeUIntLE(size - 1, 4, 3);
+  extended.writeUIntLE(size - 1, 7, 3);
+  const frame = Buffer.alloc(16);
+  frame.writeUIntLE(size - 1, 6, 3);
+  frame.writeUIntLE(size - 1, 9, 3);
+  frame.writeUIntLE(100, 12, 3);
+  return webp(webpChunk('VP8X', extended), webpChunk('ANIM', Buffer.alloc(6)),
+    ...frames.map(image => webpChunk('ANMF', Buffer.concat([frame, image]))));
 }
 
 test('profile photo validation preserves the saved image and profile on rejected uploads', async (t) => {
@@ -187,4 +234,50 @@ test('profile photo validation preserves the saved image and profile on rejected
   const wideAdam = png(adamWidth, 4, adamRows, adamOptions);
   await accept(wideAdam, 'image/png');
   await assertStored(original, 'image/png', 'other');
+
+  const jpeg = await encode('cjpeg', [], ppm(32));
+  await accept(jpeg, 'image/jpeg');
+  const scan = jpeg.indexOf(Buffer.from([0xff, 0xda])) + 2;
+  const scanStart = scan + jpeg.readUInt16BE(scan);
+  await reject(Buffer.concat([jpeg.subarray(0, scanStart + 1), jpeg.subarray(-2)]));
+  await assertStored(jpeg, 'image/jpeg');
+
+  // The 4:2:0 coefficient planes for this progressive image exceed 256 MB.
+  const progressive = await encode('cjpeg', ['-progressive', '-sample', '2x2'], ppm(10000));
+  assert.ok(progressive.includes(Buffer.from([0xff, 0xc2])));
+  await accept(progressive, 'image/jpeg');
+
+  const size = 32;
+  const rows = Buffer.alloc((size + 1) * size);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) rows[y * (size + 1) + 1 + x] = (x * 73 + y * 29) % 256;
+  }
+  const losslessArgs = ['-quiet', '-lossless', '-m', '0', '-o', '-', '--', '-'];
+  const still = await encode('cwebp', losslessArgs, [png(size, size, rows)]);
+  assert.equal(still.toString('ascii', 12, 16), 'VP8L');
+  const payload = still.subarray(20, 20 + still.readUInt32LE(16));
+  const incomplete = webpChunk('VP8L', payload.subarray(0, Math.floor(payload.length / 2)));
+  await accept(still, 'image/webp');
+  await reject(webp(incomplete));
+  await assertStored(still, 'image/webp');
+
+  const animated = animatedWebp(size, [still.subarray(12), still.subarray(12)]);
+  await accept(animated, 'image/webp');
+  await reject(animatedWebp(size, [still.subarray(12), incomplete]));
+  await assertStored(animated, 'image/webp');
+
+  const large = 7200;
+  assert.ok(large ** 2 > 48 * 1024 * 1024);
+  const largeLossless = await encode('cwebp', losslessArgs, [png(large, large, Buffer.alloc((large + 1) * large))]);
+  await accept(largeLossless, 'image/webp');
+  await accept(animatedWebp(large, [largeLossless.subarray(12)]), 'image/webp');
+
+  const alphaStride = 2 * large + 1;
+  const alphaRows = Buffer.alloc(alphaStride * large);
+  for (let y = 0; y < large; y++) alphaRows.fill(128, y * alphaStride + 1, (y + 1) * alphaStride);
+  const largeAlpha = await encode('cwebp', ['-quiet', '-m', '0', '-o', '-', '--', '-'],
+    [png(large, large, alphaRows, { alpha: true })]);
+  assert.equal(largeAlpha.toString('ascii', 30, 34), 'ALPH');
+  await accept(largeAlpha, 'image/webp');
+  await accept(animatedWebp(large, [largeAlpha.subarray(30)], true), 'image/webp');
 });
