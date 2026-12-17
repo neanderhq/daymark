@@ -24,12 +24,13 @@ included:
   - PostgreSQL migrations
   - Fictional sample data
   - Managed-service Compose declaration and reminder function
-thumbnail: .neander/thumbnail.png
+thumbnail: .neander/screenshots/cover.png
 screenshots:
-  - .neander/gallery/reusable-booking-pages.png
-  - .neander/gallery/booking-email-and-calendar-download.png
-  - .neander/gallery/calendar-download-on-phone.png
+  - .neander/screenshots/reusable-booking-pages.png
+  - .neander/screenshots/booking-email-and-calendar-download.png
+  - .neander/screenshots/calendar-download-on-phone.png
 commands:
+  gallery: [pnpm, run, gallery]
   install: [pnpm, install, --frozen-lockfile]
   check: [pnpm, run, check]
   test: [pnpm, run, test]
