@@ -1,3 +1,4 @@
+import { Inbox } from "lucide-react";
 import type { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode } from "react";
 import { Alert, AlertDescription } from "../../components/ui/alert";
 import { Button as FoundationButton } from "../../components/ui/button";
@@ -48,7 +49,7 @@ export function PageHeader({ eyebrow, title, description, action }: { eyebrow?: 
 export function EmptyState({ title, description }: { title: string; description: string }) {
   return (
     <div className="empty-state">
-      <span className="empty-orbit" aria-hidden="true"><span /></span>
+      <span className="empty-orbit" aria-hidden="true"><Inbox size={18} /></span>
       <h3>{title}</h3>
       <p>{description}</p>
     </div>
