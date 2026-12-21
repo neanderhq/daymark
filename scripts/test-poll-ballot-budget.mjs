@@ -5,7 +5,7 @@ import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { request } from '@playwright/test';
 import { Client } from 'pg';
-import { checkPollBallotBudget, checkPollSendBudget } from './poll-ballot-budget.mjs';
+import { checkPollBallotBudget, checkPollSendBudget, checkPollSharedMailBudget } from './poll-ballot-budget.mjs';
 import { controlledProviders } from './test-milestone-providers.mjs';
 import { nativeLogin, startAuthEmulator } from './test-native-auth.mjs';
 
@@ -84,6 +84,7 @@ let provider;
 let app;
 let appExit;
 let owner;
+let otherOwner;
 let anonymous;
 try {
   await db.connect();
@@ -111,6 +112,7 @@ try {
   assert.ok(ready, 'The standalone build must be ready before running the poll checks');
   const requestOptions = { baseURL: origin.origin, extraHTTPHeaders: { origin: origin.origin } };
   owner = await request.newContext(requestOptions);
+  otherOwner = await request.newContext(requestOptions);
   anonymous = await request.newContext(requestOptions);
   await nativeLogin(owner, origin.origin, {
     name: 'Poll Budget Host',
@@ -120,6 +122,13 @@ try {
   }, true);
   const dashboard = await owner.get('/dashboard');
   assert.ok(dashboard.ok(), 'The signed-in host must be provisioned');
+  await nativeLogin(otherOwner, origin.origin, {
+    name: 'Second Poll Budget Host',
+    email: 'poll-budget-second-host@example.invalid',
+    password: `Fixture-only-${randomUUID()}`,
+    timezone: 'UTC',
+  }, true);
+  assert.ok((await otherOwner.get('/dashboard')).ok(), 'The second host must be provisioned');
   const dateAt = (offset, hour) => {
     const date = new Date();
     date.setUTCDate(date.getUTCDate() + 14 + offset);
@@ -143,9 +152,11 @@ try {
   }
   await checkPollBallotBudget({ db, owner, anonymous, dateAt, measureLegacyRead, codeFor });
   await checkPollSendBudget({ db, owner, anonymous, dateAt, provider });
+  await checkPollSharedMailBudget({ db, owner, otherOwner, anonymous, dateAt, provider });
   console.log('PASS poll ballot cap, concurrent voting, results and booking');
 } finally {
   await owner?.dispose();
+  await otherOwner?.dispose();
   await anonymous?.dispose();
   if (app?.kill()) await appExit;
   await auth?.close();
