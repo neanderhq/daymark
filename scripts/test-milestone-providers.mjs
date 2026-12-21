@@ -68,6 +68,7 @@ export async function controlledProviders({ proxyMail = true, onMail } = {}) {
         if (body.get('grant_type') === 'refresh_token') {
           state.refreshed++;
           assert.equal(body.get('refresh_token'), 'fixture-refresh');
+          await state.beforeRefreshResponse?.();
           if (state.revoked) return send(400, { error: 'invalid_grant' });
           return send(200, { access_token: 'fixture-access', expires_in: 3600 });
         }
