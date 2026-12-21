@@ -267,8 +267,14 @@ export async function checkPollSharedMailBudget({ db, owner, otherOwner, anonymo
   assert.equal(await activeCount(), 2, 'Using a proof keeps its send reservation');
   console.log('PASS concurrent poll confirmation emails share the mailbox allowance across hosts');
 
+  const legacyMailbox = 'previous-release@example.invalid';
+  const legacyCode = await seedPollVoteProof(db, third, legacyMailbox);
+  const beforeLegacyRequest = attempts().length;
+  await request(third, legacyMailbox);
+  assert.equal(attempts().length, beforeLegacyRequest, 'A pre-upgrade proof still enforces the poll cooldown');
+
   // Reserve prior sends from other fixture hosts, leaving one deployment slot.
-  for (const [index, total] of [75, 75, 75, 72].entries()) {
+  for (const [index, total] of [75, 75, 75, 71].entries()) {
     const historicalHost = namespace + digest(`historical-mail-host-${index}`) + ':';
     await seedUsedPollSends(db, pollScope(historicalHost, 'historical-poll'), total);
   }
@@ -282,5 +288,7 @@ export async function checkPollSharedMailBudget({ db, owner, otherOwner, anonymo
   await request(third, 'deployment-budget-suppressed@example.invalid');
   assert.equal(attempts().length, before + 1, 'A full deployment allowance suppresses further mail');
   assert.equal(await activeCount(), 300);
+  assert.equal((await vote(third, legacyMailbox, legacyCode)).status(), 201,
+    'An outstanding proof from the previous release remains redeemable even at the deployment limit');
   console.log('PASS concurrent poll confirmation emails share the deployment allowance across hosts');
 }
