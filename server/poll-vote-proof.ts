@@ -17,6 +17,8 @@ const recipientCooldown = 2 * 60_000;
 const hostSendLimit = 100;
 // Leave room for other polls when this poll reaches its allowance.
 const pollSendLimit = 80;
+const deploymentSendLimit = 300;
+const destinationSendLimit = 2;
 
 type PollScope = { hostId: string; id: string };
 type CodeResponse = { status: number; error?: string };
@@ -33,9 +35,12 @@ function pollSendScope(record: PollScope) {
   return hostSendScope(record.hostId) + digest(record.id) + ":";
 }
 
-function recipientIdentifier(record: PollScope, scope: string, email: string, secret: string) {
+function recipientIdentifiers(record: PollScope, scope: string, email: string, secret: string) {
   const recipient = createHmac("sha256", secret).update(JSON.stringify([record.id, email])).digest("hex");
-  return scope + recipient;
+  const destination = createHmac("sha256", secret).update(namespace + email).digest("hex");
+  const destinationSuffix = ":to:" + destination;
+  const legacy = scope + recipient;
+  return { current: legacy + destinationSuffix, legacy, destinationSuffix };
 }
 
 async function sendPollVoteCode(email: string, code: string) {
@@ -78,28 +83,31 @@ export async function requestPollVoteCode(token: string, body: Record<string, un
 
     const hostScope = hostSendScope(record.hostId);
     const pollScope = pollSendScope(record);
-    // Serialize allowance checks and reservations across all polls for this host.
-    await transaction.execute(sql`select pg_advisory_xact_lock(hashtextextended(${hostScope}, 0))`);
+    // Serialize poll mail reservations across app instances. SES runs after commit.
+    await transaction.execute(sql`select pg_advisory_xact_lock(hashtextextended(${namespace}, 0))`);
     const now = new Date();
-    const identifier = recipientIdentifier(record, pollScope, email, secret);
+    const identifiers = recipientIdentifiers(record, pollScope, email, secret);
     const [recent] = await transaction.select({ id: verification.id }).from(verification)
-      .where(and(eq(verification.identifier, identifier),
+      .where(and(inArray(verification.identifier, [identifiers.current, identifiers.legacy]),
         gte(verification.createdAt, new Date(now.getTime() - recipientCooldown)))).limit(1);
     if (recent) return { status: 202, send: false };
 
     const [active] = await transaction.select({
-      hostTotal: count(),
+      deploymentTotal: count(),
+      hostTotal: sql<number>`count(*) filter (where ${like(verification.identifier, hostScope + "%")})`.mapWith(Number),
       pollTotal: sql<number>`count(*) filter (where ${like(verification.identifier, pollScope + "%")})`.mapWith(Number),
+      destinationTotal: sql<number>`count(*) filter (where ${like(verification.identifier, "%" + identifiers.destinationSuffix)})`.mapWith(Number),
     }).from(verification)
-      .where(and(like(verification.identifier, hostScope + "%"), gt(verification.expiresAt, now)));
-    if (active.hostTotal >= hostSendLimit || active.pollTotal >= pollSendLimit) return { status: 202, send: false };
+      .where(and(like(verification.identifier, namespace + "%"), gt(verification.expiresAt, now)));
+    if (active.deploymentTotal >= deploymentSendLimit || active.destinationTotal >= destinationSendLimit ||
+        active.hostTotal >= hostSendLimit || active.pollTotal >= pollSendLimit) return { status: 202, send: false };
 
     const expired = transaction.select({ id: verification.id }).from(verification)
       .where(and(like(verification.identifier, namespace + "%"), lte(verification.expiresAt, now)))
       .limit(hostSendLimit).for("update", { skipLocked: true });
     await transaction.delete(verification).where(inArray(verification.id, expired));
     await transaction.insert(verification).values({
-      id: namespace + digest(code), identifier, value: "pending",
+      id: namespace + digest(code), identifier: identifiers.current, value: "pending",
       createdAt: now, expiresAt: new Date(now.getTime() + codeLifetime),
     });
     return { status: 202, send: true };
@@ -112,9 +120,11 @@ export async function requestPollVoteCode(token: string, body: Record<string, un
 export async function findPollVoteProof(transaction: DbTransaction, record: PollScope, email: string, code: string) {
   const secret = process.env.DAYMARK_APP_SECRET;
   if (!secret) return undefined;
+  const identifiers = recipientIdentifiers(record, pollSendScope(record), email, secret);
+  // Pre-upgrade proofs retain their original poll and mailbox binding until expiry.
   const [proof] = await transaction.select({ id: verification.id }).from(verification)
     .where(and(eq(verification.id, namespace + digest(code)),
-      eq(verification.identifier, recipientIdentifier(record, pollSendScope(record), email, secret)),
+      inArray(verification.identifier, [identifiers.current, identifiers.legacy]),
       eq(verification.value, "pending"),
       gt(verification.expiresAt, new Date()))).for("update");
   return proof;
