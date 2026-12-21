@@ -14,7 +14,7 @@ export default async function LoginPage() {
   return (
     <main className="auth-shell">
       <div className="auth-column">
-        <Link className="brand auth-brand" href="/"><BrandMark auth /><span data-ui="brand-name">Daymark</span></Link>
+        <Link className="brand auth-brand" href="/"><BrandMark auth /><span data-ui="brand-name">Scheduler</span></Link>
         <section className="auth-panel">
           <h1>Welcome back</h1>
           <p className="auth-intro">Log in to manage your availability and bookings.</p>

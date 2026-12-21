@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "slug": "daymark",
-  "name": "Daymark",
+  "name": "Scheduler",
   "lifecycle": "published",
   "repositoryVisibility": "public",
   "structureVersion": 1

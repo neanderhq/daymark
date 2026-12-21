@@ -1,11 +1,11 @@
-# Daymark
+# Scheduler
 
 A Neander scheduling clone with private host dashboards and public booking pages.
-Product inspiration: Calendly, with Daymark branding.
+Product inspiration: Calendly, with Scheduler branding.
 
 ## Use in Neander
 
-Choose Daymark from Starter Templates to create a new app. Neander reads
+Choose Scheduler from Starter Templates to create a new app. Neander reads
 `.neander/compose.yaml` and automatically provisions the app's database,
 Identity Platform sign-in, private Google Cloud Storage, SES email and Scheduler
 resources. Its declared reminder function is deployed for preview and publishing.
