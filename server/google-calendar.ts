@@ -220,7 +220,8 @@ export async function googleBusyTimes(hostId: string, start: Date, end: Date, tr
 export async function snapshotBookingCalendar(hostId: string, interval: BusyInterval): Promise<BookingCalendarSnapshot> {
   const expiresAt = performance.now() + bookingSnapshotMaxAgeMs;
   const budget = AbortSignal.timeout(calendarRequestBudgetMs);
-  return { interval, expiresAt, ...await readGoogleBusy(hostId, interval, undefined, budget) };
+  const result = await readGoogleBusy(hostId, interval, undefined, budget);
+  return { interval, expiresAt, ...result };
 }
 
 export async function requireCurrentBookingCalendar(
@@ -249,18 +250,17 @@ async function readGoogleBusy(hostId: string, { start, end }: BusyInterval, tran
   if (!connection) return { connectionId: null, busy: [] };
   if (!configuration() || connection.needsReconnect) throw new CalendarUnavailableError();
   try {
-    const access = async () => {
-      if (connection.accessExpiresAt.getTime() > Date.now() + 45_000) {
-        try {
-          return await readBusy(open(hostId, connection.accessCipher), start, end, budget);
-        } catch (error) {
-          if (!(error instanceof CalendarUnavailableError) || !error.reconnect) throw error;
-        }
+    if (connection.accessExpiresAt.getTime() > Date.now() + 45_000) {
+      try {
+        const busy = await readBusy(open(hostId, connection.accessCipher), start, end, budget);
+        return { connectionId: connection.id, busy };
+      } catch (error) {
+        if (!(error instanceof CalendarUnavailableError) || !error.reconnect) throw error;
       }
-      const token = await refreshAccess(connection, executor, budget);
-      return readBusy(token, start, end, budget);
-    };
-    return { connectionId: connection.id, busy: await access() };
+    }
+    const token = await refreshAccess(connection, executor, budget);
+    const busy = await readBusy(token, start, end, budget);
+    return { connectionId: connection.id, busy };
   } catch (error) {
     const failure = new CalendarUnavailableError(error instanceof CalendarUnavailableError ? error.reconnect : true, connection);
     if (!transaction) await recordCalendarFailure(failure);

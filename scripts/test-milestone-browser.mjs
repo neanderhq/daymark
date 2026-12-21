@@ -878,13 +878,17 @@ try {
       await Promise.race([providerEntered.promise, delay(2_000).then(() => {
         throw new Error('Both verified submissions should reach Google without waiting for the host lock');
       })]);
-      const [directProof, linkProof, unrelatedHost] = await Promise.all([
-        visitor.post('/api/public/bookings', { data: direct, timeout: 2_000 }),
+      const newRecipient = { ...direct, email: email('calendar-pending') };
+      const [directProof, linkProof, invalidProof, unrelatedHost] = await Promise.all([
+        visitor.post('/api/public/bookings', { data: newRecipient, timeout: 2_000 }),
         postLink(linked),
+        postLink({ ...linked, verificationCode: directVerified.verificationCode }),
         other.get('/api/me', { timeout: 2_000 }),
       ]);
       await data(directProof, 202);
+      assert.ok(readCode(newRecipient.email), 'The new recipient received proof while Google was pending');
       await data(linkProof, 202);
+      assert.equal(invalidProof.status(), 422, 'A proof for another mailbox is rejected before the provider wait');
       await data(unrelatedHost, 200);
       assert.equal(heldRequests, 2, 'Proof requests should finish without calling Google');
     } finally {

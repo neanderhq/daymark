@@ -87,27 +87,28 @@ export async function POST(request: Request, context: RouteContext) {
     const validated = validateBookingInput(body, questions);
     if (!validated.ok) return Response.json({ error: validated.error }, { status: 400 });
 
-    if (body.verificationCode === undefined) {
-      const { startUtc, inviteeTimezone } = validated.value;
-      const { hostId, hostTimezone, durationMinutes } = link;
-      const query = { hostId, hostTimezone, durationMinutes };
-      const available = link.kind === "one_off"
-        ? await getAvailableProposedStarts({ ...query, starts: link.proposedStarts })
-        : await getAvailableSlots({
-          ...query, date: getDateInTimezone(startUtc, inviteeTimezone), timezone: inviteeTimezone,
-        });
-      if (!available.some(start => start.getTime() === startUtc.getTime())) throw new StaleBookingDetailsError();
-    }
+    const { startUtc, inviteeTimezone } = validated.value;
+    const { hostId, hostTimezone, durationMinutes } = link;
+    const query = { hostId, hostTimezone, durationMinutes };
+    // Check local eligibility before issuing proof or reading the provider.
+    const available = link.kind === "one_off"
+      ? await getAvailableProposedStarts({
+        ...query, starts: link.proposedStarts.filter(start => start.getTime() === startUtc.getTime()),
+      })
+      : await getAvailableSlots({
+        ...query, date: getDateInTimezone(startUtc, inviteeTimezone), timezone: inviteeTimezone,
+      });
+    if (!available.some(start => start.getTime() === startUtc.getTime())) throw new StaleBookingDetailsError();
 
     return await createPublicBooking({
-      hostId: link.hostId,
+      hostId,
       bookingLinkId: link.id,
       ...(link.eventTypeId ? { eventTypeId: link.eventTypeId } : {}),
-      startUtc: validated.value.startUtc,
-      endUtc: new Date(validated.value.startUtc.getTime() + link.durationMinutes * 60_000),
+      startUtc,
+      endUtc: new Date(startUtc.getTime() + durationMinutes * 60_000),
       inviteeName: validated.value.inviteeName,
       inviteeEmail: validated.value.inviteeEmail,
-      inviteeTimezone: validated.value.inviteeTimezone,
+      inviteeTimezone,
       answers: validated.value.answers,
     }, body.verificationCode);
   } catch (error) {
