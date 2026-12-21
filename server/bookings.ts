@@ -1,6 +1,17 @@
-import { googleBusyTimes, recordCalendarFailure } from "./google-calendar";
+import {
+  googleBusyTimes,
+  recordCalendarFailure,
+  requireCurrentBookingCalendar,
+  snapshotBookingCalendar,
+  type BookingCalendarSnapshot,
+} from "./google-calendar";
 import { deliverBookingEmail, queueBookingEmail } from "./booking-email";
-import { bookingVerificationResponse, checkBookingRecipient } from "./booking-verification";
+import {
+  bookingVerificationResponse,
+  consumeBookingRecipient,
+  prepareBookingRecipient,
+  type BookingRecipientProof,
+} from "./booking-verification";
 import { reconcileBookingReminder } from "./booking-reminders";
 import { randomBytes } from "node:crypto";
 
@@ -18,14 +29,13 @@ import {
   normalizeUserName,
 } from "./profile-validation";
 import { invalidQuestionDetailsMessage, isUniqueViolation } from "./scheduling";
-import { availabilityRule, booking, bookingAnswer, bookingAttendee, bookingLink, eventType, poll, pollOption, user } from "./schema";
+import { booking, bookingAnswer, bookingAttendee, bookingLink, eventType, poll, pollOption, user } from "./schema";
 import {
   bufferedInterval,
   getAvailabilityRules,
   getAvailableProposedStarts,
   getAvailableSlots,
   intervalsOverlap,
-  normalizeAvailabilityRules,
 } from "./slots";
 import { getDateInTimezone, isIanaTimezone } from "./timezone";
 
@@ -224,12 +234,19 @@ type PublicBooking = Omit<NewBooking, "pollId" | "attendees" | "durationMinutes"
 );
 
 export async function createPublicBooking(input: PublicBooking, verificationCode: unknown) {
-  const result = await writeBooking(input, verificationCode);
+  const email = normalizeEmail(input.inviteeEmail);
+  if (email === null) throw new Error(invalidBookingDetailsMessage);
+  const recipient = await prepareBookingRecipient(input.hostId, email, verificationCode);
+  if (recipient.kind !== "verified") return bookingVerificationResponse(recipient);
+
+  const rules = await getAvailabilityRules(input.hostId);
+  const calendar = await snapshotBookingCalendar(input.hostId, bufferedInterval(input.startUtc, input.endUtc, rules));
+  const result = await writeBooking(input, { proof: recipient.proof, calendar });
   if (result.kind !== "created") return bookingVerificationResponse(result);
   return Response.json({ id: result.id, confirmationToken: result.confirmationToken }, { status: 201 });
 }
 
-async function writeBooking(input: NewBooking, verificationCode?: unknown) {
+async function writeBooking(input: NewBooking, publicChecks?: { proof: BookingRecipientProof; calendar: BookingCalendarSnapshot }) {
   const fallbackName = normalizeUserName(input.inviteeName);
   const fallbackEmail = normalizeEmail(input.inviteeEmail);
   if (!input.pollId && (fallbackName === null || fallbackEmail === null)) {
@@ -331,21 +348,7 @@ async function writeBooking(input: NewBooking, verificationCode?: unknown) {
     }
     if (inviteeName === null || inviteeEmail === null) throw new Error(invalidBookingDetailsMessage);
 
-    const [ruleRow] = await transaction
-      .select({
-        bufferBeforeMinutes: availabilityRule.bufferBeforeMinutes,
-        bufferAfterMinutes: availabilityRule.bufferAfterMinutes,
-        minimumNoticeHours: availabilityRule.minimumNoticeHours,
-        bookingHorizonDays: availabilityRule.bookingHorizonDays,
-        startTimeIncrementMinutes: availabilityRule.startTimeIncrementMinutes,
-        dailyMeetingLimit: availabilityRule.dailyMeetingLimit,
-        weeklyMeetingLimit: availabilityRule.weeklyMeetingLimit,
-        monthlyMeetingLimit: availabilityRule.monthlyMeetingLimit,
-      })
-      .from(availabilityRule)
-      .where(eq(availabilityRule.userId, input.hostId))
-      .limit(1);
-    const rules = normalizeAvailabilityRules(ruleRow ?? null);
+    const rules = await getAvailabilityRules(input.hostId, transaction);
     if (link && input.startUtc.getTime() < Date.now() + rules.minimumNoticeHours * 3_600_000) {
       throw new StaleBookingDetailsError();
     }
@@ -408,11 +411,14 @@ async function writeBooking(input: NewBooking, verificationCode?: unknown) {
       if (!slots.some((slot) => slot.getTime() === input.startUtc.getTime())) throw new StaleBookingDetailsError();
     }
 
-    await checkCalendarConflict(transaction, input.hostId, candidateInterval);
-
     if (publicLink || link) {
-      const pending = await checkBookingRecipient(transaction, input.hostId, inviteeEmail, verificationCode);
-      if (pending) return pending;
+      if (!publicChecks) throw new Error(invalidBookingDetailsMessage);
+      const { proof, calendar } = publicChecks;
+      await requireCurrentBookingCalendar(transaction, input.hostId, candidateInterval, calendar);
+      if (calendar.busy.some(entry => intervalsOverlap(candidateInterval, entry))) throw new SlotTakenError();
+      if (!await consumeBookingRecipient(transaction, proof)) return { kind: "invalid" as const };
+    } else {
+      await checkCalendarConflict(transaction, input.hostId, candidateInterval);
     }
 
     const id = crypto.randomUUID();

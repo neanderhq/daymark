@@ -25,12 +25,22 @@ function digest(value: string) {
   return createHash("sha256").update(value).digest("hex");
 }
 
-export async function checkBookingRecipient(
-  transaction: DbTransaction,
+export type BookingRecipientProof = { id: string; identifier: string; hash: string };
+
+function availableProof({ id, identifier, hash }: BookingRecipientProof) {
+  return and(
+    eq(verification.id, id),
+    eq(verification.identifier, identifier),
+    inArray(verification.value, ["unknown:" + hash, "accepted:" + hash]),
+    gt(verification.expiresAt, sql`clock_timestamp() at time zone 'UTC'`),
+  );
+}
+
+export async function prepareBookingRecipient(
   hostId: string,
   email: string,
   submittedCode: unknown,
-): Promise<VerificationResult | undefined> {
+): Promise<VerificationResult | { kind: "verified"; proof: BookingRecipientProof }> {
   const secret = process.env.DAYMARK_APP_SECRET;
   if (!secret) return { kind: "unavailable" };
   // Challenge and retry rows share a mailbox prefix so both count toward its send limit.
@@ -40,18 +50,26 @@ export async function checkBookingRecipient(
   const identifier = namespace + hostDigest;
   if (submittedCode !== undefined) {
     if (typeof submittedCode !== "string" || !codePattern.test(submittedCode)) return { kind: "invalid" };
-    const hash = digest(submittedCode);
-    // Consume the proof in the booking transaction and keep its mail reservation.
-    const [used] = await transaction.update(verification).set({ value: "used" }).where(and(
-      eq(verification.id, id),
-      eq(verification.identifier, identifier),
-      inArray(verification.value, ["unknown:" + hash, "accepted:" + hash]),
-      gt(verification.expiresAt, sql`clock_timestamp() at time zone 'UTC'`),
-    )).returning({ id: verification.id });
-    return used ? undefined : { kind: "invalid" };
+    const proof = { id, identifier, hash: digest(submittedCode) };
+    const [current] = await getDb().select({ id: verification.id }).from(verification).where(availableProof(proof));
+    return current ? { kind: "verified", proof } : { kind: "invalid" };
   }
 
   if (!bookingEmailConfigured()) return { kind: "unavailable" };
+  return getDb().transaction(transaction => reserveBookingProof(transaction, { id, identifier, recipientScope, email }));
+}
+
+export async function consumeBookingRecipient(transaction: DbTransaction, proof: BookingRecipientProof) {
+  // Keep the reservation and let a failed booking roll back consumption.
+  const [used] = await transaction.update(verification).set({ value: "used" })
+    .where(availableProof(proof)).returning({ id: verification.id });
+  return Boolean(used);
+}
+
+async function reserveBookingProof(
+  transaction: DbTransaction,
+  { id, identifier, recipientScope, email }: { id: string; identifier: string; recipientScope: string; email: string },
+): Promise<VerificationResult> {
   // All issuers reserve budget before calling SES, including across app instances.
   await transaction.execute(sql`select pg_advisory_xact_lock(hashtextextended(${namespace}, 0))`);
   const now = new Date();

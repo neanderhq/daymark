@@ -8,8 +8,16 @@ import { googleCalendarConnection, googleCalendarRequest, user } from "./schema"
 const scope = "https://www.googleapis.com/auth/calendar.freebusy";
 const callbackPath = "/api/settings/google-calendar/callback";
 const publicError = "The host’s calendar is temporarily unavailable. Try again or contact the host.";
+const calendarRequestBudgetMs = 5_000;
+const bookingSnapshotMaxAgeMs = 10_000;
 
 export type BusyInterval = { start: Date; end: Date };
+export type BookingCalendarSnapshot = {
+  interval: BusyInterval;
+  connectionId: string | null;
+  busy: BusyInterval[];
+  expiresAt: number;
+};
 type Connection = typeof googleCalendarConnection.$inferSelect;
 type Tokens = { access_token: string; expires_in: number; refresh_token?: string; scope?: string };
 
@@ -70,13 +78,18 @@ export async function startGoogleCalendar(hostId: string, sessionId: string) {
   return url.href;
 }
 
-async function exchange(grant: Record<string, string>): Promise<Tokens> {
+function requestSignal(budget?: AbortSignal) {
+  const deadline = AbortSignal.timeout(3_000);
+  return budget ? AbortSignal.any([deadline, budget]) : deadline;
+}
+
+async function exchange(grant: Record<string, string>, budget?: AbortSignal): Promise<Tokens> {
   const config = configuration();
   if (!config) throw new CalendarUnavailableError();
   let response: Response;
   try {
     response = await fetch(providerEndpoint("https://oauth2.googleapis.com/token", "/google/token"), {
-      method: "POST", redirect: "error", signal: AbortSignal.timeout(3_000),
+      method: "POST", redirect: "error", signal: requestSignal(budget),
       body: new URLSearchParams({ client_id: config.clientId, client_secret: config.clientSecret, ...grant }),
     });
   } catch {
@@ -89,11 +102,11 @@ async function exchange(grant: Record<string, string>): Promise<Tokens> {
   return result as Tokens;
 }
 
-async function readBusy(accessToken: string, start: Date, end: Date): Promise<BusyInterval[]> {
+async function readBusy(accessToken: string, start: Date, end: Date, budget?: AbortSignal): Promise<BusyInterval[]> {
   let response: Response;
   try {
     response = await fetch(providerEndpoint("https://www.googleapis.com/calendar/v3/freeBusy", "/google/free-busy"), {
-      method: "POST", redirect: "error", signal: AbortSignal.timeout(3_000),
+      method: "POST", redirect: "error", signal: requestSignal(budget),
       headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
       body: JSON.stringify({ timeMin: start.toISOString(), timeMax: end.toISOString(), items: [{ id: "primary" }] }),
     });
@@ -184,33 +197,70 @@ export async function recordCalendarFailure(error: unknown) {
   ));
 }
 
-async function refreshAccess(connection: Connection, executor: ReturnType<typeof getDb> | DbTransaction) {
-  const tokens = await exchange({ grant_type: "refresh_token", refresh_token: open(connection.hostId, connection.refreshCipher) });
+async function refreshAccess(connection: Connection, executor: ReturnType<typeof getDb> | DbTransaction, budget?: AbortSignal) {
+  const tokens = await exchange(
+    { grant_type: "refresh_token", refresh_token: open(connection.hostId, connection.refreshCipher) }, budget,
+  );
   await executor.update(googleCalendarConnection).set({
     accessCipher: seal(connection.hostId, tokens.access_token),
     accessExpiresAt: new Date(Date.now() + tokens.expires_in * 1_000),
     ...(tokens.refresh_token ? { refreshCipher: seal(connection.hostId, tokens.refresh_token) } : {}),
-  }).where(and(eq(googleCalendarConnection.hostId, connection.hostId), eq(googleCalendarConnection.id, connection.id)));
+  }).where(and(
+    eq(googleCalendarConnection.hostId, connection.hostId),
+    eq(googleCalendarConnection.id, connection.id),
+    eq(googleCalendarConnection.accessCipher, connection.accessCipher),
+  ));
   return tokens.access_token;
 }
 
 export async function googleBusyTimes(hostId: string, start: Date, end: Date, transaction?: DbTransaction) {
+  return (await readGoogleBusy(hostId, { start, end }, transaction)).busy;
+}
+
+export async function snapshotBookingCalendar(hostId: string, interval: BusyInterval): Promise<BookingCalendarSnapshot> {
+  const expiresAt = performance.now() + bookingSnapshotMaxAgeMs;
+  const budget = AbortSignal.timeout(calendarRequestBudgetMs);
+  const result = await readGoogleBusy(hostId, interval, undefined, budget);
+  return { interval, expiresAt, ...result };
+}
+
+export async function requireCurrentBookingCalendar(
+  transaction: DbTransaction,
+  hostId: string,
+  interval: BusyInterval,
+  snapshot: BookingCalendarSnapshot,
+) {
+  // Connections and disconnections already serialize on the host lock. Also
+  // guard the current connection against a concurrent reconnect flag update.
+  const [current] = await transaction.select({
+    id: googleCalendarConnection.id, needsReconnect: googleCalendarConnection.needsReconnect,
+  }).from(googleCalendarConnection).where(eq(googleCalendarConnection.hostId, hostId)).for("share");
+  if (
+    (current?.id ?? null) !== snapshot.connectionId || current?.needsReconnect ||
+    interval.start < snapshot.interval.start || interval.end > snapshot.interval.end ||
+    performance.now() >= snapshot.expiresAt
+  ) {
+    throw new CalendarUnavailableError();
+  }
+}
+
+async function readGoogleBusy(hostId: string, { start, end }: BusyInterval, transaction?: DbTransaction, budget?: AbortSignal) {
   const executor = transaction ?? getDb();
   const [connection] = await executor.select().from(googleCalendarConnection).where(eq(googleCalendarConnection.hostId, hostId));
-  if (!connection) return [];
+  if (!connection) return { connectionId: null, busy: [] };
   if (!configuration() || connection.needsReconnect) throw new CalendarUnavailableError();
   try {
-    if (connection.accessExpiresAt.getTime() <= Date.now() + 45_000) {
-      return await readBusy(await refreshAccess(connection, executor), start, end);
-    }
-    try {
-      return await readBusy(open(hostId, connection.accessCipher), start, end);
-    } catch (error) {
-      if (error instanceof CalendarUnavailableError && error.reconnect) {
-        return await readBusy(await refreshAccess(connection, executor), start, end);
+    if (connection.accessExpiresAt.getTime() > Date.now() + 45_000) {
+      try {
+        const busy = await readBusy(open(hostId, connection.accessCipher), start, end, budget);
+        return { connectionId: connection.id, busy };
+      } catch (error) {
+        if (!(error instanceof CalendarUnavailableError) || !error.reconnect) throw error;
       }
-      throw error;
     }
+    const token = await refreshAccess(connection, executor, budget);
+    const busy = await readBusy(token, start, end, budget);
+    return { connectionId: connection.id, busy };
   } catch (error) {
     const failure = new CalendarUnavailableError(error instanceof CalendarUnavailableError ? error.reconnect : true, connection);
     if (!transaction) await recordCalendarFailure(failure);
