@@ -832,9 +832,9 @@ try {
     const linkAvailability = await data(await visitor.get(`/api/public/booking-links/${link.token}/availability`, { params: { date: at(3).slice(0, 10), tz: 'UTC' } }));
     assert.deepEqual(linkAvailability.slots, [at(3, 11)]);
     provider.state.busy = [busy(at(3, 11))];
-    assert.equal((await visitor.post(`/api/public/booking-links/${link.token}`, {
-      data: { name: 'Morgan Ellis', email: email('one-off'), timezone: 'UTC', startUtc: at(3, 11), answers: [] },
-    })).status(), 409);
+    const postLink = data => visitor.post(`/api/public/booking-links/${link.token}`, { data });
+    const details = { name: 'Morgan Ellis', email: email('stale'), timezone: 'UTC', startUtc: at(3, 11), answers: [] };
+    assert.equal((await bookWithProof(postLink, details, readCode)).status(), 409);
     assert.equal((await db.query('SELECT status FROM booking_link WHERE id=$1', [link.id])).rows[0].status, 'active');
 
     const poll = await data(await owner.post('/api/polls', {
@@ -850,6 +850,82 @@ try {
     assert.ok(!resultMail.payload.text.includes(finalized.confirmationToken));
     assert.ok(resultMail.payload.html.includes(`href="${origin.origin}/polls/${poll.token}"`));
     assert.ok(!resultMail.payload.html.includes(finalized.confirmationToken));
+  });
+
+  await check('public-booking-proof-and-calendar-lock-isolation', async () => {
+    const startUtc = at(3, 16);
+    const link = await data(await owner.post('/api/booking-links', {
+      data: { kind: 'one_off', name: 'Calendar concurrency', durationMinutes: 30, proposedStarts: [startUtc] },
+    }), 201);
+    const postLink = data => visitor.post(`/api/public/booking-links/${link.token}`, { data, timeout: 2_500 });
+    const direct = input(defaultEvent.slug, startUtc, 'calendar-direct');
+    const linked = { name: direct.name, email: email('calendar-link'), timezone: direct.timezone, startUtc, answers: [] };
+    const { verified: directVerified } = await requestBookingProof(postBooking, direct, readCode);
+    const { verified: linkVerified } = await requestBookingProof(postLink, linked, readCode);
+    assert.ok(directVerified && linkVerified, 'Both invitees have valid proofs for the same host and slot');
+
+    const providerEntered = Promise.withResolvers();
+    const releaseProvider = Promise.withResolvers();
+    let heldRequests = 0;
+    provider.state.beforeBusyResponse = ({ timeMin }) => {
+      if (timeMin !== startUtc) return;
+      if (++heldRequests === 2) providerEntered.resolve();
+      return releaseProvider.promise;
+    };
+    const writes = Promise.all([postBooking(directVerified), postLink(linkVerified)]);
+    writes.catch(() => {}); // The request deadline can fire before the provider gate is reached.
+    try {
+      await Promise.race([providerEntered.promise, delay(2_000).then(() => {
+        throw new Error('Both verified submissions should reach Google without waiting for the host lock');
+      })]);
+      const [directProof, linkProof, unrelatedHost] = await Promise.all([
+        visitor.post('/api/public/bookings', { data: direct, timeout: 2_000 }),
+        postLink(linked),
+        other.get('/api/me', { timeout: 2_000 }),
+      ]);
+      await data(directProof, 202);
+      await data(linkProof, 202);
+      await data(unrelatedHost, 200);
+      assert.equal(heldRequests, 2, 'Proof requests should finish without calling Google');
+    } finally {
+      releaseProvider.resolve();
+      delete provider.state.beforeBusyResponse;
+      await writes.catch(() => {});
+    }
+    const results = await writes;
+    assert.deepEqual(results.map(result => result.status()).sort(), [201, 409]);
+    const count = await db.query('SELECT count(*)::int AS count FROM booking WHERE host_id=$1 AND start_utc=$2', [host.id, startUtc]);
+    assert.equal(count.rows[0].count, 1, 'The host transaction still protects the slot across both public routes');
+    const created = await results.find(result => result.status() === 201).json();
+    await data(await visitor.post(`/api/public/bookings/${created.confirmationToken}/cancel`, { data: {} }));
+
+    const retry = results[0].status() === 409
+      ? () => postBooking(directVerified)
+      : () => postLink(linkVerified);
+    const snapshotEntered = Promise.withResolvers();
+    const releaseSnapshot = Promise.withResolvers();
+    provider.state.beforeBusyResponse = ({ timeMin }) => {
+      if (timeMin !== startUtc) return;
+      snapshotEntered.resolve();
+      return releaseSnapshot.promise;
+    };
+    const stale = retry();
+    stale.catch(() => {});
+    try {
+      await Promise.race([snapshotEntered.promise, delay(2_000).then(() => {
+        throw new Error('The retry should request a new calendar snapshot');
+      })]);
+      assert.equal((await owner.delete('/api/settings/google-calendar', { timeout: 2_000 })).status(), 204);
+    } finally {
+      releaseSnapshot.resolve();
+      delete provider.state.beforeBusyResponse;
+      await stale.catch(() => {});
+    }
+    assert.equal((await stale).status(), 503, 'A calendar disconnected during the read invalidates the snapshot');
+    const authorization = await authorize();
+    await assertCallback(await callback(owner, { state: authorization.searchParams.get('state'), code: provider.issueCode(authorization) }), 'connected');
+    const retried = await data(await retry(), 201);
+    await data(await visitor.post(`/api/public/bookings/${retried.confirmationToken}/cancel`, { data: {} }));
   });
 
   await check('google-calendar-conflict-checks-access', async () => {

@@ -16,7 +16,8 @@ import {
 } from "../../../../../server/booking-links";
 import { publicJsonLimits, readPublicJsonBody } from "../../../../../server/public-json-body";
 import { getQuestions, hasOnlyKeys } from "../../../../../server/scheduling";
-import { getAvailabilityRules } from "../../../../../server/slots";
+import { getAvailabilityRules, getAvailableProposedStarts, getAvailableSlots } from "../../../../../server/slots";
+import { getDateInTimezone } from "../../../../../server/timezone";
 
 type RouteContext = { params: Promise<{ token: string }> };
 
@@ -85,6 +86,18 @@ export async function POST(request: Request, context: RouteContext) {
     const questions = link.kind === "event_type" ? await getQuestions(link.hostId) : [];
     const validated = validateBookingInput(body, questions);
     if (!validated.ok) return Response.json({ error: validated.error }, { status: 400 });
+
+    if (body.verificationCode === undefined) {
+      const { startUtc, inviteeTimezone } = validated.value;
+      const { hostId, hostTimezone, durationMinutes } = link;
+      const query = { hostId, hostTimezone, durationMinutes };
+      const available = link.kind === "one_off"
+        ? await getAvailableProposedStarts({ ...query, starts: link.proposedStarts })
+        : await getAvailableSlots({
+          ...query, date: getDateInTimezone(startUtc, inviteeTimezone), timezone: inviteeTimezone,
+        });
+      if (!available.some(start => start.getTime() === startUtc.getTime())) throw new StaleBookingDetailsError();
+    }
 
     return await createPublicBooking({
       hostId: link.hostId,

@@ -85,6 +85,7 @@ export async function controlledProviders({ proxyMail = true, onMail } = {}) {
         const { timeMin, timeMax, items } = JSON.parse(raw);
         assert.deepEqual(items, [{ id: 'primary' }]);
         state.busyRequests.push({ timeMin, timeMax });
+        await state.beforeBusyResponse?.({ timeMin, timeMax });
         if (state.calendar === 'outage') return send(503, { error: 'provider diagnostics remain private' });
         const busy = state.busy.filter(({ start, end }) => end > timeMin && start < timeMax);
         return send(200, { calendars: { 'private-provider-address@example.invalid': { busy } } });
