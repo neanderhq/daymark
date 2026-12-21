@@ -14,11 +14,12 @@ assert.equal(process.env.DATABASE_URL, databaseUrl);
 // Load the production route handlers in Node so the test can inspect the
 // application's own pool without adding a runtime endpoint or a test setting.
 const serverPath = new URL('../server/', import.meta.url).href;
+const publicApiPath = new URL('../app/api/public/', import.meta.url).href;
 const directPath = new URL('../app/api/public/bookings/route.ts', import.meta.url).href;
 const linkPath = new URL('../app/api/public/booking-links/[token]/route.ts', import.meta.url).href;
 const hooks = registerHooks({
   resolve(specifier, context, nextResolve) {
-    if (context.parentURL?.startsWith(serverPath) || [directPath, linkPath].includes(context.parentURL)) {
+    if (context.parentURL?.startsWith(serverPath) || context.parentURL?.startsWith(publicApiPath)) {
       if (specifier.startsWith('.') && !/\.[cm]?[jt]sx?$/.test(specifier)) {
         return nextResolve(specifier + '.ts', context);
       }
@@ -75,7 +76,8 @@ const readCode = email => deliveredVerificationCode(provider.state.deliveries, e
 
 async function expectStatus(promise, status) {
   const response = await promise;
-  assert.equal(response.status, status, await response.text());
+  assert.equal(response.status, status);
+  await response.body?.cancel();
 }
 
 async function bounded(work, label) {
@@ -163,6 +165,15 @@ try {
     assert.deepEqual(unrelated, [{ id: otherHost }]);
   });
   console.log('PASS unrelated-host database work while calendar reads equal the pool capacity');
+
+  const sameSlot = [detailsAt('first-guest', 9), detailsAt('second-guest', 9)];
+  for (const details of sameSlot) await expectStatus(direct(details), 202);
+  const competingForSlot = await whileCalendarPending(2, sameSlot.map(details =>
+    () => direct({ ...details, verificationCode: readCode(details.email) })));
+  assert.deepEqual(competingForSlot.map(response => response.status).sort(), [201, 409]);
+  const slot = await db.query('SELECT 1 FROM booking WHERE host_id=$1 AND start_utc=$2', [host, at(9)]);
+  assert.equal(slot.rowCount, 1, 'Two valid proofs cannot double-book a slot');
+  console.log('PASS concurrent submissions with distinct proofs cannot double-book a slot');
 
   const proof = { ...directInvitee, verificationCode: readCode(directInvitee.email) };
   const competing = await whileCalendarPending(2, [
