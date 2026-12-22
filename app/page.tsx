@@ -13,7 +13,7 @@ export default async function Home() {
       <header className="site-header">
         <Link className="brand" href="/">
           <BrandMark />
-          <span data-ui="brand-name">Scheduler</span>
+          <span data-ui="brand-name">Neander Scheduler</span>
         </Link>
         <nav className="site-nav" aria-label="Account">
           {session ? (

@@ -52,7 +52,7 @@ async function sendPollVoteCode(email: string, code: string) {
       ConfigurationSetName: process.env.AWS_SES_CONFIGURATION_SET,
       Destination: { ToAddresses: [email] },
       Content: { Simple: {
-        Subject: { Data: "Confirm your Scheduler poll vote", Charset: "UTF-8" },
+        Subject: { Data: "Confirm your Neander Scheduler poll vote", Charset: "UTF-8" },
         Body: { Text: {
           Data: `Enter this code on the poll page to record your vote:\n\n${code}\n\nThe code expires in 15 minutes. If you did not request it, ignore this email.`,
           Charset: "UTF-8",

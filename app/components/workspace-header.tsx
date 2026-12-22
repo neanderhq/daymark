@@ -21,9 +21,9 @@ export function WorkspaceHeader({ user, parent, record }: {
     <header data-ui="shell-header" className="app-header workspace-header">
       <MobileNavigation />
       <nav className="flex min-w-0 flex-1 items-center gap-2 text-sm" aria-label="Breadcrumb">
-        <Link href="/dashboard" className={`inline-flex shrink-0 items-center gap-2 text-muted-foreground hover:underline max-md:min-h-11 max-md:font-semibold max-md:text-foreground ${record ? "max-sm:hidden" : ""}`} aria-label="Scheduler dashboard">
+        <Link href="/dashboard" className={`inline-flex shrink-0 items-center gap-2 text-muted-foreground hover:underline max-md:min-h-11 max-md:font-semibold max-md:text-foreground ${record ? "max-sm:hidden" : ""}`} aria-label="Neander Scheduler dashboard">
           <span className="md:hidden"><BrandMark /></span>
-          <span data-ui="brand-name">Scheduler</span>
+          <span data-ui="brand-name">Neander Scheduler</span>
         </Link>
         <span aria-hidden className={`text-muted-foreground ${record ? "max-sm:hidden" : ""}`}>/</span>
         {record && section ? <>

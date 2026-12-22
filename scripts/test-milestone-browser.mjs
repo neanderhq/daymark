@@ -536,7 +536,7 @@ try {
       const pending = await Promise.all([post(details), post({ ...details, email: details.email.toUpperCase() })]);
       for (const response of pending) assert.deepEqual(await data(response, 202), { verificationRequired: true });
       assert.equal(sends(), beforeSend + 1);
-      assert.equal(provider.state.attempts.at(-1).payload.subject, 'Verify your email for Scheduler');
+      assert.equal(provider.state.attempts.at(-1).payload.subject, 'Verify your email for Neander Scheduler');
       assert.ok((await data(await availability(defaultEvent.slug, { date: startUtc.slice(0, 10) }))).slots.includes(startUtc));
       assert.equal((await visitor.get(path)).status(), 200, 'Pending proof leaves the single-use link active');
       assert.deepEqual((await pendingRows()).rows, before);

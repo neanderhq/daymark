@@ -29,7 +29,7 @@ export function useDestination() {
 
 function Brand() {
   return <div className="flex items-center gap-2 text-sm font-semibold">
-    <BrandMark /><span data-ui="brand-name">Scheduler</span>
+    <BrandMark /><span data-ui="brand-name">Neander Scheduler</span>
   </div>;
 }
 
@@ -59,7 +59,7 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
   const label = rail ? "Expand sidebar" : "Collapse sidebar";
   return <TooltipProvider>
     <div className="workspace-layout" data-rail={rail}>
-      <aside className="workspace-sidebar hidden flex-col bg-sidebar md:flex" aria-label="Scheduler">
+      <aside className="workspace-sidebar hidden flex-col bg-sidebar md:flex" aria-label="Neander Scheduler">
         <div className="flex h-14 shrink-0 items-center justify-between border-b px-2">
           {!rail && <Brand />}
           <Tooltip>
@@ -86,7 +86,7 @@ export function MobileNavigation() {
       <Menu size={18} aria-hidden />
     </DialogTrigger>
     <DialogContent aria-describedby={undefined} className="workspace-drawer">
-      <DialogTitle className="sr-only">Scheduler navigation</DialogTitle>
+      <DialogTitle className="sr-only">Neander Scheduler navigation</DialogTitle>
       <div className="flex h-14 shrink-0 items-center border-b px-2"><Brand /></div>
       <Destinations onNavigate={() => setOpen(false)} />
     </DialogContent>

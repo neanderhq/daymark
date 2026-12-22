@@ -7,7 +7,7 @@ import "./globals.css";
 import "./style.css";
 import type { ReactNode } from "react";
 export const metadata = {
-  title: "Scheduler — thoughtful scheduling",
+  title: "Neander Scheduler — thoughtful scheduling",
   description: "A calm home for your scheduling work.",
 };
 export default function Layout({ children }: { children: ReactNode }) {

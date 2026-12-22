@@ -162,7 +162,7 @@ export async function checkPollSendBudget({ db, owner, anonymous, dateAt, provid
     "SELECT count(*)::int AS count FROM verification WHERE identifier LIKE $1 AND expires_at > (now() AT TIME ZONE 'UTC')",
     [scope + '%'],
   )).rows[0].count;
-  const attempts = () => provider.state.attempts.filter(({ payload }) => payload.subject === 'Confirm your Scheduler poll vote').length;
+  const attempts = () => provider.state.attempts.filter(({ payload }) => payload.subject === 'Confirm your Neander Scheduler poll vote').length;
   const request = ({ token }, email) => anonymous.post(`/api/public/polls/${token}/vote/request`, { data: { email } });
 
   const beforePollLimit = attempts();
@@ -246,7 +246,7 @@ export async function checkPollSharedMailBudget({ db, owner, otherOwner, anonymo
   const vote = (poll, email, code) => anonymous.post(`/api/public/polls/${poll.token}/vote`, {
     data: { name: 'Shared budget voter', email, code, optionIds: [poll.options[0].id] },
   });
-  const attempts = () => provider.state.attempts.filter(({ payload }) => payload.subject === 'Confirm your Scheduler poll vote');
+  const attempts = () => provider.state.attempts.filter(({ payload }) => payload.subject === 'Confirm your Neander Scheduler poll vote');
   const activeCount = async () => (await db.query(`SELECT count(*)::int AS total FROM verification
     WHERE identifier LIKE $1 AND expires_at > (now() AT TIME ZONE 'UTC')`, [namespace + '%'])).rows[0].total;
 
