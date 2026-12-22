@@ -229,7 +229,8 @@ test('availability and booking writes honor elapsed meeting time across a clock 
   const server = new URL('../server/', import.meta.url).href;
   const publicRoute = new URL('../app/api/public/availability/route.ts', import.meta.url);
   const linkRoute = new URL('../app/api/public/booking-links/[token]/availability/route.ts', import.meta.url);
-  const routePaths = new Set([fileURLToPath(publicRoute), fileURLToPath(linkRoute)]);
+  const linkBookingRoute = new URL('../app/api/public/booking-links/[token]/route.ts', import.meta.url);
+  const routePaths = new Set([publicRoute, linkRoute, linkBookingRoute].map(url => fileURLToPath(url)));
   const moduleUrl = source => `data:text/javascript,${encodeURIComponent(source)}`;
   const database = moduleUrl('export let database; export const setDb = value => { database = value; }; export const getDb = () => database;');
   const calendar = moduleUrl(`
@@ -238,6 +239,8 @@ test('availability and booking writes honor elapsed meeting time across a clock 
     export const googleBusyForDates = (hostId, dates) => { busyRequests.push({ hostId, dates }); return []; };
     export const calendarErrorResponse = () => null;
     export const recordCalendarFailure = () => {};
+    export const snapshotBookingCalendar = () => { throw new Error("Proof issuance must not call Google"); };
+    export const requireCurrentBookingCalendar = () => { throw new Error("Proof issuance must not enter a booking write"); };
   `);
   const fixtures = new Map([
     ['./db', database],
@@ -271,7 +274,8 @@ test('availability and booking writes honor elapsed meeting time across a clock 
   const { getAvailableSlots, getAvailableProposedStarts } = await import('../server/slots.ts');
   const { GET: monthAvailability } = await import(publicRoute.href);
   const { GET: linkAvailability } = await import(linkRoute.href);
-  const { createBooking, createPublicBooking, rescheduleBookingAsHost, StaleBookingDetailsError } = await import('../server/bookings.ts');
+  const { POST: submitLinkBooking } = await import(linkBookingRoute.href);
+  const { createBooking, rescheduleBookingAsHost, StaleBookingDetailsError } = await import('../server/bookings.ts');
   const { setDb } = await import(database);
   const { busyRequests } = await import(calendar);
   const hostId = 'fixture-host';
@@ -448,18 +452,24 @@ test('availability and booking writes honor elapsed meeting time across a clock 
   const availableStart = new Date(endOfYear+'T16:00:00Z');
   const proposedStarts = [blockedStart, availableStart];
   blocked.splice(0, blocked.length, {date:endOfYear,startMinute:600,endMinute:630});
-  const oneOff = {id:'fixture-one-off',hostId,kind:'one_off',status:'active',durationMinutes:30,proposedStarts};
+  const token = 'a'.repeat(32);
+  const oneOff = {
+    id: 'fixture-one-off', token, hostId, hostTimezone, kind: 'one_off',
+    status: 'active', meetingName: 'Fixture meeting', durationMinutes: 30, proposedStarts,
+  };
   rows.set(bookingLink, [oneOff]);
+  publicLinksByToken.set(token, oneOff);
   assert.deepEqual(await getAvailableProposedStarts({hostId,hostTimezone,durationMinutes:30,starts:proposedStarts}), [availableStart]);
   const writes = inserted.length;
-  const oneOffInput = {
-    hostId, bookingLinkId: oneOff.id, startUtc: blockedStart, endUtc: new Date(blockedStart.getTime() + 30 * 60_000),
-    inviteeName: 'Casey Example', inviteeEmail: 'casey@example.invalid', inviteeTimezone: 'UTC', answers: [],
-  };
-  await assert.rejects(createPublicBooking(oneOffInput, undefined), StaleBookingDetailsError);
-  const unconfigured = await createPublicBooking({
-    ...oneOffInput, startUtc: availableStart, endUtc: new Date(availableStart.getTime() + 30 * 60_000),
-  }, undefined);
+  const submit = start => submitLinkBooking(new Request(`http://127.0.0.1:3000/api/public/booking-links/${token}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      startUtc: start.toISOString(), name: 'Casey Example', email: 'casey@example.invalid', timezone: 'UTC', answers: [],
+    }),
+  }), { params: Promise.resolve({ token }) });
+  assert.equal((await submit(blockedStart)).status, 409);
+  const unconfigured = await submit(availableStart);
   assert.equal(unconfigured.status, 503);
   assert.equal(inserted.length, writes);
   assert.equal(oneOff.status, 'active');
