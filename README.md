@@ -1,58 +1,53 @@
-# Daymark
+# Daymark · A Calendly clone you can customize
 
-A Neander scheduling clone with private host dashboards and public booking pages.
-Product inspiration: Calendly, with Daymark branding.
+Give each meeting its own booking link. A client picks an open time, verifies their email and gets a private receipt they can use to reschedule or cancel. You manage the bookings in a private dashboard.
 
-## Use in Neander
+[Try a sample booking](https://neander.ai/templates/calendly-clone#demo) · [Use Daymark in Neander](https://app.neander.ai/starter-templates/calendly)
 
-Choose Daymark from Starter Templates to create a new app. Neander reads
-`.neander/compose.yaml` and automatically provisions the app's database,
-Identity Platform sign-in, private Google Cloud Storage, SES email and Scheduler
-resources. Its declared reminder function is deployed for preview and publishing.
-The app builder does not create cloud resources or supply provider credentials.
+The demo runs in your browser. You can book a time, move it and see the original slot open up again without sending an email.
 
-Create a host account, edit your booking page and availability, then share your
-public booking link. Invitees verify their email with a one-time code to reserve
-a time. They then receive booking confirmation/change emails and a
-reminder five minutes before the meeting, when booked sufficiently ahead.
-Booking receipts retain cancellation, rescheduling and calendar-file downloads.
-Hosts can upload a private profile photo in Settings.
+![A guest chooses a date and time for a 30-minute call in Daymark.](docs/screenshots/daymark-guest-calendar.png)
 
-Continue editing in the normal Neander project and Publish again to deploy
-changes. Each project owns its bindings; preview and published service data are
-separate. Updating the clone does not overwrite an existing user's app.
+## Get your own booking link
 
-Neander is the sole supported deployment target. There is no standalone Better
-Auth/Resend configuration or alternative cloud-provider setup.
+1. Open [Daymark](https://app.neander.ai/starter-templates/calendly), sign in to Neander and choose **Use this Template**. Neander sets up the app for you.
+2. Once the app is live, create a host account. You get a booking page with weekday hours. Change the meeting length and the hours guests can book.
+3. Open your public link in a private window. Book a test call and check the time in your dashboard before sharing the link.
 
-## Product features
+Of 32 launches from December 1 to 21, 2026, [18 went live in under 10 minutes](https://neander.ai/templates/calendly-clone#timing), two took longer and 12 failed. Allow extra time to set up your host profile and test your link.
 
-- Reusable booking pages, availability, buffers and booking limits.
-- Public bookings, private receipts, cancellation and rescheduling.
-- Meeting polls, one-off links and host-scoped contacts.
-- Native managed sign-in and private profile-photo storage.
-- Booking lifecycle email and scheduled meeting reminders.
-- Calendar-file downloads. Google Calendar OAuth is separate from the four
-  managed services and is not automatically provisioned or advertised as ready.
+[Neander’s free plan](https://neander.ai/pricing) includes monthly AI credits to customize Daymark and lets you deploy one app for free. To change the design, describe what you want in your project. Preview the result and choose **Publish** to update your live app.
+
+## What hosts and guests can do
+
+- Create reusable booking pages, one-off links and meeting polls. Each host has a private contact list and can upload a profile photo in Settings.
+- Set availability, add buffers between calls and cap how many meetings guests can book.
+- Send confirmation and change emails. Daymark schedules a reminder five minutes before the meeting when the guest books far enough ahead.
+- Download a calendar file from the receipt. Google Calendar sync requires a separate OAuth setup.
+
+<details>
+<summary>See the host dashboard and guest receipt</summary>
+
+![The host edits the first of three booking pages.](docs/screenshots/daymark-host-booking-pages.png)
+
+![The guest receipt shows a rescheduled appointment and controls for changing the booking.](docs/screenshots/daymark-guest-receipt.png)
+
+</details>
+
+## How deployment works
+
+Neander is the only supported deployment target. It reads `.neander/compose.yaml` and provisions the database, managed sign-in, private file storage, email and scheduled reminders. You don’t need to create cloud resources or supply provider credentials for these services.
+
+Each project has its own bindings. Preview and published data stay separate. The reminder function runs in both environments. An update to the starter leaves your existing project intact.
 
 ## Source and verification
 
-Next.js/React/TypeScript, PostgreSQL/Drizzle and supported native provider SDKs.
-Use Node and pnpm pinned in `mise.toml`. Read [development](docs/development.md),
-[testing](docs/testing.md) and the [auth/provider coverage mapping](docs/native-service-test-mapping.md).
-Local emulators and disposable databases are verification fixtures, not another
-supported hosting setup. Never run seeds or test suites against a customer DB.
+Daymark uses Next.js, React, TypeScript, PostgreSQL and Drizzle. Use the Node and pnpm versions pinned in `mise.toml`. Start with the [development guide](docs/development.md), [test instructions](docs/testing.md) and [auth and provider coverage](docs/native-service-test-mapping.md).
 
-The clone retains versioned migrations and fictional sample data. SQL seed does
-not create a login credential; a real app host signs up through managed auth.
-A new host receives its own booking page and weekday defaults.
+Use local emulators and disposable databases for verification only. Never run seeds or tests against a customer database. The repository includes versioned migrations and fictional sample data. The SQL seed creates no login credentials. Hosts sign up through managed authentication.
 
-`.neander/template.yaml` owns catalog metadata, sample-data initialization and
-verification commands. Neander's trusted publisher verifies a pinned Git commit
-and registers the tested images. Source changes are not released until normal
-review and publication complete. Existing user apps need normal republishing.
+`.neander/template.yaml` defines the catalog metadata, sample data initialization and verification commands. Neander’s publisher verifies a pinned Git commit and registers the tested images. Source changes go through review and publication. To update an existing app, publish it again from its project.
 
 ## License and security
 
-[MIT](LICENSE). Existing third-party attribution remains applicable.
-See [SECURITY.md](SECURITY.md) for vulnerability reporting and security checks.
+Daymark uses the [MIT license](LICENSE). Existing third-party attribution still applies. See [SECURITY.md](SECURITY.md) for vulnerability reporting and security checks.
