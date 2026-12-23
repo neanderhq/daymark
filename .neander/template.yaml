@@ -20,7 +20,7 @@ features:
   - Booking confirmation and change emails
   - Meeting reminders five minutes before the start
 included:
-  - Scheduler application
+  - Neander Meeting Booking application
   - PostgreSQL migrations
   - Fictional sample data
   - Managed-service Compose declaration and reminder function
