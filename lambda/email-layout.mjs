@@ -36,7 +36,7 @@ export function bookingEmailHtml({ heading, title, starts, ends, action }) {
     <tr><td align="center" style="padding:24px 16px">
       <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:576px;background:#fff;border:1px solid #cddbd1;border-radius:14px">
         <tr><td align="left" style="padding:24px">
-          <p style="margin:0 0 24px;color:#174639;font-size:20px;line-height:1.3;font-weight:bold">Neander Scheduler</p>
+          <p style="margin:0 0 24px;color:#174639;font-size:20px;line-height:1.3;font-weight:bold">Neander Meeting Booking</p>
           <h1 style="margin:0 0 10px;font-size:29px;line-height:1.2">${escapeHtml(heading)}</h1>
           <p dir="auto" style="margin:0 0 20px;color:#263e34;font-size:18px;font-weight:bold;line-height:1.4;word-wrap:break-word;overflow-wrap:anywhere">${escapeHtml(title)}</p>
           <p style="${detailsStyle}"><strong>Starts:</strong> ${escapeHtml(starts)}</p>

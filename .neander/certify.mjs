@@ -158,7 +158,7 @@ async function certifyPollVote() {
 
     const existing = new Set((await inbox('messages?page=1'))['hydra:member'].map(message => message.id));
     await data(await app(path + '/vote/request', 'POST', { email: mailbox }), 202, 'Request the confirmation email');
-    const messageId = await received('Confirm your Neander Scheduler poll vote', Date.now() + 120_000, existing);
+    const messageId = await received('Confirm your Neander Meeting Booking poll vote', Date.now() + 120_000, existing);
     const message = await inbox('messages/' + encodeURIComponent(messageId));
     const code = message.text?.match(/^([A-Za-z0-9_-]{22})\s*$/m)?.[1];
     if (!code) throw new Error('The staging inbox did not contain a poll confirmation code');
@@ -244,9 +244,9 @@ try {
   const { slots: pendingSlots } = await data(await app('/api/public/availability?' + pendingAvailability),
     200, 'Check that pending email proof leaves the slot open');
   assert.ok(pendingSlots.includes(start));
-  const codeMail = await received('Verify your email for Neander Scheduler', Date.now() + 120_000, existingMail);
+  const codeMail = await received('Verify your email for Neander Meeting Booking', Date.now() + 120_000, existingMail);
   const message = await inbox('messages/' + encodeURIComponent(codeMail));
-  const bookingCode = message.text?.match(/^Neander Scheduler booking code: ([A-Za-z0-9_-]{16})\s*$/m)?.[1];
+  const bookingCode = message.text?.match(/^Neander Meeting Booking booking code: ([A-Za-z0-9_-]{16})\s*$/m)?.[1];
   if (!bookingCode) throw new Error('The staging inbox did not contain a booking code');
   const booking = await data(await app('/api/public/bookings', 'POST', { ...details, verificationCode: bookingCode }),
     201, 'Create the verified booking and schedule its reminder');

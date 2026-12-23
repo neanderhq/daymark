@@ -136,7 +136,7 @@ export async function firstUseJourney({ browser, origin, database, auth, provide
       await wide.goto(origin + '/dashboard');
       await expect(wide.getByRole('heading', { name: 'Set up your first booking' })).toBeVisible();
       await capture(wide, 'first-use-owner-desktop');
-      const sidebar = wide.getByRole('complementary', { name: 'Neander Scheduler' });
+      const sidebar = wide.getByRole('complementary', { name: 'Neander Meeting Booking' });
       const header = wide.locator('[data-ui="shell-header"]');
       await expect(header).toHaveCount(1);
       await expect(header).toHaveCSS('height', '56px');
@@ -177,7 +177,7 @@ export async function firstUseJourney({ browser, origin, database, auth, provide
     await capture(page, 'first-use-hours-saved');
     await show(page, 'hours-reopened');
 
-    await page.getByRole('link', { name: 'Neander Scheduler dashboard' }).click();
+    await page.getByRole('link', { name: 'Neander Meeting Booking dashboard' }).click();
     await activate(page, page.getByRole('link', { name: 'Edit first booking page' }));
     await page.getByLabel('Event name').fill('Studio introduction');
     const active = page.getByRole('checkbox', { name: 'Active and ready to share' });
@@ -186,7 +186,7 @@ export async function firstUseJourney({ browser, origin, database, auth, provide
     await page.keyboard.press('Space');
     await activate(page, page.getByRole('button', { name: 'Save event type' }));
     await expect(page.getByText('Your event type is up to date.')).toBeVisible();
-    await page.getByRole('link', { name: 'Neander Scheduler dashboard' }).click();
+    await page.getByRole('link', { name: 'Neander Meeting Booking dashboard' }).click();
     const publicPage = page.getByRole('link', { name: 'Open booking page' });
     await expect(publicPage).toBeVisible();
     assert.equal(await publicPage.getAttribute('data-slot'), 'button');

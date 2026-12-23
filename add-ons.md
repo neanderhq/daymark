@@ -1,6 +1,6 @@
 # Managed capabilities
 
-Neander Scheduler is a Neander application. Its supported services are declared in
+Neander Meeting Booking is a Neander application. Its supported services are declared in
 [`.neander/compose.yaml`](.neander/compose.yaml) and implemented with native SDKs:
 
 | Capability | Application implementation |
