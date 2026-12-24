@@ -10,6 +10,12 @@ assert.equal(origin.href, origin.origin + '/');
 const mailboxToken = process.env.NEANDER_CERTIFICATION_MAIL_TOKEN;
 const mailbox = process.env.NEANDER_CERTIFICATION_INBOX;
 assert.ok(mailboxToken && mailbox);
+// The runner makes a separate inbox for the host, so host and guest mail never mix.
+const host = {
+  address: process.env.NEANDER_CERTIFICATION_OWNER_INBOX,
+  token: process.env.NEANDER_CERTIFICATION_OWNER_MAIL_TOKEN,
+};
+assert.ok(host.address && host.token, 'Require the run-scoped host inbox');
 
 async function web(url, options = {}) {
   return fetch(url, { redirect: 'error', signal: AbortSignal.timeout(20_000), ...options });
@@ -52,33 +58,18 @@ async function app(path, method = 'GET', body, authenticated = false) {
 }
 
 // Each certification publishes into a fresh Identity Platform tenant, so no host account exists
-// until this run creates one. The host gets its own disposable inbox to verify the address; the
-// approved inbox stays the booking guest, so host and guest mail never mix.
-async function mailTm(path, token, { method = 'GET', body, status = 200 } = {}) {
-  const headers = token ? { Authorization: 'Bearer ' + token } : {};
-  if (body !== undefined) headers['Content-Type'] = 'application/json';
-  const response = await web('https://api.mail.tm' + path,
-                             { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
-  assert.equal(response.status, status, 'Disposable mailbox ' + method + ' ' + path);
-  return status === 204 ? null : response.json();
-}
-
-async function createHostInbox() {
-  const domains = await mailTm('/domains');
-  const domain = domains['hydra:member'].find(row => row.isActive && !row.isPrivate)?.domain;
-  assert.ok(domain, 'Require a disposable mailbox domain');
-  const credentials = { address: 'daymark-host-' + randomUUID() + '@' + domain, password: randomUUID() };
-  const { id } = await mailTm('/accounts', null, { method: 'POST', body: credentials, status: 201 });
-  const { token } = await mailTm('/token', null, { method: 'POST', body: credentials });
-  return { id, address: credentials.address, token };
+// until this run creates one and verifies the address in the host inbox.
+async function hostMail(path) {
+  return data(await web('https://api.mail.tm' + path, { headers: { Authorization: 'Bearer ' + host.token } }),
+    200, 'Read the host inbox');
 }
 
 // Identity Platform action links name their tenant and API key; accept only this tenant's code.
-async function verificationCode(host, config) {
+async function verificationCode(config) {
   const deadline = Date.now() + 150_000;
   while (Date.now() < deadline) {
-    for (const listed of (await mailTm('/messages', host.token))['hydra:member']) {
-      const message = await mailTm('/messages/' + encodeURIComponent(listed.id), host.token);
+    for (const listed of (await hostMail('/messages'))['hydra:member']) {
+      const message = await hostMail('/messages/' + encodeURIComponent(listed.id));
       // The default Identity Platform email may have no plain-text part.
       const content = [message.text ?? '', ...(message.html ?? [])].join('\n');
       for (const raw of content.match(/https:\/\/[^\s<>"']+/g) || []) {
@@ -95,7 +86,7 @@ async function verificationCode(host, config) {
   assert.fail('The verification email for the new host did not arrive');
 }
 
-async function signIn(host) {
+async function signIn() {
   const config = await data(await app('/api/auth/managed'), 200, 'Read the active Firebase binding');
   assert.ok(config.projectId && config.tenantId && config.apiKey && !config.emulatorUrl, 'Require native Identity Platform');
   const send = (action, fields) => web(
@@ -113,7 +104,7 @@ async function signIn(host) {
   assert.equal(unverified.code, 'EMAIL_VERIFICATION_REQUIRED');
   await data(await send('sendOobCode', { requestType: 'VERIFY_EMAIL', idToken: created.idToken }),
     200, 'Send the verification email');
-  await data(await send('update', { oobCode: await verificationCode(host, config) }), 200, 'Verify the host address');
+  await data(await send('update', { oobCode: await verificationCode(config) }), 200, 'Verify the host address');
   const native = await data(await send('signInWithPassword', { email: host.address, password, returnSecureToken: true }),
     200, 'Sign in with the verified host');
   assert.equal(native.localId, created.localId);
@@ -199,97 +190,92 @@ await data(await app('/api/health'), 200, 'Reach the published staging app');
 const seed = new URLSearchParams({ username: 'maya-chen', eventSlug: 'discovery-call', tz: 'UTC',
                                   date: new Date().toISOString().slice(0, 10) });
 await data(await app('/api/public/availability?' + seed), 200, 'Read the seeded scheduling page');
-const host = await createHostInbox();
-try {
-  const userId = await signIn(host);
-  await certifyPollVote();
-  console.log('PASS managed email and verified poll voting');
-  const photoPath = '/api/profile/photo';
-  const photo = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=', 'base64');
-  const saved = await data(await app(photoPath, 'POST', photo, true), 201, 'Write the test photo to GCS');
-  await data(await app(photoPath, 'POST', photo.subarray(0, 45), true), 400, 'Reject the incomplete replacement');
-  const fetched = await app(photoPath, 'GET', undefined, true);
-  assert.equal(fetched.status, 200, 'Read the staged bucket object');
-  assert.equal(fetched.headers.get('content-type'), 'image/png');
-  assert.deepEqual(Buffer.from(await fetched.arrayBuffer()), photo);
-  assert.match(saved.url, /^\/api\/profile\/photo\?v=\d+$/);
-  const settings = await app('/settings', 'GET', undefined, true);
-  assert.equal(settings.status, 200, 'Read the saved profile settings');
-  assert.ok((await settings.text()).includes(`src="${saved.url}"`), 'Keep the saved profile photo URL');
-  assert.equal((await app(photoPath)).status, 401);
+const userId = await signIn();
+await certifyPollVote();
+console.log('PASS managed email and verified poll voting');
+const photoPath = '/api/profile/photo';
+const photo = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=', 'base64');
+const saved = await data(await app(photoPath, 'POST', photo, true), 201, 'Write the test photo to GCS');
+await data(await app(photoPath, 'POST', photo.subarray(0, 45), true), 400, 'Reject the incomplete replacement');
+const fetched = await app(photoPath, 'GET', undefined, true);
+assert.equal(fetched.status, 200, 'Read the staged bucket object');
+assert.equal(fetched.headers.get('content-type'), 'image/png');
+assert.deepEqual(Buffer.from(await fetched.arrayBuffer()), photo);
+assert.match(saved.url, /^\/api\/profile\/photo\?v=\d+$/);
+const settings = await app('/settings', 'GET', undefined, true);
+assert.equal(settings.status, 200, 'Read the saved profile settings');
+assert.ok((await settings.text()).includes(`src="${saved.url}"`), 'Keep the saved profile photo URL');
+assert.equal((await app(photoPath)).status, 401);
 
-  const title = 'Daymark certification ' + randomUUID();
-  const slug = 'staging-certification';
-  const event = await data(await app('/api/event-type', 'PATCH', {
-    name: title, slug, durationMinutes: 5, description: '', location: 'Staging test', active: true,
-  }, true), 200, 'Configure the dedicated test scheduling page');
-  await data(await app('/api/availability', 'PUT', {
-    ranges: Array.from({ length: 7 }, (_, weekday) => ({ weekday, startMinute: 0, endMinute: 1439 })),
-  }, true), 200, 'Save test availability');
-  await data(await app('/api/availability/rules', 'PUT', {
-    bufferBeforeMinutes: 0, bufferAfterMinutes: 0, minimumNoticeHours: 0, bookingHorizonDays: 2,
-    startTimeIncrementMinutes: 5, dailyMeetingLimit: null, weeklyMeetingLimit: null, monthlyMeetingLimit: null,
-  }, true), 200, 'Save test scheduling rules');
-  const start = await chooseBooking(event.username, slug);
-  const details = {
-    username: event.username, eventSlug: slug, startUtc: start, timezone: 'UTC',
-    name: 'Staging certification', email: mailbox, answers: [],
-  };
-  const existingMail = new Set((await inbox('messages?page=1'))['hydra:member'].map(message => message.id));
-  const pending = await data(await app('/api/public/bookings', 'POST', details), 202, 'Request booking email proof');
-  assert.deepEqual(pending, { verificationRequired: true });
-  const pendingAvailability = new URLSearchParams({
-    username: event.username, eventSlug: slug, tz: 'UTC', date: start.slice(0, 10),
-  });
-  const { slots: pendingSlots } = await data(await app('/api/public/availability?' + pendingAvailability),
-    200, 'Check that pending email proof leaves the slot open');
-  assert.ok(pendingSlots.includes(start));
-  const codeMail = await received('Verify your email for Daymark', Date.now() + 120_000, existingMail);
-  const message = await inbox('messages/' + encodeURIComponent(codeMail));
-  const bookingCode = message.text?.match(/^Daymark booking code: ([A-Za-z0-9_-]{16})\s*$/m)?.[1];
-  if (!bookingCode) throw new Error('The staging inbox did not contain a booking code');
-  const booking = await data(await app('/api/public/bookings', 'POST', { ...details, verificationCode: bookingCode }),
-    201, 'Create the verified booking and schedule its reminder');
-  const path = '/api/public/bookings/' + encodeURIComponent(booking.confirmationToken);
-  try {
-    assert.equal((await app('/booking/' + encodeURIComponent(booking.confirmationToken))).status, 200,
-      'Reload the persisted booking');
-    const date = start.slice(0, 10);
-    const nearby = new Date(Date.parse(start) + 5 * 60_000).toISOString();
-    const availability = new URLSearchParams({ username: event.username, eventSlug: slug, tz: 'UTC', date });
-    const { slots: newBookingSlots } = await data(await app('/api/public/availability?' + availability), 200,
-      'Load new-booking availability');
-    assert.ok(!newBookingSlots.includes(start) && newBookingSlots.includes(nearby),
-      'New-booking availability should hide the booked start and offer the nearby slot');
-    availability.set('rescheduleToken', booking.confirmationToken);
-    const { slots } = await data(await app('/api/public/availability?' + availability), 200,
-      'Load guest reschedule availability for the booking day');
-    assert.ok(!slots.includes(start) && slots.includes(nearby),
-      'Guest reschedule day should hide the current start and offer the nearby slot');
-    availability.delete('date');
-    availability.set('month', date.slice(0, 7));
-    const { days } = await data(await app('/api/public/availability?' + availability), 200,
-      'Load guest reschedule availability for the booking month');
-    assert.ok(!days[date].includes(start) && days[date].includes(nearby),
-      'Guest reschedule month should hide the current start and offer the nearby slot');
-    const unchanged = await data(await app(path + '/reschedule', 'POST', { startUtc: start }), 409,
-      'Reject an unchanged-time submission from a stale client');
-    assert.equal(unchanged.error, 'Choose an available time in the future.');
-    const confirmation = await received('Booking confirmed: ' + title, Date.now() + 180_000);
-    const reminder = await received('Meeting reminder: ' + title, Date.parse(start) + 120_000);
-    await writeFile(process.argv[2], JSON.stringify({
-      database: check(booking.id),
-      auth: check(userId),
-      storage: check(createHash('sha256').update(photo).digest('hex')),
-      email: check(confirmation),
-      scheduling: check(reminder),
-      functions: check(reminder),
-    }));
-  } finally {
-    await data(await app(path + '/cancel', 'POST', { reason: 'Staging certification completed' }), 200,
-      'Clean up the certification booking');
-    await data(await app('/api/auth/managed', 'DELETE', undefined, true), 200, 'Close the test session');
-  }
+const title = 'Daymark certification ' + randomUUID();
+const slug = 'staging-certification';
+const event = await data(await app('/api/event-type', 'PATCH', {
+  name: title, slug, durationMinutes: 5, description: '', location: 'Staging test', active: true,
+}, true), 200, 'Configure the dedicated test scheduling page');
+await data(await app('/api/availability', 'PUT', {
+  ranges: Array.from({ length: 7 }, (_, weekday) => ({ weekday, startMinute: 0, endMinute: 1439 })),
+}, true), 200, 'Save test availability');
+await data(await app('/api/availability/rules', 'PUT', {
+  bufferBeforeMinutes: 0, bufferAfterMinutes: 0, minimumNoticeHours: 0, bookingHorizonDays: 2,
+  startTimeIncrementMinutes: 5, dailyMeetingLimit: null, weeklyMeetingLimit: null, monthlyMeetingLimit: null,
+}, true), 200, 'Save test scheduling rules');
+const start = await chooseBooking(event.username, slug);
+const details = {
+  username: event.username, eventSlug: slug, startUtc: start, timezone: 'UTC',
+  name: 'Staging certification', email: mailbox, answers: [],
+};
+const existingMail = new Set((await inbox('messages?page=1'))['hydra:member'].map(message => message.id));
+const pending = await data(await app('/api/public/bookings', 'POST', details), 202, 'Request booking email proof');
+assert.deepEqual(pending, { verificationRequired: true });
+const pendingAvailability = new URLSearchParams({
+  username: event.username, eventSlug: slug, tz: 'UTC', date: start.slice(0, 10),
+});
+const { slots: pendingSlots } = await data(await app('/api/public/availability?' + pendingAvailability),
+  200, 'Check that pending email proof leaves the slot open');
+assert.ok(pendingSlots.includes(start));
+const codeMail = await received('Verify your email for Daymark', Date.now() + 120_000, existingMail);
+const message = await inbox('messages/' + encodeURIComponent(codeMail));
+const bookingCode = message.text?.match(/^Daymark booking code: ([A-Za-z0-9_-]{16})\s*$/m)?.[1];
+if (!bookingCode) throw new Error('The staging inbox did not contain a booking code');
+const booking = await data(await app('/api/public/bookings', 'POST', { ...details, verificationCode: bookingCode }),
+  201, 'Create the verified booking and schedule its reminder');
+const path = '/api/public/bookings/' + encodeURIComponent(booking.confirmationToken);
+try {
+  assert.equal((await app('/booking/' + encodeURIComponent(booking.confirmationToken))).status, 200,
+    'Reload the persisted booking');
+  const date = start.slice(0, 10);
+  const nearby = new Date(Date.parse(start) + 5 * 60_000).toISOString();
+  const availability = new URLSearchParams({ username: event.username, eventSlug: slug, tz: 'UTC', date });
+  const { slots: newBookingSlots } = await data(await app('/api/public/availability?' + availability), 200,
+    'Load new-booking availability');
+  assert.ok(!newBookingSlots.includes(start) && newBookingSlots.includes(nearby),
+    'New-booking availability should hide the booked start and offer the nearby slot');
+  availability.set('rescheduleToken', booking.confirmationToken);
+  const { slots } = await data(await app('/api/public/availability?' + availability), 200,
+    'Load guest reschedule availability for the booking day');
+  assert.ok(!slots.includes(start) && slots.includes(nearby),
+    'Guest reschedule day should hide the current start and offer the nearby slot');
+  availability.delete('date');
+  availability.set('month', date.slice(0, 7));
+  const { days } = await data(await app('/api/public/availability?' + availability), 200,
+    'Load guest reschedule availability for the booking month');
+  assert.ok(!days[date].includes(start) && days[date].includes(nearby),
+    'Guest reschedule month should hide the current start and offer the nearby slot');
+  const unchanged = await data(await app(path + '/reschedule', 'POST', { startUtc: start }), 409,
+    'Reject an unchanged-time submission from a stale client');
+  assert.equal(unchanged.error, 'Choose an available time in the future.');
+  const confirmation = await received('Booking confirmed: ' + title, Date.now() + 180_000);
+  const reminder = await received('Meeting reminder: ' + title, Date.parse(start) + 120_000);
+  await writeFile(process.argv[2], JSON.stringify({
+    database: check(booking.id),
+    auth: check(userId),
+    storage: check(createHash('sha256').update(photo).digest('hex')),
+    email: check(confirmation),
+    scheduling: check(reminder),
+    functions: check(reminder),
+  }));
 } finally {
-  await mailTm('/accounts/' + encodeURIComponent(host.id), host.token, { method: 'DELETE', status: 204 });
+  await data(await app(path + '/cancel', 'POST', { reason: 'Staging certification completed' }), 200,
+    'Clean up the certification booking');
+  await data(await app('/api/auth/managed', 'DELETE', undefined, true), 200, 'Close the test session');
 }
