@@ -62,7 +62,7 @@ async function certify(t, { missingHost = false } = {}) {
     if (at === 'POST /api/polls') return json({ id: 'poll', token: 'poll', options: [{ id: 'option' }] }, 201);
     if (at === 'GET /api/public/polls/poll') return json({ votes });
     if (at === 'POST /api/public/polls/poll/vote/request') {
-      deliver('guest-reader', 'Confirm your Daymark poll vote', 'Your code:\n' + ballotCode + '\n');
+      deliver('guest-reader', 'Confirm your Neander Meeting Booking poll vote', 'Your code:\n' + ballotCode + '\n');
       return json({}, 202);
     }
     if (at === 'POST /api/public/polls/poll/vote') {
@@ -72,7 +72,7 @@ async function certify(t, { missingHost = false } = {}) {
     }
     if (at === 'POST /api/public/bookings') {
       if (!body.verificationCode) {
-        deliver('guest-reader', 'Verify your email for Daymark', 'Daymark booking code: ' + code + '\n');
+        deliver('guest-reader', 'Verify your email for Neander Meeting Booking', 'Neander Meeting Booking booking code: ' + code + '\n');
         return json({ verificationRequired: true }, 202);
       }
       assert.equal(body.verificationCode, code);

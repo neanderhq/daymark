@@ -15,7 +15,7 @@ export default async function SignupPage() {
   return (
     <main className="auth-shell">
       <div className="auth-column">
-        <Link className="brand auth-brand" href="/"><BrandMark auth /><span data-ui="brand-name">Daymark</span></Link>
+        <Link className="brand auth-brand" href="/"><BrandMark auth /><span data-ui="brand-name">Neander Meeting Booking</span></Link>
         <Card className="auth-panel">
           <h1>Create your account</h1>
           <p className="auth-intro">Set your hours and share a link people can use to book time with you.</p>

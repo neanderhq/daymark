@@ -25,9 +25,9 @@ export async function sendBookingVerificationEmail(recipient: string, code: stri
       ConfigurationSetName: process.env.AWS_SES_CONFIGURATION_SET,
       Destination: { ToAddresses: [recipient] },
       Content: { Simple: {
-        Subject: { Data: "Verify your email for Daymark" },
+        Subject: { Data: "Verify your email for Neander Meeting Booking" },
         Body: { Text: { Data: [
-          "Daymark booking code: " + code,
+          "Neander Meeting Booking booking code: " + code,
           "Enter this code on the booking page within 10 minutes to finish booking.",
           "If you did not request this code, you can ignore this message.",
         ].join("\n") } },

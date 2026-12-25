@@ -1,7 +1,7 @@
 contract_version: 1
 minimum_neander_release: "2026.12.1796554755"
 id: calendly
-title: Daymark
+title: Neander Meeting Booking
 description: >-
   Share reusable booking pages, one-off links and meeting polls with your
   availability. Neander provisions managed sign-in, private profile photos,
@@ -20,7 +20,7 @@ features:
   - Booking confirmation and change emails
   - Meeting reminders five minutes before the start
 included:
-  - Daymark scheduling application
+  - Neander Meeting Booking application
   - PostgreSQL migrations
   - Fictional sample data
   - Managed-service Compose declaration and reminder function

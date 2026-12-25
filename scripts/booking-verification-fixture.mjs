@@ -4,8 +4,8 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 function codeFromMail({ subject, text }) {
-  if (subject !== 'Verify your email for Daymark') return undefined;
-  const code = text.match(/^Daymark booking code: ([A-Za-z0-9_-]{16})$/m)?.[1];
+  if (subject !== 'Verify your email for Neander Meeting Booking') return undefined;
+  const code = text.match(/^Neander Meeting Booking booking code: ([A-Za-z0-9_-]{16})$/m)?.[1];
   assert.ok(code, 'Expected a code in the fixture verification email');
   return code;
 }
