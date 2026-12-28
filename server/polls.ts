@@ -3,7 +3,14 @@ import { randomBytes } from "node:crypto";
 
 import { createBooking } from "./bookings";
 import { getDb } from "./db";
-import { findPollVoteProof, invalidVoteCodeMessage, pollVoteCodePattern, usePollVoteProof } from "./poll-vote-proof";
+import {
+  findPollVoteProof,
+  findVotingPoll,
+  invalidVoteCodeMessage,
+  pollVoteCodePattern,
+  runPublicPollTransaction,
+  usePollVoteProof,
+} from "./poll-vote-proof";
 import { getPollBallots, maxPollBallots } from "./poll-ballots";
 import { invalidEmailMessage, normalizeEmail, normalizeUserName } from "./profile-validation";
 import {
@@ -352,11 +359,15 @@ export async function submitPollVote(token: string, body: unknown): Promise<{ st
   if (!validated.ok) return invalid;
   const ballot = validated.value;
 
-  return getDb().transaction(async (transaction) => {
-    const [record] = await transaction.select({ id: poll.id, hostId: poll.hostId, status: poll.status })
-      .from(poll).where(eq(poll.token, token)).for("update");
+  return runPublicPollTransaction(async (transaction) => {
+    // Reject an invalid proof without acquiring either row lock. Recheck
+    // after locking the poll, since a concurrent vote may have used it.
+    const candidate = await findVotingPoll(transaction, token, false);
+    if (!candidate || !await findPollVoteProof(transaction, candidate, ballot.email, code, false)) return invalid;
+
+    const record = await findVotingPoll(transaction, token, true);
     if (!record) return invalid;
-    const proof = await findPollVoteProof(transaction, record, ballot.email, code);
+    const proof = await findPollVoteProof(transaction, record, ballot.email, code, true);
     if (!proof) return invalid;
     if (record.status !== "open") return { status: 400, error: "Voting for this poll has closed." };
 

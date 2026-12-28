@@ -105,34 +105,17 @@ export async function checkPollBallotBudget({ db, owner, anonymous, dateAt, meas
     assert.equal((await db.query('SELECT id FROM poll_vote WHERE poll_id=$1', [poll.id])).rowCount, cap - 1);
   }
 
-  await db.query('BEGIN');
-  let pending;
-  try {
-    await db.query('SELECT id FROM poll WHERE id=$1 FOR UPDATE', [poll.id]);
-    pending = Promise.all([vote(firstAddress, firstCode), vote(secondAddress, secondCode)]);
-    const deadline = Date.now() + 10_000;
-    let waiting = 0;
-    while (Date.now() < deadline) {
-      await db.query('SELECT pg_stat_clear_snapshot()');
-      const result = await db.query(`SELECT count(*)::int AS waiting FROM pg_stat_activity
-        WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE '%from "poll"%for update%'`);
-      waiting = result.rows[0].waiting;
-      if (waiting === 2) break;
-      await delay(50);
-    }
-    assert.equal(waiting, 2, 'Both requests must reach the poll lock before the final seat is available');
-    await db.query('COMMIT');
-  } catch (error) {
-    await db.query('ROLLBACK');
-    await pending?.catch(() => {});
-    throw error;
-  }
-  const responses = await pending;
+  const candidates = [[firstAddress, firstCode], [secondAddress, secondCode]];
+  const initial = await Promise.all(candidates.map(([email, code]) => vote(email, code)));
+  // A concurrent voter can receive a retryable response before the winning
+  // transaction commits. Check the final-seat result using that same proof.
+  const responses = await Promise.all(initial.map((response, index) =>
+    response.status() === 503 ? vote(...candidates[index]) : response));
   assert.deepEqual(responses.map(response => response.status()).sort(), [201, 400]);
   assert.deepEqual(await responses.find(response => response.status() === 400).json(),
     { error: 'This poll has reached its voting limit.' });
   assert.equal((await db.query('SELECT id FROM poll_vote WHERE poll_id=$1', [poll.id])).rowCount, cap);
-  const [winner, winnerCode] = responses[0].status() === 201 ? [firstAddress, firstCode] : [secondAddress, secondCode];
+  const [winner, winnerCode] = candidates[responses.findIndex(response => response.status() === 201)];
   assert.equal((await vote(winner, winnerCode)).status(), 403, 'A used proof cannot be replayed');
   assert.equal((await vote(usedAddress, await codeFor(poll, usedAddress))).status(), 409,
     'Only a verified duplicate keeps the normal duplicate response');

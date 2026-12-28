@@ -5,6 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { eq } from 'drizzle-orm';
 import { Client } from 'pg';
 import { deliveredVerificationCode } from './booking-verification-fixture.mjs';
+import { seedPollVoteProof } from './poll-ballot-budget.mjs';
 import { controlledProviders } from './test-milestone-providers.mjs';
 
 const databaseUrl = process.env.NEANDER_TEMPLATE_TEST_DATABASE_URL;
@@ -30,8 +31,11 @@ const hooks = registerHooks({
 
 const { POST: submitDirect } = await import(directPath);
 const { POST: submitLink } = await import(linkPath);
+const { POST: submitVote } = await import('../app/api/public/polls/[token]/vote/route.ts');
+const { POST: requestVoteCode } = await import('../app/api/public/polls/[token]/vote/request/route.ts');
 const { getDb } = await import('../server/db.ts');
 const { user } = await import('../server/schema.ts');
+const { bookPollOption, createPoll } = await import('../server/polls.ts');
 const { completeGoogleCalendar, snapshotBookingCalendar, startGoogleCalendar } = await import('../server/google-calendar.ts');
 hooks.deregister();
 
@@ -63,7 +67,7 @@ const pool = getDb().$client;
 function post(path, details) {
   return new Request(new URL(path, process.env.DAYMARK_APP_URL), {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', origin: process.env.DAYMARK_APP_URL },
     body: JSON.stringify(details),
   });
 }
@@ -127,6 +131,46 @@ async function expectProofSurvives(details, failedAttempt) {
   const { rowCount } = await db.query('SELECT 1 FROM booking WHERE host_id=$1 AND invitee_email=$2', [host, details.email]);
   assert.equal(rowCount, 0, 'Calendar failure must leave the slot unwritten');
   await expectStatus(direct(verified), 201);
+}
+
+async function checkPollFinalizationLock() {
+  await db.query('UPDATE event_type SET is_default=true WHERE id=$1', [host]);
+  const created = await createPoll(host, {
+    title: 'Finalization lock fixture', durationMinutes: 30, showVotes: false, options: [at(16), at(17)],
+  });
+  assert.ok(created.ok);
+  const poll = created.value;
+  const path = `/api/public/polls/${poll.token}/vote`;
+  const context = { params: Promise.resolve({ token: poll.token }) };
+  const vote = (email, code) => submitVote(post(path, {
+    name: 'Fixture voter', email, code, optionIds: [poll.options[0].id],
+  }), context);
+  const requestCode = email => requestVoteCode(post(`${path}/request`, { email }), context);
+  const voter = address('poll-voter');
+  const voterProof = await seedPollVoteProof(db, poll, voter);
+  const lateVoter = address('late-poll-voter');
+  const lateProof = await seedPollVoteProof(db, poll, lateVoter);
+
+  await expectStatus(vote(voter, voterProof), 201);
+  await expectStatus(vote(voter, voterProof), 403);
+  const mailAttempts = provider.state.attempts.length;
+  await whileCalendarPending(1, [() => bookPollOption({
+    hostId: host, pollId: poll.id, startUtc: new Date(at(16)),
+  })], async () => {
+    await bounded(Promise.all([
+      expectStatus(vote(lateVoter, lateProof), 503),
+      expectStatus(requestCode(address('poll-code')), 503),
+      expectStatus(vote(address('wrong-poll-mailbox'), lateProof), 403),
+      getDb().select({ id: user.id }).from(user).where(eq(user.id, otherHost))
+        .then(rows => assert.deepEqual(rows, [{ id: otherHost }])),
+    ]), 'Public poll requests and unrelated host work must finish while the calendar response is held');
+    assert.equal(provider.state.attempts.length, mailAttempts, 'A busy poll must not send a voting code');
+  });
+  await expectStatus(vote(lateVoter, lateProof), 400);
+  await expectStatus(requestCode(address('poll-code')), 400);
+  const ballots = await db.query('SELECT email FROM poll_vote WHERE poll_id=$1', [poll.id]);
+  assert.deepEqual(ballots.rows, [{ email: voter }], 'Only the ballot accepted before finalization is stored');
+  console.log('PASS public poll contention is retryable while finalization holds the lock, and closed polls reject late votes');
 }
 
 try {
@@ -242,6 +286,7 @@ try {
     }
   });
   console.log('PASS refresh and free/busy share a deadline and leave proof available for retry');
+  await checkPollFinalizationLock();
 } finally {
   await provider.close();
   await pool.end();
