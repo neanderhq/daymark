@@ -1,6 +1,8 @@
 import { and, count, desc, eq, lte } from "drizzle-orm";
 import { SESv2Client, SendEmailCommand } from "@aws-sdk/client-sesv2";
 import { bookingEmailHtml } from "../lambda/email-layout.mjs";
+import { reminderReservationId, reserveBookingNotifications } from "./booking-notification-budget";
+import { pendingReminderTime, reminderConfigured } from "./booking-reminders";
 import { getDb, type DbTransaction } from "./db";
 import { providerEndpoint } from "./provider-endpoints";
 import { booking, bookingEmail, bookingLink, eventType, poll } from "./schema";
@@ -47,6 +49,7 @@ export async function sendBookingVerificationEmail(recipient: string, code: stri
 export async function queueBookingEmail(transaction: DbTransaction, bookingId: string, kind: keyof typeof sendLabels) {
   const [record] = await transaction.select({
     recipient: booking.inviteeEmail, timezone: booking.inviteeTimezone, start: booking.startUtc, end: booking.endUtc,
+    hostId: booking.hostId, limitNotifications: booking.limitNotifications,
     token: booking.confirmationToken, history: booking.rescheduleHistory, title: eventType.name,
     pollTitle: poll.title, pollToken: poll.token, oneOffTitle: bookingLink.meetingName,
   }).from(booking).leftJoin(eventType, eq(booking.eventTypeId, eventType.id))
@@ -63,9 +66,15 @@ export async function queueBookingEmail(transaction: DbTransaction, bookingId: s
   const ends = formatInstant(record.end, record.timezone);
   const revision = record.history.length + (kind === "cancelled" ? 1 : 0);
   await transaction.update(bookingEmail).set({ status: "superseded" }).where(and(eq(bookingEmail.bookingId, bookingId), eq(bookingEmail.status, "pending")));
+  const emailConfigured = bookingEmailConfigured();
+  const scheduledFor = kind !== "cancelled" && reminderConfigured() ? pendingReminderTime(record.start) : null;
+  const allowed = !record.limitNotifications || await reserveBookingNotifications(transaction, record, [
+    ...(emailConfigured ? [{ id }] : []),
+    ...(scheduledFor ? [{ id: reminderReservationId(id), scheduledFor }] : []),
+  ]);
   await transaction.insert(bookingEmail).values({
     id, bookingId, kind, revision, recipient: record.recipient,
-    status: bookingEmailConfigured() ? "pending" : "unconfigured", sender: process.env.NEANDER_EMAIL_FROM,
+    status: !allowed ? "limited" : emailConfigured ? "pending" : "unconfigured", sender: process.env.NEANDER_EMAIL_FROM,
     subject: heading + ": " + title.replace(/[\r\n]+/g, " "),
     message: [heading + ". " + title,
       "Starts: " + starts,
@@ -83,8 +92,23 @@ export async function deliverBookingEmail(id: string) {
   const now = new Date();
   // SES SendEmail has no idempotency key. Claim before calling it; an unknown
   // outcome must not be resent automatically after a process exit or lost reply.
-  const [record] = await database.update(bookingEmail).set({ status: "unknown", firstAttemptAt: now })
-    .where(and(eq(bookingEmail.id, id), eq(bookingEmail.status, "pending"), lte(bookingEmail.nextAttemptAt, now))).returning();
+  const record = await database.transaction(async (transaction) => {
+    const [candidate] = await transaction.select({
+      email: bookingEmail, hostId: booking.hostId, limitNotifications: booking.limitNotifications,
+    }).from(bookingEmail).innerJoin(booking, eq(booking.id, bookingEmail.bookingId))
+      .where(and(eq(bookingEmail.id, id), eq(bookingEmail.status, "pending"), lte(bookingEmail.nextAttemptAt, now)))
+      .for("update", { of: bookingEmail });
+    if (!candidate?.email.sender) return;
+    const { email, hostId, limitNotifications } = candidate;
+    // Refresh a delayed first attempt and charge every explicit provider retry separately.
+    const allowed = !limitNotifications || await reserveBookingNotifications(
+      transaction, { hostId, recipient: email.recipient }, [{ id: email.firstAttemptAt ? crypto.randomUUID() : id }],
+    );
+    await transaction.update(bookingEmail)
+      .set(allowed ? { status: "unknown", firstAttemptAt: email.firstAttemptAt ?? now } : { status: "limited" })
+      .where(eq(bookingEmail.id, id));
+    if (allowed) return email;
+  });
   if (!record?.sender) return;
   const client = bookingMailClient();
   try {

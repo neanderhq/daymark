@@ -315,6 +315,7 @@ async function writeBooking(input: NewBooking, publicChecks?: { proof: BookingRe
 
     let inviteeName = fallbackName;
     let inviteeEmail = fallbackEmail;
+    let limitNotifications = false;
     let attendees = input.attendees;
     if (input.pollId) {
       const [lockedPoll] = await transaction.select().from(poll).where(eq(poll.id, input.pollId)).for("update");
@@ -344,6 +345,7 @@ async function writeBooking(input: NewBooking, publicChecks?: { proof: BookingRe
       if (primary) {
         inviteeName = primary.name;
         inviteeEmail = primary.email;
+        limitNotifications = ballots.length === 0 && primary.email !== fallbackEmail;
       }
     }
     if (inviteeName === null || inviteeEmail === null) throw new Error(invalidBookingDetailsMessage);
@@ -431,6 +433,7 @@ async function writeBooking(input: NewBooking, publicChecks?: { proof: BookingRe
       inviteeName,
       inviteeEmail,
       inviteeTimezone: input.inviteeTimezone,
+      limitNotifications,
       startUtc: input.startUtc,
       endUtc,
       status: "active",
