@@ -6,6 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { request } from '@playwright/test';
 import { Client } from 'pg';
 import { checkPollBallotBudget, checkPollSendBudget, checkPollSharedMailBudget } from './poll-ballot-budget.mjs';
+import { checkPollBookingNotifications } from './poll-booking-notifications.mjs';
 import { controlledProviders } from './test-milestone-providers.mjs';
 import { nativeLogin, startAuthEmulator } from './test-native-auth.mjs';
 
@@ -95,9 +96,15 @@ try {
     env: {
       ...process.env, ...auth.environment, HOSTNAME: origin.hostname, PORT: origin.port,
       DAYMARK_TEST_SES_ORIGIN: provider.origin,
+      DAYMARK_TEST_PROVIDER_ORIGIN: provider.origin,
+      DAYMARK_UNVERIFIED_BOOKING_HOST_LIMIT: '4',
+      DAYMARK_UNVERIFIED_BOOKING_RECIPIENT_LIMIT: '3',
       AWS_REGION: 'ap-south-1', AWS_ACCESS_KEY_ID: 'fixture-daymark',
       AWS_SECRET_ACCESS_KEY: 'fictional-test-secret-only',
       NEANDER_EMAIL_FROM: 'daymark@example.invalid', AWS_SES_CONFIGURATION_SET: 'fixture-config',
+      AWS_SCHEDULER_GROUP: 'fixture-schedules',
+      AWS_SCHEDULER_EXECUTION_ROLE_ARN: 'arn:aws:iam::123456789012:role/fixture-execution',
+      DAYMARK_REMINDER_FUNCTION_ARN: 'arn:aws:lambda:ap-south-1:123456789012:function:fixture-reminder',
     },
     stdio: 'inherit',
   });
@@ -136,21 +143,24 @@ try {
     return date.toISOString();
   };
   async function codeFor(poll, email) {
+    const isPollCode = ({ payload }) => payload.to.includes(email)
+      && payload.subject === 'Confirm your Neander Meeting Booking poll vote';
     const response = await anonymous.post(`/api/public/polls/${poll.token}/vote/request`, { data: { email } });
     assert.equal(response.status(), 202);
     assert.deepEqual(await response.json(), { ok: true });
     const repeated = await anonymous.post(`/api/public/polls/${poll.token}/vote/request`, { data: { email } });
     assert.equal(repeated.status(), 202);
     assert.deepEqual(await repeated.json(), { ok: true });
-    assert.equal(provider.state.attempts.filter(({ payload }) => payload.to.includes(email)).length, 1,
+    assert.equal(provider.state.attempts.filter(isPollCode).length, 1,
       'The recipient cooldown allows only one attempt');
-    const deliveries = [...provider.state.deliveries.values()].filter(({ payload }) => payload.to.includes(email));
+    const deliveries = [...provider.state.deliveries.values()].filter(isPollCode);
     assert.equal(deliveries.length, 1);
     const code = deliveries[0].payload.text.match(/^([A-Za-z0-9_-]{22})$/m)?.[1];
     assert.ok(code, 'The test mailbox must receive a confirmation code');
     return code;
   }
   await checkPollBallotBudget({ db, owner, anonymous, dateAt, measureLegacyRead, codeFor });
+  await checkPollBookingNotifications({ db, owner, otherOwner, anonymous, dateAt, provider, codeFor });
   await checkPollSendBudget({ db, owner, anonymous, dateAt, provider });
   await checkPollSharedMailBudget({ db, owner, otherOwner, anonymous, dateAt, provider });
   console.log('PASS poll ballot cap, concurrent voting, results and booking');
