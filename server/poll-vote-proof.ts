@@ -23,6 +23,30 @@ const destinationSendLimit = 2;
 type PollScope = { hostId: string; id: string };
 type CodeResponse = { status: number; error?: string };
 
+function isLockUnavailable(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  if ("code" in error && error.code === "55P03") return true;
+  return "cause" in error && isLockUnavailable(error.cause);
+}
+
+export async function runPublicPollTransaction<T>(work: (transaction: DbTransaction) => Promise<T>) {
+  try {
+    return await getDb().transaction(work);
+  } catch (error) {
+    // Translate lock contention after the transaction has rolled back.
+    if (!isLockUnavailable(error)) throw error;
+    return { status: 503, error: "This poll is busy. Try again in a moment." };
+  }
+}
+
+export async function findVotingPoll(transaction: DbTransaction, token: string, lock: boolean) {
+  const query = transaction.select({ id: poll.id, hostId: poll.hostId, status: poll.status })
+    .from(poll).where(eq(poll.token, token));
+  // Host finalization may hold this row during a calendar provider call.
+  const [record] = await (lock ? query.for("update", { noWait: true }) : query);
+  return record;
+}
+
 function digest(value: string) {
   return createHash("sha256").update(value).digest("hex");
 }
@@ -75,9 +99,8 @@ export async function requestPollVoteCode(token: string, body: Record<string, un
   }
 
   const code = randomBytes(16).toString("base64url");
-  const result = await getDb().transaction(async (transaction) => {
-    const [record] = await transaction.select({ id: poll.id, hostId: poll.hostId, status: poll.status })
-      .from(poll).where(eq(poll.token, token)).for("update");
+  const result = await runPublicPollTransaction(async (transaction) => {
+    const record = await findVotingPoll(transaction, token, true);
     if (!record) return { status: 404, error: "Poll not found." };
     if (record.status !== "open") return { status: 400, error: "Voting for this poll has closed." };
 
@@ -113,20 +136,21 @@ export async function requestPollVoteCode(token: string, body: Record<string, un
     return { status: 202, send: true };
   });
 
-  if (result.send) await sendPollVoteCode(email, code);
+  if ("send" in result && result.send) await sendPollVoteCode(email, code);
   return result;
 }
 
-export async function findPollVoteProof(transaction: DbTransaction, record: PollScope, email: string, code: string) {
+export async function findPollVoteProof(transaction: DbTransaction, record: PollScope, email: string, code: string, lock: boolean) {
   const secret = process.env.DAYMARK_APP_SECRET;
   if (!secret) return undefined;
   const identifiers = recipientIdentifiers(record, pollSendScope(record), email, secret);
   // Pre-upgrade proofs retain their original poll and mailbox binding until expiry.
-  const [proof] = await transaction.select({ id: verification.id }).from(verification)
+  const query = transaction.select({ id: verification.id }).from(verification)
     .where(and(eq(verification.id, namespace + digest(code)),
       inArray(verification.identifier, [identifiers.current, identifiers.legacy]),
       eq(verification.value, "pending"),
-      gt(verification.expiresAt, new Date()))).for("update");
+      gt(verification.expiresAt, new Date())));
+  const [proof] = await (lock ? query.for("update") : query);
   return proof;
 }
 
