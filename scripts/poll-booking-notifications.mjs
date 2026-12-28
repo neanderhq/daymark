@@ -32,9 +32,9 @@ export async function checkPollBookingNotifications({ db, owner, otherOwner, ano
   const writes = ({ id }) => provider.state.scheduleCalls.filter(({ method, body }) => (
     method !== 'DELETE' && JSON.parse(body.Target.Input).bookingId === id
   ));
-  const scheduled = ({ id }) => [...provider.state.schedules.values()]
-    .some(({ Target }) => JSON.parse(Target.Input).bookingId === id);
-  const reminder = booking => JSON.parse(writes(booking)[0].body.Target.Input);
+  const reminder = ({ id }) => Array.from(provider.state.schedules.values(), ({ Target }) => JSON.parse(Target.Input))
+    .find(event => event.bookingId === id);
+  const scheduled = booking => Boolean(reminder(booking));
 
   async function withReminderMailFixture(check) {
     const sender = process.env.NEANDER_EMAIL_FROM;
@@ -181,6 +181,11 @@ export async function checkPollBookingNotifications({ db, owner, otherOwner, ano
   );
   assert.deepEqual(failed, { status: 'failed', installed_revision: 0 });
   assert.ok(scheduled(afterWindow), 'The failed change leaves the previously installed schedule');
+  const { rows: [stillInstalled] } = await db.query(`
+    SELECT expires_at > (now() AT TIME ZONE 'UTC') + interval '25 hours' AS held
+    FROM booking_notification_reservation WHERE id=$1
+  `, ['reminder:' + confirmation.id]);
+  assert.equal(stillInstalled?.held, true, 'The installed reminder keeps its reservation until confirmed deletion');
   await checked(await afterWindow.host.post(`/api/bookings/${afterWindow.id}/cancel`, { data: {} }), 200);
   assert.equal(scheduled(afterWindow), false);
   const { rows: [original] } = await db.query(`
