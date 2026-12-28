@@ -1,8 +1,9 @@
-import { and, eq, gt, lte, notInArray, or, sql } from "drizzle-orm";
+import { and, eq, gt, inArray, lt, lte, ne, notInArray, or, sql } from "drizzle-orm";
 import type { DbTransaction } from "./db";
-import { bookingNotificationReservation } from "./schema";
+import { bookingEmail, bookingNotificationReservation } from "./schema";
 
 const windowMs = 24 * 60 * 60_000;
+const rollingExpiry = sql`(clock_timestamp() at time zone 'UTC') + ${windowMs}::double precision * interval '1 millisecond'`;
 
 function configuredLimit(value: string | undefined, fallback: number) {
   if (!value || !/^\d+$/.test(value)) return fallback;
@@ -19,8 +20,24 @@ export async function retireReminderReservation(transaction: Pick<DbTransaction,
   // A successful deletion or replacement ends the outstanding delivery.
   // Keep it charged for up to one more window.
   await transaction.update(table).set({
-    expiresAt: sql`least(${table.expiresAt}, (clock_timestamp() at time zone 'UTC') + ${windowMs}::double precision * interval '1 millisecond')`,
+    expiresAt: sql`least(${table.expiresAt}, ${rollingExpiry})`,
   }).where(eq(table.id, id));
+}
+
+export async function retireSupersededReminderReservations(
+  transaction: DbTransaction, bookingId: string, revision: number, installedRevision: number | null,
+) {
+  // The booking lock keeps the installed revision stable while skipped
+  // revisions are retired. The installed reminder still needs provider confirmation.
+  const superseded = transaction.select({ id: sql<string>`'reminder:' || ${bookingEmail.id}` })
+    .from(bookingEmail).where(and(
+      eq(bookingEmail.bookingId, bookingId),
+      lt(bookingEmail.revision, revision),
+      installedRevision === null ? undefined : ne(bookingEmail.revision, installedRevision),
+    ));
+  const table = bookingNotificationReservation;
+  await transaction.update(table).set({ expiresAt: rollingExpiry })
+    .where(and(inArray(table.id, superseded), gt(table.expiresAt, rollingExpiry)));
 }
 
 export async function reserveBookingNotifications(

@@ -3,7 +3,7 @@ import { CreateScheduleCommand, DeleteScheduleCommand, SchedulerClient, UpdateSc
 import { and, eq, gt, gte, isNull, sql } from "drizzle-orm";
 import { getDb, type DbTransaction } from "./db";
 import { booking, bookingEmail, bookingLink, bookingNotificationReservation, bookingReminder, eventType, poll, type BookingReminderStatus } from "./schema";
-import { reminderReservationId, retireReminderReservation } from "./booking-notification-budget";
+import { reminderReservationId, retireReminderReservation, retireSupersededReminderReservations } from "./booking-notification-budget";
 import { providerEndpoint } from "./provider-endpoints";
 
 export function reminderName(bookingId: string) {
@@ -55,20 +55,23 @@ async function reconcileReminder(database: DbTransaction, bookingId: string) {
     const values = { bookingId, scheduleName: Name, revision, status, scheduledFor, updatedAt: new Date(), ...installation };
     await database.insert(bookingReminder).values(values).onConflictDoUpdate({ target: bookingReminder.bookingId, set: values });
   };
+  const [previous] = await database.select({
+    status: bookingReminder.status, installedRevision: bookingReminder.installedRevision, emailId: bookingEmail.id,
+  }).from(bookingReminder).leftJoin(bookingEmail, and(
+    eq(bookingEmail.bookingId, bookingReminder.bookingId), eq(bookingEmail.revision, bookingReminder.installedRevision),
+  )).where(eq(bookingReminder.bookingId, bookingId));
+  const installedRevision = previous?.installedRevision ?? null;
+  if (record.limited && revision > 0) {
+    await retireSupersededReminderReservations(database, bookingId, revision, installedRevision);
+  }
   if (!reminderConfigured()) {
     await persist("unconfigured"); return;
   }
   let deleteStatus: BookingReminderStatus | undefined;
   if (record.status === "cancelled") deleteStatus = "cancelled";
   else if (!pendingReminderTime(record.startsAt)) deleteStatus = "too-soon";
-  const [previous] = await database.select({
-    status: bookingReminder.status, installedRevision: bookingReminder.installedRevision, emailId: bookingEmail.id,
-  }).from(bookingReminder).leftJoin(bookingEmail, and(
-    eq(bookingEmail.bookingId, bookingReminder.bookingId), eq(bookingEmail.revision, bookingReminder.installedRevision),
-  )).where(eq(bookingReminder.bookingId, bookingId));
   const [reservation] = !deleteStatus && record.limited ? await activeReservation(database, bookingId, revision, scheduledFor) : [];
   if (!deleteStatus && record.limited && !reservation) deleteStatus = "limited";
-  const installedRevision = previous?.installedRevision ?? null;
   if (deleteStatus && record.limited && installedRevision === null && previous?.status !== "failed") {
     await persist(deleteStatus);
     return;

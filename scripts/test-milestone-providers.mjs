@@ -58,6 +58,7 @@ export async function controlledProviders({ proxyMail = true, onMail } = {}) {
         if (state.mail === 'rate-limited') return send(429, {__type:'TooManyRequestsException',message:'Fictional rate limit'});
         if (state.mail === 'unavailable') return send(503, {});
         const id = randomUUID();
+        await state.beforeMailResponse?.(payload);
         await onMail?.(payload);
         state.deliveries.set(key, { id, payload });
         return send(200, { MessageId:id });
