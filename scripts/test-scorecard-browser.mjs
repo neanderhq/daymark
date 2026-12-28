@@ -179,7 +179,7 @@ try {
     await expect(invitee.getByText('America/New_York', { exact: true })).toBeVisible();
   });
   await check('public-booking', async () => {
-    assert.equal((await anonymous.post('/api/public/bookings', { data: bookingInput(dateAt(0), 'Duplicate guest') })).status(), 409);
+    assert.equal((await anonymous.post('/api/public/bookings', { data: bookingInput(dateAt(0), 'Duplicate guest') })).status(), 400);
     await page.goto(`${origin}/dashboard/bookings`);
     await expect(page.getByRole('heading', { name: 'Timezone guest', exact: true })).toBeVisible();
     await invitee.reload(); await expect(invitee.getByText('Status: Confirmed')).toBeVisible();

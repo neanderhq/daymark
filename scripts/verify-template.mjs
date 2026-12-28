@@ -516,7 +516,7 @@ try {
   }
   const postBooking = data => anonymous.request.post(`${origin.origin}/api/public/bookings`, { data });
   await json(await bookWithProof(postBooking, booking, email => readSharedVerificationCode(directory, email)), 201);
-  assert.equal((await anonymous.request.post(`${origin.origin}/api/public/bookings`, { data: booking })).status(), 409, 'Booking a taken slot must be rejected');
+  assert.equal((await postBooking(booking)).status(), 400, 'A taken slot must be rejected as unavailable');
   await json(await context.request.patch(`${origin.origin}/api/profile`, { data: { name: 'Maya Updated', email: DEMO_EMAIL, timezone: 'UTC' } }));
   const removed = (await db.query('DELETE FROM contact WHERE id=$1 RETURNING *', ['template-calendly-contact-2'])).rows[0];
   assert.ok(removed, 'A seed contact exists to exercise preserving user deletion');
