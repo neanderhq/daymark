@@ -9,7 +9,7 @@ const scope = 'https://www.googleapis.com/auth/calendar.freebusy';
 export async function controlledProviders({ proxyMail = true, onMail } = {}) {
   const state = {
     mail: 'ok', calendar: 'ok', revoked: false, busy: [], deliveries: new Map(), attempts: [], busyRequests: [],
-    exchanged: 0, refreshed: 0, schedules:new Map(), scheduleCalls:[],
+    exchanged: 0, refreshed: 0, schedules:new Map(), scheduleCalls:[], rejectScheduleUpdate:false,
   };
   const codes = new Map();
   const server = createServer(async (request, response) => {
@@ -38,6 +38,7 @@ export async function controlledProviders({ proxyMail = true, onMail } = {}) {
         assert.equal(body.ActionAfterCompletion,'DELETE');
         assert.deepEqual(body.FlexibleTimeWindow,{Mode:'OFF'});
         if(request.method==='POST'&&state.schedules.has(name))return send(409,{__type:'ConflictException'});
+        if(request.method==='PUT'&&state.rejectScheduleUpdate)return send(403,{__type:'AccessDeniedException'});
         state.schedules.set(name,body);
         return send(200,{ScheduleArn:'arn:aws:scheduler:ap-south-1:123456789012:schedule/fixture-schedules/'+name});
       }

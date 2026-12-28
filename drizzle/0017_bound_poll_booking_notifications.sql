@@ -10,6 +10,12 @@ CREATE INDEX "booking_notification_host_idx" ON "booking_notification_reservatio
 CREATE INDEX "booking_notification_recipient_idx" ON "booking_notification_reservation" USING btree ("recipient","expires_at");--> statement-breakpoint
 CREATE INDEX "booking_notification_expiry_idx" ON "booking_notification_reservation" USING btree ("expires_at");
 --> statement-breakpoint
+ALTER TABLE "booking_reminder" ADD COLUMN "installed_revision" integer,
+  ADD COLUMN "claim_key" text, ADD COLUMN "claimed_at" timestamp;
+--> statement-breakpoint
+UPDATE "booking_reminder" SET "installed_revision" = "revision"
+WHERE "status" IN ('scheduled', 'failed');
+--> statement-breakpoint
 -- Retain the booking's classification even if its host or poll changes later.
 UPDATE "booking" AS b
 SET "limit_notifications" = true

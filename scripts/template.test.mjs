@@ -108,6 +108,7 @@ test('Scheduler failures log safe reminder diagnostics and a later attempt can s
     AWS_SCHEDULER_GROUP: 'fixture-schedules',
     AWS_SCHEDULER_EXECUTION_ROLE_ARN: 'arn:aws:iam::123456789012:role/fixture-execution',
     DAYMARK_REMINDER_FUNCTION_ARN: 'arn:aws:lambda:ap-south-1:123456789012:function:fixture-reminder',
+    DAYMARK_APP_SECRET: 'fictional-scheduler-test-secret',
   };
   for (const [key, value] of Object.entries(env)) {
     const previous = process.env[key];
@@ -124,12 +125,15 @@ test('Scheduler failures log safe reminder diagnostics and a later attempt can s
     status: 'active', history: [], startsAt: new Date('2030-03-02T12:00:00Z'),
     recipient: 'casey@example.invalid', token: 'fictional-booking-token', eventTitle: 'Fixture meeting',
   };
-  const selection = { from: () => selection, leftJoin: () => selection, where: () => [record] };
+  const selection = { from: () => selection, leftJoin: () => selection, where: () => selection, for: () => [record] };
   let stored;
-  setDb({
-    select: () => selection,
-    insert: () => ({ values: row => ({ onConflictDoUpdate: () => { stored = row; } }) }),
-  });
+  const transaction = {
+    select: fields => Object.hasOwn(fields, 'installedRevision')
+      ? { from() { return this; }, leftJoin() { return this; }, where: () => stored ? [stored] : [] }
+      : selection,
+    insert: () => ({ values: row => ({ onConflictDoUpdate: () => { stored = { ...stored, ...row }; } }) }),
+  };
+  setDb({ transaction: run => run(transaction) });
 
   const providerFailure = Object.assign(new Error(`Rejected ${record.recipient} and ${record.token}`), {
     name: 'AccessDeniedException',
@@ -155,8 +159,10 @@ test('Scheduler failures log safe reminder diagnostics and a later attempt can s
   assert.equal(stored.status, 'failed');
   await reconcile();
   assert.equal(stored.status, 'scheduled');
+  record.history = [{}];
   await reconcile();
   assert.equal(stored.status, 'failed');
+  assert.equal(stored.installedRevision, 0);
 
   record.status = 'cancelled';
   await reconcile();

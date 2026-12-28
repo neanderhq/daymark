@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { SESv2Client } from '@aws-sdk/client-sesv2';
+import { handler } from '../lambda/booking-reminder.mjs';
 
 export async function checkPollBookingNotifications({ db, owner, otherOwner, anonymous, dateAt, provider, codeFor }) {
   const mailbox = 'booking-allowance@example.invalid';
@@ -31,6 +33,37 @@ export async function checkPollBookingNotifications({ db, owner, otherOwner, ano
   ));
   const scheduled = ({ id }) => [...provider.state.schedules.values()]
     .some(({ Target }) => JSON.parse(Target.Input).bookingId === id);
+  const reminder = booking => JSON.parse(writes(booking)[0].body.Target.Input);
+
+  async function assertReminderClaims(allowed, denied, expired) {
+    const sender = process.env.NEANDER_EMAIL_FROM;
+    const configuration = process.env.AWS_SES_CONFIGURATION_SET;
+    const send = SESv2Client.prototype.send;
+    const attempts = [];
+    try {
+      process.env.NEANDER_EMAIL_FROM = 'daymark@example.invalid';
+      process.env.AWS_SES_CONFIGURATION_SET = 'fixture-config';
+      SESv2Client.prototype.send = async function (command) {
+        attempts.push(command.input.Destination.ToAddresses);
+        return { MessageId: 'fixture-reminder-message' };
+      };
+      const results = await Promise.all([handler(allowed), handler(allowed)]);
+      assert.equal(results.filter(result => result.messageId).length, 1);
+      assert.deepEqual(attempts, [[mailbox]], 'Concurrent function invocations claim one SES attempt');
+      assert.deepEqual(await handler(denied), { skipped: true });
+      assert.equal(attempts.length, 1, 'A booking without an approved reminder produces no SES attempt');
+      if (expired) {
+        assert.deepEqual(await handler(expired), { skipped: true });
+        assert.equal(attempts.length, 1, 'An installed reminder with an expired reservation produces no SES attempt');
+      }
+    } finally {
+      SESv2Client.prototype.send = send;
+      if (sender === undefined) delete process.env.NEANDER_EMAIL_FROM;
+      else process.env.NEANDER_EMAIL_FROM = sender;
+      if (configuration === undefined) delete process.env.AWS_SES_CONFIGURATION_SET;
+      else process.env.AWS_SES_CONFIGURATION_SET = configuration;
+    }
+  }
 
   // Separate hosts share one destination allowance, including case variants.
   const crossHost = await Promise.all([
@@ -44,6 +77,10 @@ export async function checkPollBookingNotifications({ db, owner, otherOwner, ano
   const denied = crossHostBookings.find(booking => booking !== delivered);
   assert.equal(mail(denied).length, 0, 'An over-budget destination sends no booking mail');
   assert.equal(writes(denied).length, 0, 'An over-budget destination schedules no reminder');
+  const { rows: [deniedBooking] } = await db.query('SELECT confirmation_token FROM booking WHERE id=$1', [denied.id]);
+  const deniedEvent = {
+    ...reminder(delivered), bookingId: denied.id, token: deniedBooking.confirmation_token, startsAt: denied.startUtc,
+  };
 
   // The winning host has two units left, even across different destinations.
   const sameHost = await Promise.all([
@@ -63,6 +100,17 @@ export async function checkPollBookingNotifications({ db, owner, otherOwner, ano
   const hostDenied = sameHostBookings.find(booking => booking !== throttled);
   assert.equal(mail(hostDenied).length, 0, 'The host allowance is shared across destinations');
   assert.equal(writes(hostDenied).length, 0, 'The paired reminder is suppressed with its email');
+  const { rows: [held] } = await db.query(`
+    SELECT r.id, r.expires_at::text AS expires_at
+    FROM booking_notification_reservation r JOIN booking_email e ON r.id = 'reminder:' || e.id
+    WHERE e.booking_id = $1
+  `, [throttled.id]);
+  await db.query("UPDATE booking_notification_reservation SET expires_at=now() - interval '1 second' WHERE id=$1", [held.id]);
+  try {
+    await assertReminderClaims(reminder(delivered), deniedEvent, reminder(throttled));
+  } finally {
+    await db.query('UPDATE booking_notification_reservation SET expires_at=$2 WHERE id=$1', [held.id, held.expires_at]);
+  }
 
   const { rowCount } = await db.query(
     "UPDATE booking_email SET next_attempt_at=now() WHERE booking_id=$1 AND status='pending'", [throttled.id],
@@ -105,5 +153,33 @@ export async function checkPollBookingNotifications({ db, owner, otherOwner, ano
   const afterWindow = await finalize(await create(delivered.host, 30, mailbox));
   assert.equal(mail(afterWindow).length, 1, 'Expired reservations restore the host and destination allowance');
   assert.equal(writes(afterWindow).length, 1);
+
+  // The confirmation has aged out, while the installed future reminder still holds a unit.
+  const { rows: [confirmation] } = await db.query(
+    'SELECT id FROM booking_email WHERE booking_id=$1 AND revision=0', [afterWindow.id],
+  );
+  await db.query("UPDATE booking_notification_reservation SET expires_at=now() - interval '1 second' WHERE id=$1", [confirmation.id]);
+  const replacement = new Date(dateAt(33, 10));
+  while ([0, 6].includes(replacement.getUTCDay())) replacement.setUTCDate(replacement.getUTCDate() + 1);
+  provider.state.rejectScheduleUpdate = true;
+  try {
+    await checked(await afterWindow.host.post(`/api/bookings/${afterWindow.id}/reschedule`, {
+      data: { startUtc: replacement.toISOString() },
+    }), 200);
+  } finally {
+    provider.state.rejectScheduleUpdate = false;
+  }
+  const { rows: [failed] } = await db.query(
+    'SELECT status, installed_revision FROM booking_reminder WHERE booking_id=$1', [afterWindow.id],
+  );
+  assert.deepEqual(failed, { status: 'failed', installed_revision: 0 });
+  assert.ok(scheduled(afterWindow), 'The failed change leaves the previously installed schedule');
+  await checked(await afterWindow.host.post(`/api/bookings/${afterWindow.id}/cancel`, { data: {} }), 200);
+  assert.equal(scheduled(afterWindow), false);
+  const { rows: [original] } = await db.query(`
+    SELECT expires_at BETWEEN now() + interval '23 hours' AND now() + interval '25 hours' AS retired
+    FROM booking_notification_reservation WHERE id=$1
+  `, ['reminder:' + confirmation.id]);
+  assert.equal(original.retired, true, 'Confirmed deletion retires the installed reservation after a failed replacement');
   console.log('PASS poll booking notifications apply shared host and destination allowances');
 }

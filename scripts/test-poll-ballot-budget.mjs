@@ -98,7 +98,7 @@ try {
       DAYMARK_TEST_SES_ORIGIN: provider.origin,
       DAYMARK_TEST_PROVIDER_ORIGIN: provider.origin,
       DAYMARK_UNVERIFIED_BOOKING_HOST_LIMIT: '4',
-      DAYMARK_UNVERIFIED_BOOKING_RECIPIENT_LIMIT: '2',
+      DAYMARK_UNVERIFIED_BOOKING_RECIPIENT_LIMIT: '3',
       AWS_REGION: 'ap-south-1', AWS_ACCESS_KEY_ID: 'fixture-daymark',
       AWS_SECRET_ACCESS_KEY: 'fictional-test-secret-only',
       NEANDER_EMAIL_FROM: 'daymark@example.invalid', AWS_SES_CONFIGURATION_SET: 'fixture-config',
