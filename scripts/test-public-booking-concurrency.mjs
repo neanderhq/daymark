@@ -136,7 +136,7 @@ async function expectProofSurvives(details, failedAttempt) {
 async function checkPollFinalizationLock() {
   await db.query('UPDATE event_type SET is_default=true WHERE id=$1', [host]);
   const created = await createPoll(host, {
-    title: 'Finalization lock fixture', durationMinutes: 30, options: [at(16), at(17)],
+    title: 'Finalization lock fixture', durationMinutes: 30, showVotes: false, options: [at(16), at(17)],
   });
   assert.ok(created.ok);
   const poll = created.value;
