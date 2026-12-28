@@ -1,5 +1,4 @@
 import { calendarErrorResponse } from "../../../../server/google-calendar";
-import { and, eq, gt, lt } from "drizzle-orm";
 
 import {
   createPublicBooking,
@@ -9,14 +8,12 @@ import {
   StaleBookingDetailsError,
   validateBookingInput,
 } from "../../../../server/bookings";
-import { getDb } from "../../../../server/db";
 import { normalizeSlug } from "../../../../server/profile-validation";
 import { RetiredPublicBookingLinkError, StalePublicBookingDetailsError } from "../../../../server/public-booking-identity";
 import { getPublicEvent, retiredUsernameMessage } from "../../../../server/public-usernames";
 import { publicJsonLimits, readPublicJsonBody } from "../../../../server/public-json-body";
 import { getQuestions, hasOnlyKeys } from "../../../../server/scheduling";
 import { getAvailableSlots } from "../../../../server/slots";
-import { booking } from "../../../../server/schema";
 import { getDateInTimezone } from "../../../../server/timezone";
 
 const allowedKeys = ["username", "eventSlug", "startUtc", "timezone", "name", "email", "answers", "verificationCode"];
@@ -55,19 +52,6 @@ export async function POST(request: Request) {
   });
   const isAvailable = availableSlots.some((slot) => slot.getTime() === value.startUtc.getTime());
   if (!isAvailable) {
-    const overlaps = await getDb()
-      .select({ id: booking.id })
-      .from(booking)
-      .where(
-        and(
-          eq(booking.hostId, host.id),
-          eq(booking.status, "active"),
-          lt(booking.startUtc, endUtc),
-          gt(booking.endUtc, value.startUtc),
-        ),
-      )
-      .limit(1);
-    if (overlaps[0]) return Response.json({ error: slotTakenMessage }, { status: 409 });
     return Response.json({ error: "Choose an available time." }, { status: 400 });
   }
 
