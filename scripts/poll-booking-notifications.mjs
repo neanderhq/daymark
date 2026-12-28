@@ -91,5 +91,19 @@ export async function checkPollBookingNotifications({ db, owner, otherOwner, ano
   const verifiedBooking = await finalize(verified);
   assert.equal(mail(verifiedBooking).length, 1, 'The verified primary still receives the confirmation');
   assert.equal(writes(verifiedBooking).length, 1, 'The verified primary still gets a reminder');
+
+  const { rows: [window] } = await db.query(`
+    SELECT max(expires_at) < (clock_timestamp() AT TIME ZONE 'UTC') + interval '25 hours' AS retired
+    FROM booking_notification_reservation
+    WHERE host_id = (SELECT host_id FROM booking WHERE id = $1)
+  `, [delivered.id]);
+  assert.equal(window.retired, true, 'Removed reminders release their future allowance after the current window');
+  await db.query(`
+    UPDATE booking_notification_reservation SET expires_at = (clock_timestamp() AT TIME ZONE 'UTC') - interval '1 second'
+    WHERE host_id = (SELECT host_id FROM booking WHERE id = $1)
+  `, [delivered.id]);
+  const afterWindow = await finalize(await create(delivered.host, 30, mailbox));
+  assert.equal(mail(afterWindow).length, 1, 'Expired reservations restore the host and destination allowance');
+  assert.equal(writes(afterWindow).length, 1);
   console.log('PASS poll booking notifications apply shared host and destination allowances');
 }

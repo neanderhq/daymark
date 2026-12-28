@@ -160,9 +160,9 @@ try {
     return code;
   }
   await checkPollBallotBudget({ db, owner, anonymous, dateAt, measureLegacyRead, codeFor });
+  await checkPollBookingNotifications({ db, owner, otherOwner, anonymous, dateAt, provider, codeFor });
   await checkPollSendBudget({ db, owner, anonymous, dateAt, provider });
   await checkPollSharedMailBudget({ db, owner, otherOwner, anonymous, dateAt, provider });
-  await checkPollBookingNotifications({ db, owner, otherOwner, anonymous, dateAt, provider, codeFor });
   console.log('PASS poll ballot cap, concurrent voting, results and booking');
 } finally {
   await owner?.dispose();

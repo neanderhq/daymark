@@ -3,7 +3,7 @@ import { CreateScheduleCommand, DeleteScheduleCommand, SchedulerClient, UpdateSc
 import { and, eq, gt, sql } from "drizzle-orm";
 import { getDb, type DbTransaction } from "./db";
 import { booking, bookingEmail, bookingLink, bookingNotificationReservation, bookingReminder, eventType, poll, type BookingReminderStatus } from "./schema";
-import { reminderReservationId } from "./booking-notification-budget";
+import { reminderReservationId, retireReminderReservation } from "./booking-notification-budget";
 import { providerEndpoint } from "./provider-endpoints";
 
 export function reminderName(bookingId: string) {
@@ -53,10 +53,15 @@ async function reconcileReminder(database: ReturnType<typeof getDb> | DbTransact
     await persist("unconfigured"); return;
   }
   let deleteStatus: BookingReminderStatus | undefined;
+  let retiredReservationId: string | undefined;
   if (record.status === "cancelled") deleteStatus = "cancelled";
   else if (!pendingReminderTime(record.startsAt)) deleteStatus = "too-soon";
   if (limited) {
-    const [previous] = await database.select().from(bookingReminder).where(eq(bookingReminder.bookingId, bookingId));
+    const [previous] = await database.select({
+      status: bookingReminder.status, revision: bookingReminder.revision, emailId: bookingEmail.id,
+    }).from(bookingReminder).leftJoin(bookingEmail, and(
+      eq(bookingEmail.bookingId, bookingReminder.bookingId), eq(bookingEmail.revision, bookingReminder.revision),
+    )).where(eq(bookingReminder.bookingId, bookingId));
     if (!deleteStatus) {
       const [email] = await database.select({ id: bookingEmail.id }).from(bookingEmail)
         .where(and(eq(bookingEmail.bookingId, bookingId), eq(bookingEmail.revision, revision)));
@@ -72,6 +77,9 @@ async function reconcileReminder(database: ReturnType<typeof getDb> | DbTransact
       return;
     }
     if (!deleteStatus && previous?.revision === revision && previous.status === "scheduled") return;
+    if (previous && (deleteStatus || previous.revision !== revision)) {
+      retiredReservationId = previous.emailId ? reminderReservationId(previous.emailId) : `legacy-reminder:${bookingId}`;
+    }
   }
   const endpoint = providerEndpoint("", "/scheduler");
   const client = new SchedulerClient({ region: process.env.AWS_REGION, ...(limited ? { maxAttempts: 1 } : {}), ...(endpoint ? { endpoint } : {}) });
@@ -85,6 +93,7 @@ async function reconcileReminder(database: ReturnType<typeof getDb> | DbTransact
       try { await client.send(new DeleteScheduleCommand({ Name, GroupName, ClientToken }), options); }
       catch (error) { if ((error as { name?: string } | null)?.name !== "ResourceNotFoundException") throw error; }
       operation = undefined;
+      if (retiredReservationId) await retireReminderReservation(database, retiredReservationId);
       await persist(deleteStatus); return;
     }
     const input = {
@@ -105,6 +114,7 @@ async function reconcileReminder(database: ReturnType<typeof getDb> | DbTransact
       await client.send(new UpdateScheduleCommand(input), options);
     }
     operation = undefined;
+    if (retiredReservationId) await retireReminderReservation(database, retiredReservationId);
     await persist("scheduled");
   } catch (error) {
     if (operation) {

@@ -14,6 +14,15 @@ export function reminderReservationId(emailId: string) {
   return `reminder:${emailId}`;
 }
 
+export async function retireReminderReservation(transaction: Pick<DbTransaction, "update">, id: string) {
+  const table = bookingNotificationReservation;
+  // A successful deletion or replacement ends the outstanding delivery.
+  // Keep it charged for up to one more window.
+  await transaction.update(table).set({
+    expiresAt: sql`least(${table.expiresAt}, (clock_timestamp() at time zone 'UTC') + ${windowMs}::double precision * interval '1 millisecond')`,
+  }).where(eq(table.id, id));
+}
+
 export async function reserveBookingNotifications(
   transaction: DbTransaction,
   { hostId, recipient }: { hostId: string; recipient: string },
@@ -22,7 +31,10 @@ export async function reserveBookingNotifications(
   if (!reservations.length) return true;
   // A shared transaction lock covers both scopes, including across app instances.
   await transaction.execute(sql`select pg_advisory_xact_lock(hashtextextended('daymark.booking-notification', 0))`);
-  const { rows: [{ now }] } = await transaction.execute<{ now: Date }>(sql`select clock_timestamp() as now`);
+  const { rows: [{ nowMs }] } = await transaction.execute<{ nowMs: number }>(
+    sql`select (extract(epoch from clock_timestamp()) * 1000)::double precision as "nowMs"`,
+  );
+  const now = new Date(nowMs);
   const table = bookingNotificationReservation;
   await transaction.delete(table).where(lte(table.expiresAt, now));
   const host = eq(table.hostId, hostId);
