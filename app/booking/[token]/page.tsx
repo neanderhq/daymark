@@ -19,6 +19,7 @@ const deliveryLabels = {
   unknown: "Email acceptance could not be confirmed. Keep this page for your booking details.",
   unconfigured: "Email is not configured. Save this page for your booking details.",
   superseded: "Save this page for the latest booking details.",
+  limited: "No email was sent. Keep this page for your booking details.",
 };
 
 const reminderLabels = {
@@ -27,6 +28,7 @@ const reminderLabels = {
   "too-soon": "This meeting is too close to send a five-minute reminder. Keep this receipt.",
   unconfigured: "Meeting reminders are still being prepared.",
   failed: "Reminder scheduling could not be confirmed. Keep this receipt.",
+  limited: "No email reminder is scheduled. Keep this receipt.",
 };
 
 export default async function BookingConfirmationPage({ params }: { params: Promise<{ token: string }> }) {

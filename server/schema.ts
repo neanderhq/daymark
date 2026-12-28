@@ -151,6 +151,7 @@ export const booking = pgTable(
     inviteeName: text("invitee_name").notNull(),
     inviteeEmail: text("invitee_email").notNull(),
     inviteeTimezone: text("invitee_timezone").notNull(),
+    limitNotifications: boolean("limit_notifications").default(false).notNull(),
     startUtc: timestamp("start_utc").notNull(),
     endUtc: timestamp("end_utc").notNull(),
     status: text("status").$type<BookingStatus>().default("active").notNull(),
@@ -337,7 +338,7 @@ export const bookingAttendee = pgTable(
 );
 
 export type BookingEmailKind = "confirmed" | "rescheduled" | "cancelled";
-export type BookingEmailStatus = "pending" | "accepted" | "failed" | "unknown" | "unconfigured" | "superseded";
+export type BookingEmailStatus = "pending" | "accepted" | "failed" | "unknown" | "unconfigured" | "superseded" | "limited";
 
 export const bookingEmail = pgTable(
   "booking_email",
@@ -358,7 +359,22 @@ export const bookingEmail = pgTable(
   (table) => [uniqueIndex("booking_email_revision_idx").on(table.bookingId, table.revision)],
 );
 
-export type BookingReminderStatus = "scheduled" | "cancelled" | "too-soon" | "unconfigured" | "failed";
+export const bookingNotificationReservation = pgTable(
+  "booking_notification_reservation",
+  {
+    id: text("id").primaryKey(),
+    hostId: text("host_id").notNull(),
+    recipient: text("recipient").notNull(),
+    expiresAt: timestamp("expires_at").notNull(),
+  },
+  (table) => [
+    index("booking_notification_host_idx").on(table.hostId, table.expiresAt),
+    index("booking_notification_recipient_idx").on(table.recipient, table.expiresAt),
+    index("booking_notification_expiry_idx").on(table.expiresAt),
+  ],
+);
+
+export type BookingReminderStatus = "scheduled" | "cancelled" | "too-soon" | "unconfigured" | "failed" | "limited";
 export const bookingReminder = pgTable("booking_reminder", {
   bookingId: text("booking_id").primaryKey().references(() => booking.id, { onDelete: "cascade" }),
   scheduleName: text("schedule_name").notNull(),
