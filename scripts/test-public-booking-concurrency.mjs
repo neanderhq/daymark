@@ -42,7 +42,7 @@ const otherHost = 'other-' + host;
 const token = randomUUID().replaceAll('-', '');
 const session = randomUUID();
 const date = new Date(Date.now() + 14 * 86_400_000);
-const at = hour => new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate(), hour)).toISOString();
+const at = (hour, minute = 0) => new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate(), hour, minute)).toISOString();
 const address = label => `${label}-${host}@example.invalid`;
 
 Object.assign(process.env, {
@@ -174,6 +174,17 @@ try {
   const slot = await db.query('SELECT 1 FROM booking WHERE host_id=$1 AND start_utc=$2', [host, at(9)]);
   assert.equal(slot.rowCount, 1, 'Two valid proofs cannot double-book a slot');
   console.log('PASS concurrent submissions with distinct proofs cannot double-book a slot');
+
+  // Both starts precede the host's 09:00 opening. The 08:45 meeting would overlap the booking just created.
+  const outsideHours = detailsAt('outside-hours', 8);
+  const beforeOpening = await direct(outsideHours);
+  const overlapsOpening = await direct({ ...outsideHours, startUtc: at(8, 45) });
+  assert.equal(beforeOpening.status, 400);
+  assert.equal(overlapsOpening.status, beforeOpening.status);
+  const unavailableBody = await beforeOpening.json();
+  assert.deepEqual(unavailableBody, { error: 'Choose an available time.' });
+  assert.deepEqual(await overlapsOpening.json(), unavailableBody);
+  console.log('PASS unavailable public booking starts return uniform responses before mailbox proof');
 
   const proof = { ...directInvitee, verificationCode: readCode(directInvitee.email) };
   const competing = await whileCalendarPending(2, [

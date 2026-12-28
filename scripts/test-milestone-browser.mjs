@@ -478,7 +478,10 @@ try {
     await expect(desktop.getByLabel('Location', { exact: true })).toHaveValue(shortEvent.location);
     await capture(desktop, 'pages-desktop');
     const [first, second] = await Promise.all([book(short.slug, at(0, 9), 'race-short'), book(long.slug, at(0, 9), 'race-long')]);
-    assert.deepEqual([first.status(), second.status()].sort(), [201, 409]);
+    const statuses = [first.status(), second.status()].sort();
+    assert.equal(statuses[0], 201);
+    // The second request may see the unavailable slot before reaching the locked write.
+    assert.ok([400, 409].includes(statuses[1]), `Unexpected concurrent booking responses: ${statuses}`);
     assert.equal((await db.query('SELECT count(*)::int AS count FROM booking WHERE host_id=$1 AND start_utc=$2', [host.id, at(0, 9)])).rows[0].count, 1);
     assert.ok((await data(await availability(long.slug))).slots.includes(at(0, 11)));
     const savedContactEmail = email('long');
