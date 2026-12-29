@@ -672,3 +672,18 @@ test('reminder handler uses bound origin and sender, not event-supplied URLs', a
   assert.ok(Html.Data.includes('href="' + link + '"'));
   assert.throws(()=>reminderEmail({...event,token:'../other-user'},env),/Invalid booking/);
 });
+
+test('a rejected booking page URL ending names the rule it breaks', async () => {
+  const { invalidSlugMessage, normalizeSlug, slugProblem } = await import('../server/profile-validation.ts');
+  for (const [value, problem] of [
+    ['', /at least one letter or number/], ['Intro-call', /lowercase letters instead of capitals/],
+    ['intro call', /hyphens instead of spaces/], ['intro_call', /only letters, numbers, and hyphens/],
+    ['-intro', /not a hyphen/], ['intro-', /not a hyphen/], ['intro--call', /one hyphen at a time/],
+    ['a'.repeat(65), /64 characters or fewer/],
+  ]) {
+    assert.equal(normalizeSlug(value), null, value);
+    assert.match(slugProblem(value), problem);
+    assert.notEqual(slugProblem(value), invalidSlugMessage);
+  }
+  for (const value of ['intro-call', '30-min', 'a'.repeat(64)]) assert.equal(normalizeSlug(value), value);
+});

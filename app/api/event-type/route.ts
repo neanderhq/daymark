@@ -20,7 +20,7 @@ async function save(request: Request, create: boolean) {
   }
   const validated = validateEventInput(body);
   if (!validated.ok) {
-    return Response.json({ error: validated.error, field: validated.error === invalidSlugMessage ? "slug" : undefined }, { status: 400 });
+    return Response.json({ error: validated.error, field: validated.field }, { status: 400 });
   }
 
   const id = body.id;

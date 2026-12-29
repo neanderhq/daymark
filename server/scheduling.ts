@@ -1,6 +1,6 @@
 import { and, asc, eq } from "drizzle-orm";
 
-import { invalidSlugMessage, normalizeSlug } from "./profile-validation";
+import { invalidSlugMessage, normalizeSlug, slugProblem } from "./profile-validation";
 import { getDb } from "./db";
 import { availabilityRange, bookingQuestion, eventType } from "./schema";
 
@@ -65,7 +65,7 @@ export type BlockedTimeInput = {
   note: string | null;
 };
 
-type Validated<T> = { ok: true; value: T } | { ok: false; error: string };
+type Validated<T> = { ok: true; value: T } | { ok: false; error: string; field?: "slug" };
 
 export const invalidAvailabilityRulesMessage =
   "Enter valid buffers, notice, booking horizon, start-time increment and meeting limits.";
@@ -134,7 +134,7 @@ export function validateEventInput(body: Record<string, unknown>): Validated<Eve
   const location = normalizeOptionalText(body.location, 500);
   const slug = normalizeSlug(body.slug);
   if (description === "invalid" || location === "invalid" || slug === null) {
-    return { ok: false, error: slug === null ? invalidSlugMessage : invalidEventDetailsMessage };
+    return slug === null ? { ok: false, error: slugProblem(body.slug), field: "slug" } : { ok: false, error: invalidEventDetailsMessage };
   }
 
   return {
