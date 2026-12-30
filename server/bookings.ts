@@ -260,7 +260,7 @@ export async function createPublicBooking(
   const rules = await getAvailabilityRules(input.hostId);
   const calendar = await snapshotBookingCalendar(input.hostId, bufferedInterval(input.startUtc, input.endUtc, rules));
   const result = await writeBooking(input, { proof, sender, calendar });
-  if (result.kind === "limited") return tooManyBookings();
+  if (result.kind === "limited") return tooManyBookings(result.limit);
   // The host turned the code on while this was on its way.
   if (result.kind === "code-needed") return createPublicBooking(input, { verificationCode, resendCode, sender });
   if (result.kind !== "created") return bookingVerificationResponse(result);
@@ -449,7 +449,10 @@ async function writeBooking(input: NewBooking, publicChecks?: { proof?: BookingR
       if (proof) {
         if (!await consumeBookingRecipient(transaction, proof)) return { kind: "invalid" as const };
       // A personal link works once, so it cannot be used for a flood.
-      } else if (!link && !await reserveOpenBooking(transaction, { hostId: input.hostId, email: inviteeEmail, sender })) return { kind: "limited" as const };
+      } else if (!link) {
+        const limit = await reserveOpenBooking(transaction, { hostId: input.hostId, email: inviteeEmail, sender });
+        if (limit) return { kind: "limited" as const, limit };
+      }
     } else {
       await checkCalendarConflict(transaction, input.hostId, candidateInterval);
     }

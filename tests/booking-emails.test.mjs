@@ -323,6 +323,10 @@ test('bookings, polls and password links reach the right mailbox once', { skip: 
     const tries = [];
     for (let index = 0; index < 8; index++) tries.push((await open(38 + index, { inviteeEmail: 'eager@example.invalid' })).status);
     assert.deepEqual(tries, [201, 201, 201, 201, 201, 429, 429, 429], 'One address');
+    const wait = async () => (await open(46, { inviteeEmail: 'eager@example.invalid' })).body.error;
+    assert.match(await wait(), /Try again in 10 minutes, or contact the host/);
+    await db.query("INSERT INTO verification (id, identifier, value, expires_at) SELECT id || '-' || n, identifier, value, now() at time zone 'utc' + interval '20 hours' FROM verification, generate_series(1, 10) n WHERE id LIKE 'daymark.open-booking:%' AND id = (SELECT min(id) FROM verification WHERE id LIKE 'daymark.open-booking:%')");
+    assert.match(await wait(), /Try again in 24 hours, or contact the host/);
     await fresh();
     const sender = [];
     for (let index = 0; index < 14; index++) sender.push((await open(47 + Math.floor(index / 7), { hours: (index % 7) * 0.5, inviteeEmail: `s${index}@example.invalid` }, { sender: '192.0.2.7' })).status);

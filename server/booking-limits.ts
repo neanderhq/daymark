@@ -9,7 +9,7 @@ const namespace = "daymark.open-booking:";
 const shortMs = 10 * 60_000, dayMs = 24 * 60 * 60_000;
 const limits = { address: { short: 5, day: 15 }, sender: { short: 12, day: 60 }, host: { short: 25, day: 150 }, everyone: { short: 100, day: Infinity } };
 
-/** Counts this booking, or answers false when there were too many. Without a sender the other limits decide. A booking that fails is rolled back with its count. */
+/** Counts this booking, or answers which limit is full. Without a sender the other limits decide. A booking that fails is rolled back with its count. */
 export async function reserveOpenBooking(transaction: DbTransaction, { hostId, email, sender }: { hostId: string; email: string; sender: string | null }) {
   const secret = process.env.DAYMARK_APP_SECRET ?? "";
   // Only keyed hashes are stored, and only for a day.
@@ -28,13 +28,15 @@ export async function reserveOpenBooking(transaction: DbTransaction, { hostId, e
     hostDay: among(byHost), hostShort: among(and(byHost, recent)!),
     everyoneDay: count(), everyoneShort: among(recent),
   }).from(verification).where(scope);
-  const full = used.addressShort >= limits.address.short || used.addressDay >= limits.address.day
-    || (sender !== null && (used.senderShort >= limits.sender.short || used.senderDay >= limits.sender.day))
-    || used.hostShort >= limits.host.short || used.hostDay >= limits.host.day || used.everyoneShort >= limits.everyone.short;
-  if (full) return false;
+  const fromSender = sender !== null;
+  if (used.addressDay >= limits.address.day || (fromSender && used.senderDay >= limits.sender.day) || used.hostDay >= limits.host.day) return "day" as const;
+  if (used.addressShort >= limits.address.short || (fromSender && used.senderShort >= limits.sender.short)
+    || used.hostShort >= limits.host.short || used.everyoneShort >= limits.everyone.short) return "short" as const;
   await transaction.insert(verification).values({ id: namespace + randomUUID(), identifier, value: `${address}:${from}`, expiresAt: new Date(now + dayMs) });
-  return true;
+  return null;
 }
 
-// The same words for every limit: they must not tell whether an address was used here before.
-export const tooManyBookings = () => Response.json({ error: "Too many bookings in a short time. Try again later, or contact the host." }, { status: 429 });
+// The words name no reason: they must not tell whether an address was used here before.
+export const tooManyBookings = (limit: "short" | "day") => Response.json({
+  error: `Too many bookings in a short time. Try again in ${limit === "day" ? "24 hours" : "10 minutes"}, or contact the host.`,
+}, { status: 429 });
