@@ -1,16 +1,15 @@
 import { getAuth } from "../../../../server/auth";
 import { deleteContact, getContact, invalidContactDetailsMessage, updateContact } from "../../../../server/contacts";
+import { isRecordId } from "../../../../server/record-id";
 import { hasOnlyKeys, isUniqueViolation, readJsonBody } from "../../../../server/scheduling";
 
 type RouteContext = { params: Promise<{ id: string }> };
-
-const contactIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 async function getAuthorizedContactId(request: Request, context: RouteContext) {
   const session = await getAuth().api.getSession({ headers: request.headers });
   if (!session) return { response: Response.json({ error: "Sign in to access contacts." }, { status: 401 }) };
   const { id } = await context.params;
-  if (!contactIdPattern.test(id)) return { response: Response.json({ error: "Enter a valid contact ID." }, { status: 400 }) };
+  if (!isRecordId(id)) return { response: Response.json({ error: "Enter a valid contact ID." }, { status: 400 }) };
   return { hostId: session.user.id, contactId: id };
 }
 
@@ -36,7 +35,7 @@ export async function PUT(request: Request, context: RouteContext) {
     return Response.json(updated);
   } catch (error) {
     if (isUniqueViolation(error)) return Response.json({ error: "You already have a contact with this email address.", field: "email" }, { status: 409 });
-    return Response.json({ error: "Unable to update this contact." }, { status: 500 });
+    return Response.json({ error: "The contact could not be saved. Try again." }, { status: 500 });
   }
 }
 

@@ -1,5 +1,5 @@
-import { BookingWidget } from "../../components/booking-widget";
-import { Card, PageHeader } from "../../components/ui";
+import { PublicBooking } from "../../components/public-booking";
+import { PublicPage } from "../../components/public-page";
 import { normalizeSlug } from "../../../server/profile-validation";
 import { getPublicEvent } from "../../../server/public-usernames";
 import { getAvailabilityRules } from "../../../server/slots";
@@ -18,53 +18,14 @@ export default async function PublicEventPage({ params }: { params: Promise<{ us
 
   if (publicUsername === null || publicEventSlug === null || result?.kind !== "event" || !result.event.active) {
     const retired = result?.kind === "retired";
-    return (
-      <main className="app-shell">
-        <div className="dashboard-content scheduling-content public-booking-content">
-          <PageHeader
-            eyebrow="Booking"
-            title={retired ? "This booking link has been retired" : "This booking page isn’t available"}
-            description={retired ? undefined : "The link may be wrong, or this host isn’t taking bookings right now."}
-          />
-          <Card className="scheduling-card">
-            <p>{retired ? "Contact the host for a new link." : "Check the link, or contact the host for a new one."}</p>
-          </Card>
-        </div>
-      </main>
-    );
+    return <PublicPage title={retired ? "This booking link no longer works" : "This booking page isn’t available"}
+      note={retired ? "Ask the host for a new one." : "The link may be wrong, or this host isn’t taking bookings right now. Ask the host for a new one."} />;
   }
 
   const { event, host } = result;
-  const questions = await getQuestions(host.id);
-  const rules = await getAvailabilityRules(host.id);
-
-  return (
-    <main className="app-shell">
-      <div className="dashboard-content scheduling-content public-booking-content">
-        <PageHeader eyebrow="Booking" title={event.name} description={`With ${host.name}`} />
-        <div className="booking-page-grid">
-          <Card className="scheduling-card booking-details">
-            <p><span className="field-label">Host</span> {host.name}</p>
-            <p><span className="field-label">Duration</span> {event.durationMinutes} minutes</p>
-            {event.description && <p><span className="field-label">About</span> {event.description}</p>}
-            {event.location && <p><span className="field-label">Location</span> {event.location}</p>}
-          </Card>
-          <Card className="scheduling-card">
-            <BookingWidget
-              username={publicUsername}
-              eventSlug={publicEventSlug}
-              durationMinutes={event.durationMinutes}
-              questions={questions}
-              timezones={Intl.supportedValuesOf("timeZone")}
-              horizonDays={rules.bookingHorizonDays}
-              canSendCode={bookingEmailConfigured()}
-              hostName={host.name}
-            />
-          </Card>
-        </div>
-      </div>
-    </main>
-  );
+  const [questions, rules] = await Promise.all([getQuestions(host.id), getAvailabilityRules(host.id)]);
+  return <PublicBooking host={{ name: host.name, username: publicUsername }} meeting={event} username={publicUsername} eventSlug={publicEventSlug}
+    questions={questions.map(({ id, label, questionType, options, required }) => ({ id, label, questionType, options, required }))} horizonDays={rules.bookingHorizonDays} canSendCode={bookingEmailConfigured()} />;
 }
 
 export const metadata = { title: "Schedule a meeting" };

@@ -1,0 +1,76 @@
+"use client";
+
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { RecordDrawer } from "./record-drawer";
+import { SendError, words } from "./send";
+import { Button, ErrorField } from "./ui";
+
+/** Sends one form at a time and keeps what went wrong, with the field it belongs to. */
+export function useSave(run: () => Promise<unknown>) {
+  const [saving, setSaving] = useState(false);
+  const [problem, setProblem] = useState<{ text: string; field?: string }>();
+  async function submit(event?: FormEvent) {
+    event?.preventDefault();
+    if (saving) return;
+    setSaving(true); setProblem(undefined);
+    try { await run(); } catch (error) { setProblem({ text: words(error), field: error instanceof SendError ? error.field : undefined }); } finally { setSaving(false); }
+  }
+  return { saving, submit, problem, clear: () => setProblem(undefined), errorFor: (field: string) => problem?.field === field ? problem.text : undefined };
+}
+export type Save = ReturnType<typeof useSave>;
+
+function useWarn(unsaved: boolean) {
+  useEffect(() => {
+    if (!unsaved) return;
+    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [unsaved]);
+}
+
+/** A longer form over the page it belongs to. Fields that show their own error are named in `shown`. */
+export function FormDrawer({ open, close, title, save, unsaved, action, pending = "Saving…", shown = [], children }: {
+  open: boolean; close: () => void; title: string; save: Save; unsaved: boolean; action: string; pending?: string; shown?: string[]; children: ReactNode;
+}) {
+  const id = useId(), error = useRef<HTMLDivElement>(null);
+  const general = save.problem && !(save.problem.field && shown.includes(save.problem.field)) ? save.problem.text : "";
+  useWarn(open && unsaved);
+  useEffect(() => { if (general) error.current?.scrollIntoView({ block: "nearest" }); }, [general]);
+  return <RecordDrawer open={open} close={close} title={title} unsaved={unsaved} saving={save.saving} footer={<>
+    <Button type="submit" form={id} disabled={save.saving}>{save.saving ? pending : action}</Button>
+  </>}>
+    <form id={id} data-form="" onSubmit={save.submit}>
+      {children}
+      <div ref={error}>{general && <ErrorField>{general}</ErrorField>}</div>
+    </form>
+  </RecordDrawer>;
+}
+
+/** One to three fields in a small window. */
+export function FormWindow({ open, close, title, description, save, unsaved, action, pending = "Saving…", shown = [], children }: Parameters<typeof FormDrawer>[0] & { description?: string }) {
+  const [asking, setAsking] = useState(false);
+  const general = save.problem && !(save.problem.field && shown.includes(save.problem.field)) ? save.problem.text : "";
+  useWarn(open && unsaved);
+  const leave = () => { if (!save.saving) { if (unsaved) setAsking(true); else close(); } };
+  return <Dialog open={open} onOpenChange={next => { if (!next) leave(); }}>
+    <DialogContent data-motion="dialog" {...(description ? {} : { "aria-describedby": undefined })}>
+      <DialogHeader><DialogTitle>{title}</DialogTitle>{description && <DialogDescription>{description}</DialogDescription>}</DialogHeader>
+      <form data-form="" onSubmit={save.submit}>
+        {children}
+        {general && <ErrorField>{general}</ErrorField>}
+        <DialogFooter>
+          <Button type="button" variant="secondary" disabled={save.saving} onClick={leave}>Cancel</Button>
+          <Button type="submit" disabled={save.saving}>{save.saving ? pending : action}</Button>
+        </DialogFooter>
+      </form>
+      <AlertDialog open={asking} onOpenChange={setAsking}>
+        <AlertDialogContent data-motion="dialog">
+          <AlertDialogHeader><AlertDialogTitle>Discard what you typed?</AlertDialogTitle><AlertDialogDescription>It has not been saved.</AlertDialogDescription></AlertDialogHeader>
+          <AlertDialogFooter><AlertDialogCancel autoFocus>Keep editing</AlertDialogCancel><AlertDialogAction onClick={close}>Discard</AlertDialogAction></AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </DialogContent>
+  </Dialog>;
+}

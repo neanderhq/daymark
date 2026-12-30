@@ -45,6 +45,6 @@ export async function GET(request: Request, context: RouteContext) {
     });
     return Response.json(payload);
   } catch (error) {
-    return unavailableResponse(error) ?? calendarErrorResponse(error) ?? Response.json({ error: "Unable to load available times." }, { status: 500 });
+    return unavailableResponse(error) ?? calendarErrorResponse(error) ?? Response.json({ error: "The free times could not be loaded. Try again." }, { status: 500 });
   }
 }

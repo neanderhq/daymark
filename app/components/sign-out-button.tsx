@@ -1,11 +1,9 @@
 "use client";
 
-import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { authClient } from "./auth-client";
 
 export function useSignOut() {
-  const router = useRouter();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
 
@@ -19,8 +17,8 @@ export function useSignOut() {
       setPending(false);
       return;
     }
-    router.replace("/login");
-    router.refresh();
+    // A full load, so that no page of this person stays in memory.
+    window.location.replace("/login");
   }
 
   return { signOut, pending, error };

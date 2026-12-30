@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect } from "react";
+import { PublicPage } from "../../components/public-page";
 import { themeKey } from "../../components/theme";
 
 export default function MissingPoll() {
@@ -23,5 +24,5 @@ export default function MissingPoll() {
       window.removeEventListener("storage", apply);
     };
   }, []);
-  return <main className="dashboard-content"><h1>This poll link isn’t valid</h1><p>Check that you copied the whole link, or ask the host for a new one.</p></main>;
+  return <PublicPage title="This poll link isn’t valid" note="Check that you copied the whole link, or ask the person who sent it for a new one." />;
 }

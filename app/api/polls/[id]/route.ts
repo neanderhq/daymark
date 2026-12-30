@@ -27,7 +27,7 @@ export async function DELETE(request: Request, context: RouteContext) {
   try {
     const deleted = await deletePoll(session.user.id, id);
     if (deleted) return Response.json({ ok: true });
-    return Response.json({ error: "Unable to delete this poll." }, { status: 500 });
+    return Response.json({ error: "The poll could not be deleted. Try again." }, { status: 500 });
   } catch (error) {
     if (error instanceof PollNotFoundError) {
       return Response.json({ error: pollNotFoundMessage }, { status: 404 });
@@ -35,6 +35,6 @@ export async function DELETE(request: Request, context: RouteContext) {
     if (error instanceof Error && error instanceof PollBookedError) {
       return Response.json({ error: error.message }, { status: 409 });
     }
-    return Response.json({ error: "Unable to delete this poll." }, { status: 500 });
+    return Response.json({ error: "The poll could not be deleted. Try again." }, { status: 500 });
   }
 }

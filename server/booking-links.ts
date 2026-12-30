@@ -13,7 +13,7 @@ import { normalizeUserName } from "./profile-validation";
 import { booking, bookingLink, eventType, user } from "./schema";
 
 export const invalidBookingLinkDetailsMessage = "Enter valid booking link details.";
-export const bookingLinkTokenPattern = /^[A-Za-z0-9_-]{32}$/;
+export { bookingLinkTokenPattern } from "./record-id";
 
 export type BookingLinkCreateInput =
   | { kind: "event_type" }

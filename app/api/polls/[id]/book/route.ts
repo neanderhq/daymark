@@ -73,6 +73,6 @@ export async function POST(request: Request, context: RouteContext) {
     ) {
       return Response.json({ error: error.message }, { status: 400 });
     }
-    return Response.json({ error: "Unable to book this time." }, { status: 500 });
+    return Response.json({ error: "This time could not be booked. Try again." }, { status: 500 });
   }
 }

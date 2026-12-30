@@ -1,5 +1,6 @@
 "use client";
 
+import { ChevronLeft, ChevronRight } from "lucide-react";
 import { Button } from "./ui";
 
 export function shiftMonth(month: string, delta: number) {
@@ -22,21 +23,21 @@ export function BookingCalendar({ month, date, availableDates, loading, min, max
   const count = new Date(Date.UTC(year, number, 0)).getUTCDate();
   const offset = (first.getUTCDay() + 6) % 7;
   const label = new Intl.DateTimeFormat("en-US", { month: "long", year: "numeric", timeZone: "UTC" }).format(first);
-  return <div className="booking-calendar" aria-label="Booking calendar" aria-busy={loading}>
-    <div className="calendar-nav">
-      <Button variant="secondary" type="button" aria-label="Previous month" disabled={month <= min.slice(0, 7)} onClick={() => onMonth(shiftMonth(month, -1))}>‹</Button>
+  return <div data-calendar="" role="group" aria-label="Free days" aria-busy={loading}>
+    <div data-calendar-nav="">
+      <Button variant="secondary" type="button" aria-label="Previous month" disabled={month <= min.slice(0, 7)} onClick={() => onMonth(shiftMonth(month, -1))}><ChevronLeft aria-hidden /></Button>
       <h3 aria-live="polite">{label}</h3>
-      <Button variant="secondary" type="button" aria-label="Next month" disabled={Boolean(max && month >= max.slice(0, 7))} onClick={() => onMonth(shiftMonth(month, 1))}>›</Button>
+      <Button variant="secondary" type="button" aria-label="Next month" disabled={Boolean(max && month >= max.slice(0, 7))} onClick={() => onMonth(shiftMonth(month, 1))}><ChevronRight aria-hidden /></Button>
     </div>
-    <div className="calendar-grid">
-      {["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map(day => <span className="calendar-weekday" key={day}>{day}</span>)}
+    <div data-calendar-days="">
+      {["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map(day => <span key={day}>{day}</span>)}
       {Array.from({ length: offset }, (_, i) => <span key={`empty-${i}`} />)}
       {Array.from({ length: count }, (_, i) => {
         const value = `${month}-${String(i + 1).padStart(2, "0")}`;
         const available = availableDates.includes(value);
         const fullLabel = new Intl.DateTimeFormat("en-US", { weekday: "long", month: "long", day: "numeric", year: "numeric", timeZone: "UTC" }).format(new Date(`${value}T12:00:00Z`));
-        return <button type="button" key={value} className="calendar-day" disabled={loading || !available}
-          aria-label={`${fullLabel}${available ? " — available" : " — unavailable"}`}
+        return <button type="button" key={value} disabled={loading || !available}
+          aria-label={`${fullLabel}${available ? ", free times" : ", nothing free"}`}
           tabIndex={date === value || (!availableDates.includes(date) && value === availableDates[0]) ? 0 : -1}
           data-calendar-date={value}
           onKeyDown={event => {
@@ -58,6 +59,6 @@ export function BookingCalendar({ month, date, availableDates, loading, min, max
           onClick={() => onDate(value)}>{i + 1}</button>;
       })}
     </div>
-    <p className="field-hint" role="status">{loading ? "Finding available days…" : availableDates.length ? "Highlighted days have available times." : "No available days this month. Try the next month."}</p>
+    <p role="status">{loading ? "Looking for free days…" : availableDates.length ? "Blue days have free times." : "No free days this month. Try the next one."}</p>
   </div>;
 }

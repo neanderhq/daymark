@@ -45,3 +45,13 @@ export async function POST(request: Request) {
     return Response.json({ url, size }, { status: 201 });
   } catch { return Response.json({ error: "Photo storage is unavailable. Try again shortly." }, { status: 503 }); }
 }
+
+export async function DELETE(request: Request) {
+  const session = await getAuth().api.getSession({ headers: request.headers });
+  if (!session) return Response.json({ error: "Sign in required." }, { status: 401 });
+  try {
+    await profilePhoto(session.user.id).delete({ ignoreNotFound: true });
+    await getDb().update(user).set({ image: null }).where(eq(user.id, session.user.id));
+    return Response.json({ ok: true });
+  } catch { return Response.json({ error: "The photo could not be removed. Try again shortly." }, { status: 503 }); }
+}

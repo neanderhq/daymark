@@ -1,8 +1,8 @@
 export const invalidNameMessage = "Name must be between 1 and 80 characters.";
 export const invalidEmailMessage = "Enter a valid email address.";
-export const reservedUsernameMessage = "That username is reserved for app pages. Choose another.";
+export const reservedUsernameMessage = "The app uses this name itself. Choose another one.";
 export const invalidTimezoneMessage = "Choose a time zone from the list.";
-export const invalidSlugMessage = "Use 1–64 lowercase letters, numbers, or hyphens. Start and end with a letter or number.";
+export const invalidSlugMessage = "Use only small letters, numbers and single hyphens, such as maya-chen.";
 
 const reservedUsernames = new Set(["api", "booking", "booking-links", "dashboard", "link", "login", "polls", "settings", "signup"]);
 

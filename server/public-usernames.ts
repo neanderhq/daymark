@@ -39,6 +39,19 @@ export async function claimUsername(transaction: DbTransaction, username: string
   if (claim?.ownerId !== ownerId) throw new UsernameTakenError();
 }
 
+/** The old name stays reserved for the same host, so nobody else can take over links that were shared. */
+export async function changeUsername(transaction: DbTransaction, hostId: string, from: string | null, to: string) {
+  if (from) {
+    try {
+      await claimUsername(transaction, from, hostId);
+    } catch (error) {
+      if (!(error instanceof UsernameTakenError)) throw error;
+    }
+  }
+  await claimUsername(transaction, to, hostId);
+  await transaction.update(user).set({ username: to, updatedAt: new Date() }).where(eq(user.id, hostId));
+}
+
 export async function claimAvailableUsername(transaction: DbTransaction, ownerId: string) {
   for (let attempt = 0; attempt < 8; attempt++) {
     const input = attempt === 0 ? ownerId : JSON.stringify([ownerId, attempt]);

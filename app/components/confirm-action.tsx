@@ -1,22 +1,31 @@
 "use client";
-import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
-import { Button } from "./ui";
 
-export function ConfirmAction({label, description, pending, onConfirm, accessibleLabel}: {
-  label: string; description: string; pending: boolean; onConfirm: () => void; accessibleLabel?: string;
+import { useState } from "react";
+import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
+import { Button } from "@/components/ui/button";
+import { words } from "./send";
+import { ErrorField } from "./ui";
+
+/** Asks before something is taken away. It stays open while it runs and says so when it failed. */
+export function Confirm({ open, title, description, action, onConfirm, onClose }: {
+  open: boolean; title: string; description: string; action: string; onConfirm: () => Promise<unknown>; onClose: () => void;
 }) {
-  return <AlertDialog>
-    <AlertDialogTrigger asChild>
-      <Button type="button" variant="secondary" aria-label={accessibleLabel} disabled={pending}>{label}</Button>
-    </AlertDialogTrigger>
-    <AlertDialogContent>
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState("");
+  async function run() {
+    setPending(true); setError("");
+    try { await onConfirm(); onClose(); } catch (failure) { setError(words(failure)); } finally { setPending(false); }
+  }
+  return <AlertDialog open={open} onOpenChange={next => { if (!next && !pending) { setError(""); onClose(); } }}>
+    <AlertDialogContent data-motion="dialog">
       <AlertDialogHeader>
-        <AlertDialogTitle>{label}?</AlertDialogTitle>
+        <AlertDialogTitle>{title}</AlertDialogTitle>
         <AlertDialogDescription>{description}</AlertDialogDescription>
       </AlertDialogHeader>
+      {error && <ErrorField>{error}</ErrorField>}
       <AlertDialogFooter>
-        <AlertDialogCancel>Cancel</AlertDialogCancel>
-        <AlertDialogAction variant="destructive" onClick={onConfirm}>{label}</AlertDialogAction>
+        <AlertDialogCancel disabled={pending}>Keep it</AlertDialogCancel>
+        <Button type="button" variant="destructive" disabled={pending} onClick={() => void run()}>{pending ? "One moment…" : action}</Button>
       </AlertDialogFooter>
     </AlertDialogContent>
   </AlertDialog>;

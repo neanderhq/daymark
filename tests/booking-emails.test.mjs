@@ -49,6 +49,14 @@ test('meeting times use the reader’s clock, across midnight and clock changes'
   assert.match(meetingTime(start, null, 'Europe/Berlin'), /7:15 PM/);
 });
 
+test('the sample records can be opened, moved and deleted like any other', async () => {
+  const { isRecordId, bookingLinkTokenPattern } = await import('../server/record-id.ts');
+  for (const id of ['template-calendly-booking-0', crypto.randomUUID()]) assert.ok(isRecordId(id), id);
+  for (const id of ['', 'a/b', '../x', 'a b', 'x'.repeat(65)]) assert.ok(!isRecordId(id), id);
+  for (const token of ['a'.repeat(32), 'f0'.repeat(24)]) assert.ok(bookingLinkTokenPattern.test(token), token);
+  for (const token of ['', 'a'.repeat(31), 'a'.repeat(49), 'a/'.repeat(16)]) assert.ok(!bookingLinkTokenPattern.test(token), token);
+});
+
 test('an email escapes what people typed and links a web address', () => {
   const message = {
     heading: 'New booking', title: 'Plan <b>', action: null,

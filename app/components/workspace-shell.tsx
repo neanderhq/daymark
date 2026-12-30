@@ -1,53 +1,63 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState, type ReactNode } from "react";
-import {
-  CalendarCheck, CalendarDays, ChartColumn, Clock, House, Link2, CalendarClock,
-  Settings, Users, type LucideIcon,
-} from "lucide-react";
-import { sections } from "./workspace-routes";
-
-const destinations = [
-  { title: "Workspace", href: "/dashboard" },
-  ...sections,
-  { title: "Settings", href: "/settings" },
-];
-const icons: Record<string, LucideIcon> = {
-  Workspace: House, "Event type": CalendarDays, Availability: Clock, Bookings: CalendarCheck,
-  Contacts: Users, Polls: ChartColumn, Links: Link2, Settings,
-};
-
+import { CalendarCheck, CalendarClock, CalendarDays, ChartColumn, Clock, House, Link2, Settings, Users, type LucideIcon } from "lucide-react";
+import Loading from "../dashboard/loading";
 import { AppShell } from "./app-shell";
-import { PageContext, type PageInfo } from "./workspace-header";
-import { useSignOut } from "./sign-out-button";
+import { KeepWarm } from "./keep-warm";
 import { PageEnter } from "./motion";
+import { Notices } from "./notices";
+import { useSignOut } from "./sign-out-button";
+import { PageContext, type PageInfo } from "./workspace-header";
+import { groups } from "./workspace-routes";
 
-const items = destinations.map(({title, href}) => ({ label: title, href, icon: icons[title] }));
+const icons: Record<string, LucideIcon> = {
+  Home: House, Bookings: CalendarCheck, Contacts: Users, "Event types": CalendarDays, Links: Link2, Polls: ChartColumn, Availability: Clock,
+};
+const manage = [{ label: "Settings", href: "/settings", icon: Settings }];
+const menu = groups.map(group => ({ ...group, items: group.items.map(item => ({ ...item, icon: icons[item.label] })) }));
+const places = [...menu, { caption: "Manage", items: manage }].flatMap(({ caption, items }) => items.map(item => ({ ...item, caption })));
 
-function SignedIn({ children, path, section }: { children: ReactNode; path: string; section: typeof items[number] }) {
+function SignedIn({ children, path, place }: { children: ReactNode; path: string; place: typeof places[number] }) {
+  const router = useRouter();
   const [info, setInfo] = useState<PageInfo>();
   const { signOut, pending, error } = useSignOut();
   const [target, setTarget] = useState<{ from: string; href: string }>();
   useEffect(() => setTarget(undefined), [path]);
-  const crumbs = [{label: "Dashboard", href: "/dashboard"}, {label: section.label, href: info?.parent ?? section.href}];
-  if (path !== section.href && info?.record) crumbs.push({label: info.record, href: path});
+  // On a slow line the next page may not even have its loader yet, so the shell shows one.
+  const leaving = target?.from === path && target.href !== place.href, [late, setLate] = useState(false);
+  useEffect(() => {
+    if (!leaving) return setLate(false);
+    const timer = setTimeout(() => setLate(true), 300);
+    return () => clearTimeout(timer);
+  }, [leaving]);
+  // Neighbouring pages are fetched ahead, so a press answers at once.
+  useEffect(() => { for (const { href } of places) router.prefetch(href); }, [router]);
+  const crumbs: { label: string; href?: string }[] = place.label === "Home" ? [{ label: "Home" }]
+    : [{ label: place.caption }, { label: place.label, href: info?.parent ?? place.href }];
+  if (path !== place.href && info?.record) crumbs.push({ label: info.record });
   return <PageContext.Provider value={setInfo}>
-    <AppShell link={Link} brand={{name: "Neander Meeting Booking", href: "/dashboard", mark: <CalendarClock aria-hidden />}}
-      groups={[{caption: "Scheduling", items: items.slice(0,-1)}]} manage={items.slice(-1)}
-      account={info && {...info.user, role: "Host", signOut, signingOut: pending}}
-      current={target?.from === path ? target.href : section.href}
-      onNavigate={(_, href) => setTarget({from: path, href: href.split("?")[0]})}
+    <KeepWarm path={path} />
+    {/* The place of the person is kept until the page says who it is. */}
+    {!info && <span hidden data-person-waiting="" />}
+    <AppShell link={Link} brand={{ name: "Neander Meeting Booking", href: "/dashboard", mark: <CalendarClock aria-hidden /> }}
+      groups={menu} manage={manage}
+      account={{ ...(info?.user ?? { id: "", name: "", email: "" }), page: { href: "/settings/profile", label: "My account" }, role: "Host", signOut, signingOut: pending }}
+      current={target?.from === path ? target.href : place.href}
+      onNavigate={(_, href) => setTarget({ from: path, href: places.find(item => item.href === href.split("?")[0])?.href ?? place.href })}
       crumbs={crumbs}>
       {error && <p role="alert">{error}</p>}
-      <PageEnter page={path}>{children}</PageEnter>
+      {leaving && late && <div data-leaving=""><Loading /></div>}
+      <PageEnter page={place.href === "/settings" ? "/settings" : path}>{children}</PageEnter>
     </AppShell>
+    <Notices />
   </PageContext.Provider>;
 }
 
-export function WorkspaceShell({children}: {children: ReactNode}) {
+export function WorkspaceShell({ children }: { children: ReactNode }) {
   const path = usePathname();
-  const section = items.find(({href}) => path === href || (href !== "/dashboard" && path.startsWith(href + "/")));
-  return section ? <SignedIn path={path} section={section}>{children}</SignedIn> : children;
+  const place = places.find(({ href }) => path === href || (href !== "/dashboard" && path.startsWith(href + "/")));
+  return place ? <SignedIn path={path} place={place}>{children}</SignedIn> : children;
 }

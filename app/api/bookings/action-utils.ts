@@ -7,12 +7,6 @@ import {
   StaleBookingDetailsError,
 } from "../../../server/bookings";
 
-const bookingIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-export function isBookingId(value: string): boolean {
-  return bookingIdPattern.test(value);
-}
-
 export function parseUtcStart(value: unknown): Date | null {
   if (typeof value !== "string") return null;
   const timestamp = Date.parse(value);

@@ -1,0 +1,155 @@
+"use client";
+
+import { useRouter } from "next/navigation";
+import { useEffect, useRef, useState, type ComponentProps, type FormEvent } from "react";
+import { Eye, EyeOff, Monitor, Moon, Sun } from "lucide-react";
+import { Input as PasswordInput } from "../../../components/ui/input";
+import { Switch } from "../../../components/ui/switch";
+import { authClient } from "../auth-client";
+import { ChoiceCards } from "../choice-cards";
+import { Confirm } from "../confirm-action";
+import { InitialsAvatar } from "../initials-avatar";
+import { InlineText } from "../inline-text";
+import { LeaveGuard } from "../leave-guard";
+import { notify } from "../notices";
+import { PictureSetting } from "../picture-setting";
+import { send, words } from "../send";
+import { SettingRow, SettingRows } from "../setting-row";
+import { themeKey } from "../theme";
+import { Button, SearchSelect, Status } from "../ui";
+import { zonesWith } from "../zones";
+
+type Host = { id: string; name: string; email: string; timezone: string; username: string | null; image?: string };
+
+export function ProfileSettings({ host, photos, origin }: { host: Host; photos: boolean; origin: string }) {
+  const router = useRouter();
+  const [unsaved, setUnsaved] = useState<Record<string, boolean>>({}), [zone, setZone] = useState(host.timezone), [problem, setProblem] = useState("");
+  const dirty = (key: string) => (value: boolean) => setUnsaved(now => ({ ...now, [key]: value }));
+  const save = async (change: Partial<Host>) => {
+    await send("/api/profile", "PATCH", { name: host.name, email: host.email, timezone: host.timezone, ...change });
+    router.refresh();
+  };
+  async function chooseZone(timezone: string) {
+    const before = zone;
+    setZone(timezone); setProblem("");
+    try { await save({ timezone }); notify("Time zone saved."); } catch (error) { setZone(before); setProblem(words(error)); }
+  }
+  return <SettingRows>
+    <LeaveGuard unsaved={Object.values(unsaved).some(Boolean)} />
+    {photos ? <PictureSetting id="photo" label="Photo" help="Only you see it, in this app." photo picture={host.image} empty={<InitialsAvatar id={host.id} name={host.name} />}
+      onSave={async file => {
+        const response = await fetch("/api/profile/photo", file ? { method: "POST", body: file } : { method: "DELETE" }).catch(() => null);
+        if (!response?.ok) throw new Error((await response?.json().catch(() => null))?.error ?? "The photo could not be saved. Try again.");
+        router.refresh();
+      }} />
+      : <SettingRow id="photo" label="Photo" help="This app has no place to keep photos yet."><InitialsAvatar id={host.id} name={host.name} /></SettingRow>}
+    <InlineText id="name" label="Name" help="Guests see it when they book." value={host.name} maxLength={80} autoComplete="name" onDirty={dirty("name")} onSave={name => save({ name })} />
+    <InlineText id="link-name" label="Name in your links" help={host.username ? `Your pages start with ${origin}/${host.username}. Links you already shared stop working when you change it.` : `Not chosen yet. Your pages will start with ${origin}/ and this name.`} value={host.username ?? ""} maxLength={64} onDirty={dirty("link")}
+      onSave={async username => { await send("/api/profile/link-name", "PUT", { username }); router.refresh(); }} />
+    <SettingRow id="email" label="Email" help="You sign in with this address, so it can’t be changed here.">{host.email}</SettingRow>
+    <SettingRow id="zone" control="field" label="Time zone" help="Your hours and all times in this app use it. Meetings that are booked keep their moment." error={problem}>
+      <SearchSelect id="zone" label="Time zone" value={zone} options={zonesWith(zone)} onChange={value => void chooseZone(value)} />
+    </SettingRow>
+  </SettingRows>;
+}
+
+/** Hidden again on each visit. */
+function Secret(props: ComponentProps<"input">) {
+  const [shown, setShown] = useState(false), Icon = shown ? EyeOff : Eye;
+  return <div data-secret="">
+    <PasswordInput {...props} type={shown ? "text" : "password"} autoCapitalize="none" spellCheck={false} />
+    <button type="button" aria-controls={props.id} aria-label={shown ? "Hide password" : "Show password"} onClick={() => setShown(!shown)}><Icon aria-hidden /></button>
+  </div>;
+}
+
+export function PasswordSettings({ email }: { email: string }) {
+  const form = useRef<HTMLFormElement>(null);
+  const [error, setError] = useState(""), [pending, setPending] = useState(false), [typed, setTyped] = useState(false);
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const values = new FormData(event.currentTarget);
+    setError(""); setPending(true);
+    try {
+      const result = await authClient.changePassword({ email, current: String(values.get("current")), next: String(values.get("next")) });
+      if (result.error) return setError(result.error.message);
+      form.current?.reset(); setTyped(false); notify("Your password is changed.");
+    } catch { setError("There is no connection right now. Check it and try again."); } finally { setPending(false); }
+  }
+  return <form ref={form} data-panel="" data-setting-rows="" method="post" onSubmit={submit} onChange={event => setTyped([...new FormData(event.currentTarget)].some(([name, value]) => name !== "email" && !!value))}>
+    <LeaveGuard unsaved={typed} />
+    <input type="email" name="email" autoComplete="username" value={email} readOnly hidden />
+    <SettingRow id="current" control="field" label="Current password"><Secret id="current" name="current" autoComplete="current-password" required /></SettingRow>
+    <SettingRow id="next" control="field" label="New password" help="At least 8 characters."><Secret id="next" name="next" autoComplete="new-password" minLength={8} maxLength={128} aria-describedby="next-help" required /></SettingRow>
+    <div data-setting-foot="">{error && <p role="alert">{error}</p>}<Button type="submit" disabled={pending}>{pending ? "Saving…" : "Change password"}</Button></div>
+  </form>;
+}
+
+const looks = [
+  { value: "system", label: "System", note: "Like this device", icon: Monitor },
+  { value: "light", label: "Light", note: "Always light", icon: Sun },
+  { value: "dark", label: "Dark", note: "Always dark", icon: Moon },
+];
+
+export function AppearanceSettings() {
+  const [look, setLook] = useState("");
+  useEffect(() => { try { setLook(localStorage.getItem(themeKey) ?? "system"); } catch { setLook("system"); } }, []);
+  function choose(next: string) {
+    setLook(next);
+    try { if (next === "system") localStorage.removeItem(themeKey); else localStorage.setItem(themeKey, next); } catch { /* It then lasts until the page closes. */ }
+    document.documentElement.classList.toggle("dark", next === "system" ? matchMedia("(prefers-color-scheme: dark)").matches : next === "dark");
+  }
+  return <SettingRows><SettingRow id="look" control="wide" label="Colors"><ChoiceCards legend="Colors" options={looks} value={look} onChange={choose} /></SettingRow></SettingRows>;
+}
+
+export function NotificationSettings({ enabled, ready }: { enabled: boolean; ready: boolean }) {
+  const router = useRouter(), [on, setOn] = useState(enabled), [problem, setProblem] = useState("");
+  async function change(bookingEmails: boolean) {
+    setOn(bookingEmails); setProblem("");
+    try { await send("/api/settings/booking-emails", "PATCH", { bookingEmails }); notify("Saved."); router.refresh(); } catch (error) { setOn(!bookingEmails); setProblem(words(error)); }
+  }
+  return <SettingRows><SettingRow id="booking-emails" control="switch" label="Meetings" error={problem} help={`Email me when somebody books, moves or cancels.${ready ? "" : " This app can’t send emails yet, so nothing arrives for now."}`}>
+    <Switch id="booking-emails" aria-describedby="booking-emails-help" checked={on} onCheckedChange={next => void change(next)} />
+  </SettingRow></SettingRows>;
+}
+
+export function EmailSettings({ ready, waiting }: { ready: boolean; waiting: number }) {
+  const router = useRouter();
+  const [sending, setSending] = useState(false), [problem, setProblem] = useState("");
+  async function retry() {
+    setSending(true); setProblem("");
+    try {
+      const { attempted } = await send<{ attempted: number }>("/api/settings/booking-emails", "POST", undefined, "The emails could not be sent. Try again.");
+      notify(attempted ? "Tried again." : "They are already on their way. Look again in a minute."); router.refresh();
+    } catch (error) { setProblem(words(error)); } finally { setSending(false); }
+  }
+  return <SettingRows>
+    <SettingRow id="sending" label="Sending" help={ready ? "Guests get a code, their booking and every change by email." : "Guests need a code from an email to book, so nobody can book right now. Ask the person who runs this app to set up email."}>
+      <Status tone={ready ? "success" : "warning"}>{ready ? "Works" : "Not set up"}</Status></SettingRow>
+    {ready && <SettingRow id="waiting" label="Waiting emails" error={problem} help={waiting ? "The app tries again by itself." : "Everything is sent."}>
+      {waiting ? <Button type="button" variant="secondary" disabled={sending} onClick={() => void retry()}>{sending ? "Sending…" : `Send ${waiting} now`}</Button> : "None"}</SettingRow>}
+  </SettingRows>;
+}
+
+const answers: Record<string, string> = {
+  denied: "You did not allow access in Google, so nothing changed.",
+  invalid: "That took too long. Connect again.",
+  unavailable: "Google Calendar could not be connected. Try again.",
+};
+
+export function CalendarSettings({ configured, connected, reconnect, result }: { configured: boolean; connected: boolean; reconnect: boolean; result?: string }) {
+  const router = useRouter(), [leaving, setLeaving] = useState(false);
+  return <SettingRows>
+    <SettingRow id="google" label="Google Calendar" error={result && Object.hasOwn(answers, result) ? answers[result] : undefined}
+      help={!configured ? "It isn’t set up in this app yet. Until then, block busy times yourself on the Availability page." : reconnect ? "Google no longer lets this app in. Connect again, or nobody can book." : "Times when your main calendar is busy are not offered to guests. This app only reads it and never writes to it."}>
+      <div data-inline="">
+        {!configured ? <Status tone="neutral">Not set up</Status> : <>
+          {connected && <Status tone={reconnect ? "warning" : "success"}>{reconnect ? "Disconnected" : "Connected"}</Status>}
+          {(!connected || reconnect) && <form action="/api/settings/google-calendar" method="post"><Button type="submit" variant="secondary">{reconnect ? "Connect again" : "Connect"}</Button></form>}
+        </>}
+        {connected && <Button type="button" variant="secondary" onClick={() => setLeaving(true)}>Disconnect</Button>}
+      </div>
+    </SettingRow>
+    <Confirm open={leaving} title="Disconnect Google Calendar?" description="Guests can then book times when your calendar is busy." action="Disconnect" onClose={() => setLeaving(false)}
+      onConfirm={async () => { await send("/api/settings/google-calendar", "DELETE"); notify("Google Calendar is disconnected."); router.replace("/settings/calendar"); router.refresh(); }} />
+  </SettingRows>;
+}

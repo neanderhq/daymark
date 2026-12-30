@@ -4,8 +4,10 @@ import { LoaderCircle } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 
-import { Button, ErrorField, Input } from "./ui";
 import { BookingCalendar } from "./booking-calendar";
+import { Button, Choice, ErrorField, Field, Input, SearchSelect, TextArea } from "./ui";
+import { zones, zonesWith } from "./zones";
+import { formatInstant, formatTimeInTimezone, zoneName } from "../../server/timezone";
 
 type Question = {
   id: string;
@@ -20,7 +22,6 @@ type BookingWidgetProps = {
   eventSlug?: string;
   durationMinutes: number;
   questions: Question[];
-  timezones: string[];
   horizonDays: number | null;
   idPrefix?: string;
   bookingLink?: {
@@ -87,27 +88,11 @@ function formatDateLabel(date: string): string {
   }).format(new Date(`${date}T00:00:00Z`));
 }
 
-function formatTime(iso: string, timezone: string): string {
-  return new Intl.DateTimeFormat("en-US", {
-    timeZone: timezone,
-    hour: "numeric",
-    minute: "2-digit",
-  }).format(new Date(iso));
-}
-
-function formatDateTime(iso: string, timezone: string): string {
-  return new Intl.DateTimeFormat("en-US", {
-    timeZone: timezone, weekday: "short", month: "short", day: "numeric", year: "numeric",
-    hour: "numeric", minute: "2-digit", timeZoneName: "long",
-  }).format(new Date(iso));
-}
-
 export function BookingWidget({
   username,
   eventSlug,
   durationMinutes,
   questions,
-  timezones,
   horizonDays,
   idPrefix = "booking",
   bookingLink,
@@ -120,7 +105,6 @@ export function BookingWidget({
   const router = useRouter();
   const [mounted, setMounted] = useState(false);
   const [timezone, setTimezone] = useState("UTC");
-  const [timezoneText, setTimezoneText] = useState("");
   const [date, setDate] = useState("");
   const [month, setMonth] = useState("");
   const [days, setDays] = useState<Record<string, string[]>>({});
@@ -144,9 +128,8 @@ export function BookingWidget({
 
   useEffect(() => {
     const browserTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    const selectedTimezone = reschedule?.timezone ?? (timezones.includes(browserTimezone) ? browserTimezone : "UTC");
+    const selectedTimezone = reschedule?.timezone ?? (zones.some(zone => zone.value === browserTimezone) ? browserTimezone : "UTC");
     setTimezone(selectedTimezone);
-    setTimezoneText(selectedTimezone);
     const offeredDates = bookingLink?.kind === "one_off" && offeredStarts
       ? offeredDatesInZone(offeredStarts, selectedTimezone)
       : [];
@@ -154,7 +137,7 @@ export function BookingWidget({
     setDate(initialDate);
     setMonth(initialDate.slice(0, 7));
     setMounted(true);
-  }, [bookingLink?.kind, offeredStarts, reschedule?.timezone, timezones]);
+  }, [bookingLink?.kind, offeredStarts, reschedule?.timezone]);
 
   useEffect(() => {
     if (!mounted || !month || !timezone) return;
@@ -218,8 +201,7 @@ export function BookingWidget({
 
   function chooseTimezone(nextTimezone: string) {
     if (reschedule) return;
-    setTimezoneText(nextTimezone);
-    if ((!timezones.includes(nextTimezone) && nextTimezone !== "UTC") || nextTimezone === timezone) return;
+    if (nextTimezone === timezone) return;
     setTimezone(nextTimezone);
     setMonth((date || todayInZone(nextTimezone)).slice(0, 7));
     const nextToday = todayInZone(nextTimezone);
@@ -237,10 +219,6 @@ export function BookingWidget({
     setSelected(null);
     setAvailabilityError("");
     setSubmitError("");
-  }
-
-  function restoreTimezoneOnBlur() {
-    if (!timezones.includes(timezoneText)) setTimezoneText(timezone);
   }
 
   function chooseDate(nextDate: string) {
@@ -309,8 +287,8 @@ export function BookingWidget({
           return;
         }
         setSubmitError(result.error || (reschedule
-          ? "Your booking couldn’t be rescheduled. Please try again."
-          : "Your booking couldn’t be completed. Please try again."));
+          ? "The meeting could not be moved. Try again."
+          : "The meeting could not be booked. Try again."));
         return;
       }
       if (reschedule) {
@@ -321,8 +299,8 @@ export function BookingWidget({
       router.push(`/booking/${result.confirmationToken}`);
     } catch {
       setSubmitError(reschedule
-        ? "Your booking couldn’t be rescheduled. Check your connection and try again."
-        : "Your booking couldn’t be completed. Check your connection and try again.");
+        ? "There is no connection right now. Check it and try again."
+        : "There is no connection right now. Check it and try again.");
     } finally {
       setSubmitPending(false);
     }
@@ -334,21 +312,20 @@ export function BookingWidget({
     : today ? addDays(today, horizonDays - 1) : "";
   const slotsStale = loadedKey !== `${month}|${timezone}`;
   const slots = days[date] ?? [];
-  const friendlyTimezone = mounted ? new Intl.DateTimeFormat("en-US", { timeZone: timezone, timeZoneName: "long" }).formatToParts(new Date()).find(part => part.type === "timeZoneName")?.value : "";
   useEffect(() => {
     if (selected) detailsHeading.current?.focus();
     else if (previousSelection.current) pickerHeading.current?.focus();
     previousSelection.current = selected;
   }, [selected, verifyingEmail]);
   const formStep = reschedule
-    ? { progress: "Step 2 of 2", heading: "Confirm your new time", submit: "Confirm new time", pending: "Rescheduling…" }
+    ? { progress: "Step 2 of 2", heading: "Confirm your new time", submit: "Confirm new time", pending: "Moving…" }
     : verifyingEmail
       ? { progress: "Step 3 of 3", heading: "Check your email", submit: "Book meeting", pending: "Booking…" }
       : { progress: "Step 2 of 3", heading: "Your details", submit: "Send email code", pending: "Sending code…" };
 
   if (!reschedule && !canSendCode) {
     return (
-      <div className="booking-widget">
+      <div data-widget="">
         <h2>Online booking is paused</h2>
         <p>We can’t send emails right now, so no meeting can be confirmed here. Contact {hostName} to agree on a time, or try again later.</p>
       </div>
@@ -356,185 +333,66 @@ export function BookingWidget({
   }
 
   return (
-    <div className={`booking-widget${selected ? "" : " booking-picker"}`}>
-      <p className="booking-step">{selected ? formStep.progress : reschedule ? "Step 1 of 2" : "Step 1 of 3"}</p>
-      <h2 ref={pickerHeading} tabIndex={-1} className={selected ? "visually-hidden" : "booking-picker-title"}>Choose a date and time</h2>
+    <div data-widget="">
+      <p>{selected ? formStep.progress : reschedule ? "Step 1 of 2" : "Step 1 of 3"}</p>
+      <h2 ref={pickerHeading} tabIndex={-1} className={selected ? "sr-only" : undefined}>Choose a date and time</h2>
       {!selected && <>
-      {!mounted ? (
-        <p className="field-hint">Detecting your time zone…</p>
-      ) : reschedule ? (
-        <p className="field-hint">Times are shown in your booking time zone: {timezone}.</p>
-      ) : (
-        <div className="field">
-          <label htmlFor={`${idPrefix}-timezone`}>Time zone</label>
-          <input
-            id={`${idPrefix}-timezone`}
-            className="input"
-            list={`${idPrefix}-timezone-list`}
-            value={timezoneText}
-            onChange={(event) => chooseTimezone(event.target.value)}
-            onBlur={restoreTimezoneOnBlur}
-            autoComplete="off"
-          />
-          <datalist id={`${idPrefix}-timezone-list`}>
-            {timezones.map((item) => <option key={item} value={item} />)}
-          </datalist>
-          <span className="field-hint">{friendlyTimezone} · All times below use this zone.</span>
-        </div>
-      )}
+        {mounted && (reschedule ? <p>Times are in {zoneName(timezone)}.</p>
+          : <Field id={`${idPrefix}-timezone`} label="Time zone"><SearchSelect id={`${idPrefix}-timezone`} label="Time zone" value={timezone} options={zonesWith(timezone)} onChange={chooseTimezone} /></Field>)}
 
-      {mounted && !availabilityError && <BookingCalendar month={month} date={date} availableDates={Object.keys(days).filter(day => days[day].length > 0)}
-        loading={loading || slotsStale} min={today} max={maximumDate}
-        onMonth={value => { setMonth(value); setSelected(null); }} onDate={chooseDate} />}
+        {mounted && !availabilityError && <BookingCalendar month={month} date={date} availableDates={Object.keys(days).filter(day => days[day].length > 0)}
+          loading={loading || slotsStale} min={today} max={maximumDate}
+          onMonth={value => { setMonth(value); setSelected(null); }} onDate={chooseDate} />}
 
-      {availabilityError && !loading && (
-        <>
+        {availabilityError && !loading && <>
           <ErrorField>{availabilityError}</ErrorField>
-          <Button
-            type="button"
-            variant="secondary"
-            onClick={() => {
-              setAvailabilityError("");
-              setRefreshKey((current) => current + 1);
-            }}
-          >
-            Try again
-          </Button>
-        </>
-      )}
-      {mounted && date && (
-        <div className="booking-times">
-          <h2>{formatDateLabel(date)}</h2>
-          {availabilityError ? null : loading || slotsStale ? (
-            <p className="field-hint">Loading times…</p>
-          ) : slots.length > 0 ? (
-            <div className="times-grid">
-              {slots.map((slot) => (
-                <Button
-                  key={slot}
-                  type="button"
-                  variant="secondary"
-                  className="time-button"
-                  aria-label={`Choose ${formatTime(slot, timezone)}`}
-                  onClick={() => {
-                    setSelected(slot);
-                    setSubmitError("");
-                  }}
-                >
-                  {formatTime(slot, timezone)}
-                </Button>
-              ))}
+          <div><Button type="button" variant="secondary" onClick={() => { setAvailabilityError(""); setRefreshKey((current) => current + 1); }}>Try again</Button></div>
+        </>}
+        {mounted && date && !availabilityError && <section aria-label="Free times" data-times="">
+          <h3>{formatDateLabel(date)}</h3>
+          {loading || slotsStale ? <p>Loading times…</p>
+            : slots.length > 0 ? <div>
+              {slots.map((slot) => <Button key={slot} type="button" variant="secondary" aria-label={`Choose ${formatTimeInTimezone(new Date(slot), timezone)}`}
+                onClick={() => { setSelected(slot); setSubmitError(""); }}>{formatTimeInTimezone(new Date(slot), timezone)}</Button>)}
             </div>
-          ) : (
-            <p className="field-hint">No free times on this day. Try another date.</p>
-          )}
-        </div>
-      )}
-
+            : <p>No free times on this day. Try another date.</p>}
+        </section>}
+        {submitError && <ErrorField>{submitError}</ErrorField>}
       </>}
-      {!selected && submitError && <ErrorField>{submitError}</ErrorField>}
       {selected && (
-        <form className="booking-form booking-details-form" method="post" onSubmit={submitBooking}>
+        <form data-form="" method="post" onSubmit={submitBooking}>
           <h2 ref={detailsHeading} tabIndex={-1}>{formStep.heading}</h2>
-          <p className="booking-summary">
-            {formatDateTime(selected, timezone)} · {durationMinutes} minutes
-          </p>
-          {submitError && <ErrorField>{submitError}</ErrorField>}
+          <p data-note=""><strong>{formatInstant(new Date(selected), timezone)}</strong><br />{zoneName(timezone, new Date(selected))} · {durationMinutes} minutes</p>
           {!reschedule && !verifyingEmail && <>
-            <Input
-              id={`${idPrefix}-name`}
-              label="Your name"
-              name="name"
-              value={name}
-              onChange={(event) => setName(event.target.value)}
-              required
-            />
-            <Input
-              id={`${idPrefix}-email`}
-              label="Email"
-              name="email"
-              type="email"
-              value={email}
-              onChange={(event) => setEmail(event.target.value)}
-              disabled={submitPending}
-              required
-            />
+            <Input id={`${idPrefix}-name`} label="Your name" name="name" autoComplete="name" value={name} onChange={(event) => setName(event.target.value)} maxLength={80} required />
+            <Input id={`${idPrefix}-email`} label="Email" name="email" type="email" autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} maxLength={254} disabled={submitPending} required />
+            {questions.map((question) => {
+              const inputId = `${idPrefix}-question-${question.id}`;
+              const value = answers[question.id] ?? "";
+              const updateAnswer = (answer: string) => setAnswers((current) => ({ ...current, [question.id]: answer }));
+              const field = { id: inputId, label: question.label, optional: !question.required, required: question.required, value };
+              if (question.questionType === "single_choice") return <Field key={question.id} id={inputId} label={question.label} optional={!question.required}>
+                <Choice id={inputId} value={value} onChange={updateAnswer} required={question.required} name={inputId} placeholder="Choose one" options={(question.options ?? []).map(option => ({ value: option, label: option }))} />
+              </Field>;
+              return question.questionType === "long_text"
+                ? <TextArea key={question.id} {...field} rows={4} maxLength={2000} onChange={(event) => updateAnswer(event.target.value)} />
+                : <Input key={question.id} {...field} maxLength={500} onChange={(event) => updateAnswer(event.target.value)} />;
+            })}
           </>}
-          {!reschedule && !verifyingEmail && questions.map((question) => {
-            const inputId = `${idPrefix}-question-${question.id}`;
-            const value = answers[question.id] ?? "";
-            const updateAnswer = (answer: string) => setAnswers((current) => ({ ...current, [question.id]: answer }));
-            if (question.questionType === "short_text") {
-              return (
-                <Input
-                  key={question.id}
-                  id={inputId}
-                  label={question.label}
-                  hint={question.required ? "Required" : undefined}
-                  value={value}
-                  onChange={(event) => updateAnswer(event.target.value)}
-                  required={question.required}
-                  maxLength={500}
-                />
-              );
-            }
-            return (
-              <div className="field" key={question.id}>
-                <label htmlFor={inputId}>{question.label}</label>
-                {question.questionType === "long_text" ? (
-                  <textarea
-                    id={inputId}
-                    className="textarea"
-                    rows={4}
-                    value={value}
-                    onChange={(event) => updateAnswer(event.target.value)}
-                    required={question.required}
-                    maxLength={2000}
-                  />
-                ) : question.questionType === "single_choice" ? (
-                  <select
-                    id={inputId}
-                    className="input"
-                    value={value}
-                    onChange={(event) => updateAnswer(event.target.value)}
-                    required={question.required}
-                  >
-                    <option value="" disabled>Select an option</option>
-                    {question.options?.map((option) => <option key={option} value={option}>{option}</option>)}
-                  </select>
-                ) : null}
-                {question.required && <span className="field-hint">Required</span>}
-              </div>
-            );
-          })}
           {verifyingEmail && <>
-            <p className="field-hint">We sent a code to {email}. It works for 10 minutes. Your time is booked when you enter it.</p>
-            <Input
-              id={`${idPrefix}-verification-code`}
-              label="Email code"
-              autoComplete="one-time-code"
-              autoCapitalize="none"
-              spellCheck={false}
-              value={verificationCode}
-              onChange={(event) => setVerificationCode(event.target.value)}
-              required
-            />
-            <p className="field-hint">No email? Check your spam folder.{" "}
-              <button type="button" className="text-link" disabled={submitPending || resendWait > 0} onClick={() => void submitBooking(undefined, true)}>
+            <p>We sent a code to {email}. It works for 10 minutes. Your time is booked when you enter it.</p>
+            <Input id={`${idPrefix}-verification-code`} label="Email code" autoComplete="one-time-code" autoCapitalize="none" spellCheck={false} value={verificationCode} onChange={(event) => setVerificationCode(event.target.value)} required />
+            <p>No email? Check your spam folder.{" "}
+              <button type="button" data-link="" disabled={submitPending || resendWait > 0} onClick={() => void submitBooking(undefined, true)}>
                 {resendWait > 0 ? `Send again in ${resendWait} s` : "Send again"}
               </button>
             </p>
-            <p className="field-hint" role="status">{codeNote}</p>
+            <p role="status">{codeNote}</p>
           </>}
-          <div className="booking-form-actions">
-            <Button type="submit" disabled={submitPending} aria-busy={submitPending}>{submitPending && <LoaderCircle aria-hidden className="motion-safe:animate-spin" />}{submitPending
-              ? formStep.pending : formStep.submit}</Button>
-            {verifyingEmail && <Button type="button" variant="secondary" disabled={submitPending} onClick={() => {
-              setVerifyingEmail(false);
-              setVerificationCode("");
-              setCodeNote("");
-              setSubmitError("");
-            }}>Edit details</Button>}
+          {submitError && <ErrorField>{submitError}</ErrorField>}
+          <div data-form-actions="">
+            <Button type="submit" disabled={submitPending} aria-busy={submitPending}>{submitPending && <LoaderCircle aria-hidden data-loader="spin" />}{submitPending ? formStep.pending : formStep.submit}</Button>
+            {verifyingEmail && <Button type="button" variant="secondary" disabled={submitPending} onClick={() => { setVerifyingEmail(false); setVerificationCode(""); setCodeNote(""); setSubmitError(""); }}>Edit details</Button>}
             <Button type="button" variant="secondary" disabled={submitPending} onClick={() => setSelected(null)}>Choose another time</Button>
           </div>
         </form>

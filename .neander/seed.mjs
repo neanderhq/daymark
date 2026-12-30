@@ -41,21 +41,21 @@ export async function seed({ databaseUrl, initialize = false }) {
       await client.query('COMMIT');
       return { created: false };
     }
-    await client.query('INSERT INTO "user" (id,name,email,email_verified,timezone,username) VALUES ($1,$2,$3,true,$4,$5)', [DEMO_HOST_ID, 'Maya Chen', DEMO_EMAIL, 'UTC', 'maya-chen']);
-    await client.query('INSERT INTO event_type (id,user_id,name,description,duration_minutes,location,slug,is_default) VALUES ($1,$2,$3,$4,30,$5,$6,true)', ['template-calendly-event', DEMO_HOST_ID, 'Discovery call', 'A friendly introduction to your project and what we can build together.', 'Video call — details shared after booking', 'discovery-call']);
+    await client.query('INSERT INTO "user" (id,name,email,email_verified,timezone,username) VALUES ($1,$2,$3,true,$4,$5)', [DEMO_HOST_ID, 'Maya Chen', DEMO_EMAIL, 'Europe/Berlin', 'maya-chen']);
+    await client.query('INSERT INTO event_type (id,user_id,name,description,duration_minutes,location,slug,is_default) VALUES ($1,$2,$3,$4,30,$5,$6,true)', ['template-calendly-event', DEMO_HOST_ID, 'Discovery call', 'A friendly introduction to your project and what we can build together.', 'https://meet.example.com/maya-chen', 'discovery-call']);
     await client.query('INSERT INTO booking_question (id,user_id,label,question_type,required,position) VALUES ($1,$2,$3,$4,false,0)', ['template-calendly-question', DEMO_HOST_ID, 'What would you like to discuss?', 'long_text']);
     for (let weekday = 1; weekday <= 5; weekday++) {
       await client.query('INSERT INTO availability_range (id,user_id,weekday,start_minute,end_minute) VALUES ($1,$2,$3,540,1020)', [`template-calendly-hours-${weekday}`, DEMO_HOST_ID, weekday]);
     }
     await client.query('INSERT INTO availability_rule (id,user_id,buffer_before_minutes,buffer_after_minutes,minimum_notice_hours,booking_horizon_days,start_time_increment_minutes) VALUES ($1,$2,15,15,2,60,30)', ['template-calendly-rules', DEMO_HOST_ID]);
-    const people = [ ['Alex Rivera', 'alex.rivera@example.invalid'], ['Sam Taylor', 'sam.taylor@example.invalid'], ['Jordan Lee', 'jordan.lee@example.invalid'] ];
+    const people = [ ['Alex Rivera', 'alex.rivera@example.invalid', 'America/New_York'], ['Sam Taylor', 'sam.taylor@example.invalid', 'Europe/London'], ['Jordan Lee', 'jordan.lee@example.invalid', 'Asia/Singapore'] ];
     const now = new Date();
     const dates = [futureWeekday(2, now), futureWeekday(5, now), futureWeekday(-7, now)];
-    for (const [index, [name, email]] of people.entries()) {
+    for (const [index, [name, email, timezone]] of people.entries()) {
       await client.query('INSERT INTO contact (id,host_id,name,email) VALUES ($1,$2,$3,$4)', [`template-calendly-contact-${index}`, DEMO_HOST_ID, name, email]);
       // Explicit UTC strings avoid pg serializing Date in the operator's local
       // timezone before PostgreSQL stores it in a timestamp-without-time-zone.
-      await client.query('INSERT INTO booking (id,host_id,event_type_id,invitee_name,invitee_email,invitee_timezone,start_utc,end_utc,confirmation_token) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)', [`template-calendly-booking-${index}`, DEMO_HOST_ID, 'template-calendly-event', name, email, 'UTC', dates[index].toISOString(), new Date(dates[index].getTime() + 30 * 60000).toISOString(), randomBytes(24).toString('hex')]);
+      await client.query('INSERT INTO booking (id,host_id,event_type_id,invitee_name,invitee_email,invitee_timezone,start_utc,end_utc,confirmation_token) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)', [`template-calendly-booking-${index}`, DEMO_HOST_ID, 'template-calendly-event', name, email, timezone, dates[index].toISOString(), new Date(dates[index].getTime() + 30 * 60000).toISOString(), randomBytes(24).toString('hex')]);
     }
     await client.query('INSERT INTO booking_answer (id,booking_id,question_id,question_label,answer,position) VALUES ($1,$2,$3,$4,$5,0)', ['template-calendly-answer', 'template-calendly-booking-0', 'template-calendly-question', 'What would you like to discuss?', 'Planning a new website for our fictional design studio.']);
     await client.query('INSERT INTO poll (id,host_id,title,description,duration_minutes,token,show_votes) VALUES ($1,$2,$3,$4,45,$5,true)', ['template-calendly-poll', DEMO_HOST_ID, 'Studio planning session', 'Find a time for our next team conversation.', randomBytes(24).toString('hex')]);

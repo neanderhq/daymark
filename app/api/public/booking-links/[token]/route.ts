@@ -66,7 +66,7 @@ export async function GET(_request: Request, context: RouteContext) {
       ...(link.kind === "one_off" ? { proposedStarts: link.proposedStarts.map((start) => start.toISOString()) } : {}),
     });
   } catch (error) {
-    return unavailableResponse(error) ?? Response.json({ error: "Unable to load this booking link." }, { status: 500 });
+    return unavailableResponse(error) ?? Response.json({ error: "This link could not be opened. Try again." }, { status: 500 });
   }
 }
 
@@ -120,6 +120,6 @@ export async function POST(request: Request, context: RouteContext) {
     if (unavailable) return unavailable;
     if (error instanceof SlotTakenError) return Response.json({ error: slotTakenMessage }, { status: 409 });
     if (error instanceof StaleBookingDetailsError) return Response.json({ error: error.message }, { status: 409 });
-    return Response.json({ error: "Unable to create this booking." }, { status: 500 });
+    return Response.json({ error: "The meeting could not be booked. Try again." }, { status: 500 });
   }
 }

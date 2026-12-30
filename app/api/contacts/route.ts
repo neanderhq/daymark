@@ -36,6 +36,6 @@ export async function POST(request: Request) {
     return Response.json(result.value, { status: 201 });
   } catch (error) {
     if (isUniqueViolation(error)) return Response.json({ error: "You already have a contact with this email address.", field: "email" }, { status: 409 });
-    return Response.json({ error: "Unable to add this contact." }, { status: 500 });
+    return Response.json({ error: "The contact could not be added. Try again." }, { status: 500 });
   }
 }

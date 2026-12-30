@@ -225,6 +225,7 @@ export async function listPolls(hostId: string) {
     .select({
       ...hostPollFields,
       optionCount: count(pollOption.id),
+      voteCount: getDb().$count(pollVote, eq(pollVote.pollId, poll.id)),
     })
     .from(poll)
     .leftJoin(pollOption, eq(pollOption.pollId, poll.id))

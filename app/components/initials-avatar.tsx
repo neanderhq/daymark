@@ -1,6 +1,8 @@
-import type { CSSProperties } from "react"
+"use client"
 
-// The placeholder for a person without a photo: Neander's own look, the same in every template.
+import { createContext, useContext, type CSSProperties } from "react"
+
+// A person's photo, or Neander's own placeholder without one, the same in every template.
 // Copy unchanged. Styles live in standard.css under [data-avatar].
 
 /** Top light, lower edge and matching ink. The last one stands for nobody in particular. */
@@ -33,9 +35,13 @@ export function avatarStyle(id?: string | null, name?: string | null) {
   return { "--avatar-top": top, "--avatar-bottom": bottom, "--avatar-ink": ink } as CSSProperties
 }
 
+/** The address of each photo by the person's id, given once around all pages. Then every avatar shows it. */
+export const PeoplePictures = createContext<Readonly<Record<string, string>>>({})
+
 /** Decoration beside a written name. `tiny` is for selects, chips and cards and has room for one letter. */
 export function InitialsAvatar({ id, name, size = "default" }: { id?: string | null; name?: string | null; size?: "default" | "small" | "tiny" }) {
-  const initials = avatarInitials(name)
+  const initials = avatarInitials(name), pictures = useContext(PeoplePictures), picture = id ? pictures[id] : undefined
+  if (picture) return <span data-avatar={size} aria-hidden="true"><img src={picture} alt="" /></span>
   return (
     <span data-avatar={size} aria-hidden="true" style={avatarStyle(initials ? id : null, name)}>
       {initials ? (size === "tiny" ? first(initials) : initials) : (

@@ -3,12 +3,12 @@ import { and, eq } from "drizzle-orm";
 import { getAuth } from "../../../server/auth";
 import { getDb } from "../../../server/db";
 import { invalidSlugMessage, isReservedUsername, normalizeSlug, reservedUsernameMessage } from "../../../server/profile-validation";
-import { claimUsername, isRetiredDemoEvent, UsernameTakenError } from "../../../server/public-usernames";
+import { changeUsername, isRetiredDemoEvent, UsernameTakenError } from "../../../server/public-usernames";
 import { ensureSchedulingDefaults, hasOnlyKeys, invalidEventDetailsMessage, isUniqueViolation, readJsonBody, validateEventInput } from "../../../server/scheduling";
 import { eventType, user } from "../../../server/schema";
 
 const fields = ["name", "description", "durationMinutes", "location", "slug", "active"];
-const retiredEventResponse = () => Response.json({ error: "That event URL has been retired. Choose another.", field: "slug" }, { status: 409 });
+const retiredEventResponse = () => Response.json({ error: "This link can’t be used any more. Choose another ending.", field: "slug" }, { status: 409 });
 
 async function save(request: Request, create: boolean) {
   const session = await getAuth().api.getSession({ headers: request.headers });
@@ -44,7 +44,7 @@ async function save(request: Request, create: boolean) {
         .where(eq(user.id, hostId)).for("no key update");
       if (!owner) return Response.json({ error: "Sign in to manage your booking pages." }, { status: 401 });
       if (create) {
-        if (!owner.username) return Response.json({ error: "Set your public username on the default page first." }, { status: 409 });
+        if (!owner.username) return Response.json({ error: "Choose your name in the link first: Settings, then Profile." }, { status: 409 });
         if (isRetiredDemoEvent(owner.username, validated.value.slug, hostId)) return retiredEventResponse();
         const [page] = await transaction.insert(eventType).values({
           ...validated.value, id: crypto.randomUUID(), userId: hostId,
@@ -60,34 +60,26 @@ async function save(request: Request, create: boolean) {
         return Response.json({ error: "This page was changed somewhere else after you opened it. Reload to see the newest version, then make your change again.", field: "savedAt" }, { status: 409 });
       }
       if (!existing.isDefault && validated.value.slug !== existing.slug) {
-        return Response.json({ error: "The published URL ending stays fixed.", field: "slug" }, { status: 400 });
+        return Response.json({ error: "The link stays as it is, so links you already shared keep working.", field: "slug" }, { status: 400 });
       }
       if (!existing.isDefault && username !== undefined) {
-        return Response.json({ error: "Edit the public username on the default page." }, { status: 400 });
+        return Response.json({ error: "Change your name in the link under Settings, then Profile." }, { status: 400 });
       }
       const nextUsername = username ?? owner.username;
       if ((existing.slug !== validated.value.slug || nextUsername !== owner.username)
           && isRetiredDemoEvent(nextUsername, validated.value.slug, hostId)) return retiredEventResponse();
       if (username !== undefined && username !== owner.username) {
-        if (owner.username) {
-          try {
-            await claimUsername(transaction, owner.username, hostId);
-          } catch (error) {
-            if (!(error instanceof UsernameTakenError)) throw error;
-          }
-        }
-        await claimUsername(transaction, username, hostId);
-        await transaction.update(user).set({ username, updatedAt: new Date() }).where(eq(user.id, hostId));
+        await changeUsername(transaction, hostId, owner.username, username);
       }
       const [page] = await transaction.update(eventType).set(validated.value).where(condition).returning();
       return Response.json({ ...page, username: username ?? owner.username });
     });
   } catch (error) {
     if (isUniqueViolation(error, "event_type_userId_slug_unique")) {
-      return Response.json({ error: "Choose a unique event URL.", field: "slug" }, { status: 409 });
+      return Response.json({ error: "Another event type already uses this link. Choose another ending.", field: "slug" }, { status: 409 });
     }
     if (error instanceof UsernameTakenError || isUniqueViolation(error, "user_username_unique")) {
-      return Response.json({ error: "That username is already taken." }, { status: 409 });
+      return Response.json({ error: "Somebody else already uses this name. Choose another one." }, { status: 409 });
     }
     throw error;
   }
