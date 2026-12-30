@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { guestPhotoMark } from '../server/public-pictures.ts';
 
 const origin = 'https://daymark.example';
 const guest = 'inbox@example.test';
@@ -89,10 +90,10 @@ async function certify(t, { missingHost = false } = {}) {
     if (at === 'POST /api/profile/photo') {
       if (body.length === 45) return json({}, 400);
       photo = body;
-      return json({ url: '/api/profile/photo?v=1' }, 201);
+      return json({ url: '/api/profile/photo?v=1' + guestPhotoMark }, 201);
     }
     if (at === 'GET /api/profile/photo') return new Response(photo, { headers: { 'Content-Type': 'image/png' } });
-    if (at === 'GET /settings/profile') return new Response('<img src="/api/profile/photo?v=1">');
+    if (at === 'GET /settings/profile') return new Response(`<img src="/api/profile/photo?v=1${guestPhotoMark.replaceAll('&', '&amp;')}">`);
     if (at === 'GET /api/me') return json({ id: 'host-id' });
     if (at === 'PATCH /api/event-type') {
       title = body.name;
