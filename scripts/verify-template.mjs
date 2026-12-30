@@ -118,8 +118,7 @@ async function checkSignOutDuringFirstSignIn() {
     const firstExchange = first.waitForRequest(request => request.url().endsWith('/api/auth/managed') && request.method() === 'POST');
     await first.getByRole('button', { name: 'Log in', exact: true }).click();
     assert.equal((await firstExchange).postDataJSON().browserId, browserId);
-    await first.getByRole('button', { name: /Account menu for/ }).click();
-    await first.getByRole('menuitem', { name: 'Sign out', exact: true }).click();
+    await first.getByRole('button', { name: 'Sign out', exact: true }).click();
     await expect(first).toHaveURL(origin.origin + '/login');
     release.resolve();
     await expect(pending.getByText('This device signed out. Sign in again.')).toBeVisible();

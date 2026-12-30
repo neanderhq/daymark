@@ -79,8 +79,8 @@ export default async function DashboardPage() {
   const publicPath = event?.active && profile?.username && ranges.length > 0 ? `/${profile.username}/${event.slug}` : null;
 
   return (
-    <main className="app-shell">
-      <WorkspaceHeader user={{ name: session.user.name, email: session.user.email }} />
+    <div className="app-shell">
+      <WorkspaceHeader user={{ id: session.user.id, image: session.user.image ?? undefined, name: session.user.name, email: session.user.email }} />
       <div className="dashboard-content">
         <PageHeader eyebrow="Your workspace" title={`Hello, ${session.user.name.split(" ")[0]}.`} description="Everything you need for the conversations ahead, all in one place." />
         {!anyBooking && (
@@ -121,8 +121,8 @@ export default async function DashboardPage() {
         )}
         <div className="section-grid">
           {sections.map((section) => (
-            <Card className="dashboard-card" key={section.title}>
-              <div className="card-heading"><h2>{section.title}</h2></div>
+            <Link href={section.href} className="dashboard-card card" key={section.title}>
+              <div className="card-heading"><h2>{section.title}</h2><ArrowUpRight aria-hidden size={16} /></div>
               {section.title === "Event type" ? (
                 event ? (
                   <div className="dashboard-summary">
@@ -161,11 +161,12 @@ export default async function DashboardPage() {
               ) : (
                 <EmptyState title="Nothing here yet" description={section.description} />
               )}
-              {section.href && <Link className="card-link text-link" href={section.href}>Open {section.title.toLowerCase()} →</Link>}
-            </Card>
+            </Link>
           ))}
         </div>
       </div>
-    </main>
+    </div>
   );
 }
+
+export const metadata = { title: "Workspace" };

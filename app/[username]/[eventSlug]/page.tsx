@@ -63,3 +63,5 @@ export default async function PublicEventPage({ params }: { params: Promise<{ us
     </main>
   );
 }
+
+export const metadata = { title: "Schedule a meeting" };

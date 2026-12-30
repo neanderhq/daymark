@@ -31,8 +31,8 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
   const { calendar: result } = await searchParams;
 
   return (
-    <main className="app-shell">
-      <WorkspaceHeader user={{ name: session.user.name, email: session.user.email }} />
+    <div className="app-shell">
+      <WorkspaceHeader user={{ id: session.user.id, image: session.user.image ?? undefined, name: session.user.name, email: session.user.email }} />
       <div className="settings-content">
         <PageHeader eyebrow="Your account" title="Profile settings" description="Keep your name, email, and time zone up to date." />
         <Card className="settings-card"><ProfileForm profile={profile} /></Card>
@@ -40,6 +40,8 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
         <Card className="settings-card"><BookingEmailSettings configured={emailConfigured} pending={pending} /></Card>
         <Card className="settings-card"><GoogleCalendarSettings {...calendar} result={result} /></Card>
       </div>
-    </main>
+    </div>
   );
 }
+
+export const metadata = { title: "Settings" };

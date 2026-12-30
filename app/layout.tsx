@@ -5,11 +5,14 @@ import "@fontsource/inter/600.css";
 import "@fontsource/inter/700.css";
 import "./globals.css";
 import "./style.css";
+import "./motion.css";
+import "./standard.css";
+import { themeScript } from "./components/theme";
 import type { ReactNode } from "react";
 export const metadata = {
-  title: "Neander Meeting Booking — thoughtful scheduling",
+  title: {default: "Neander Meeting Booking — thoughtful scheduling", template: "%s · Neander Meeting Booking"},
   description: "A calm home for your scheduling work.",
 };
 export default function Layout({ children }: { children: ReactNode }) {
-  return <html lang="en"><body><WorkspaceShell>{children}</WorkspaceShell></body></html>;
+  return <html lang="en" suppressHydrationWarning><head><script dangerouslySetInnerHTML={{ __html: themeScript }} /></head><body><WorkspaceShell>{children}</WorkspaceShell></body></html>;
 }

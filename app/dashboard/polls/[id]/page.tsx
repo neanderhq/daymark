@@ -30,8 +30,8 @@ export default async function PollDetailPage({ params }: { params: Promise<{ id:
   const hostTimezone = profile?.timezone ?? session.user.timezone;
 
   return (
-    <main className="app-shell">
-      <WorkspaceHeader user={{ name: session.user.name, email: session.user.email }} record={hostPoll.title} />
+    <div className="app-shell">
+      <WorkspaceHeader user={{ id: session.user.id, image: session.user.image ?? undefined, name: session.user.name, email: session.user.email }} record={hostPoll.title} />
       <div className="dashboard-content scheduling-content">
         <PageHeader eyebrow="Your workspace" title={hostPoll.title} description="Review votes, share the poll, and book the winning time." />
         <PollDetail
@@ -59,6 +59,8 @@ export default async function PollDetailPage({ params }: { params: Promise<{ id:
           }))}
         />
       </div>
-    </main>
+    </div>
   );
 }
+
+export const metadata = { title: "Poll details" };

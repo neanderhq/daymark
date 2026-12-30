@@ -26,8 +26,8 @@ export default async function PollsPage() {
   const polls = await listPolls(session.user.id);
 
   return (
-    <main className="app-shell">
-      <WorkspaceHeader user={{ name: session.user.name, email: session.user.email }} />
+    <div className="app-shell">
+      <WorkspaceHeader user={{ id: session.user.id, image: session.user.image ?? undefined, name: session.user.name, email: session.user.email }} />
       <div className="dashboard-content scheduling-content">
         <PageHeader eyebrow="Your workspace" title="Polls" description="Propose times, collect votes, book the time that wins." />
         <PollsManager
@@ -42,6 +42,8 @@ export default async function PollsPage() {
           }))}
         />
       </div>
-    </main>
+    </div>
   );
 }
+
+export const metadata = { title: "Polls" };

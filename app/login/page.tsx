@@ -25,3 +25,5 @@ export default async function LoginPage() {
     </main>
   );
 }
+
+export const metadata = { title: "Log in" };

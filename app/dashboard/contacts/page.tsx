@@ -5,7 +5,6 @@ import { redirect } from "next/navigation";
 import { eq } from "drizzle-orm";
 
 import { ContactsManager } from "../../components/forms/contacts-manager";
-import { PageHeader } from "../../components/ui";
 import { getAuth } from "../../../server/auth";
 import { getDb } from "../../../server/db";
 import { listContacts } from "../../../server/contacts";
@@ -26,10 +25,9 @@ export default async function ContactsPage() {
   const contacts = await listContacts(session.user.id);
 
   return (
-    <main className="app-shell">
-      <WorkspaceHeader user={{ name: session.user.name, email: session.user.email }} />
+    <div className="app-shell">
+      <WorkspaceHeader user={{ id: session.user.id, image: session.user.image ?? undefined, name: session.user.name, email: session.user.email }} />
       <div className="dashboard-content scheduling-content contacts-content">
-        <PageHeader eyebrow="Your workspace" title="Contacts" description="Keep contact details and booking history together." />
         <ContactsManager
           timezone={hostTimezone}
           initialContacts={contacts.map((contact) => ({
@@ -42,6 +40,8 @@ export default async function ContactsPage() {
           }))}
         />
       </div>
-    </main>
+    </div>
   );
 }
+
+export const metadata = { title: "Contacts" };

@@ -43,8 +43,8 @@ export default async function ContactDetailsPage({ params }: { params: Promise<{
     .orderBy(desc(booking.startUtc));
 
   return (
-    <main className="app-shell">
-      <WorkspaceHeader user={{ name: session.user.name, email: session.user.email }} record={contact.name} />
+    <div className="app-shell">
+      <WorkspaceHeader user={{ id: session.user.id, image: session.user.image ?? undefined, name: session.user.name, email: session.user.email }} record={contact.name} />
       <div className="dashboard-content scheduling-content">
         <PageHeader eyebrow="Contact" title={contact.name} description={contact.email} />
         <div className="contact-detail-grid">
@@ -83,6 +83,8 @@ export default async function ContactDetailsPage({ params }: { params: Promise<{
           </section>
         </div>
       </div>
-    </main>
+    </div>
   );
 }
+
+export const metadata = { title: "Contact details" };

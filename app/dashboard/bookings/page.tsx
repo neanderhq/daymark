@@ -1,11 +1,12 @@
 import { WorkspaceHeader } from "@/app/components/workspace-header";
+import { Dialog, DialogContent, DialogTitle, DialogDescription, DialogTrigger } from "@/components/ui/dialog";
 import Link from "next/link";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { and, asc, desc, eq, gt, lte } from "drizzle-orm";
 
 import { BookingActions } from "../../components/booking-confirmation-actions";
-import { Card, EmptyState, PageHeader } from "../../components/ui";
+import { EmptyState, PageHeader } from "../../components/ui";
 import { getAuth } from "../../../server/auth";
 import { getDb } from "../../../server/db";
 import { booking, bookingLink, eventType, poll, user } from "../../../server/schema";
@@ -95,8 +96,8 @@ export default async function BookingsPage({
   };
 
   return (
-    <main className="app-shell">
-      <WorkspaceHeader user={{ name: session.user.name, email: session.user.email }} />
+    <div className="app-shell">
+      <WorkspaceHeader user={{ id: session.user.id, image: session.user.image ?? undefined, name: session.user.name, email: session.user.email }} />
       <div className="dashboard-content scheduling-content">
         <PageHeader eyebrow="Your workspace" title="Bookings" description={descriptions[view]} />
         <nav className="booking-tabs" aria-label="Booking history">
@@ -113,48 +114,74 @@ export default async function BookingsPage({
         </nav>
         <p className="timezone-note">Time zone: {hostTimezone}</p>
         {bookings.length > 0 ? (
-          <div className="bookings-list">
-            {bookings.map((item) => {
-              const sourceLabel = item.bookingLinkKind === "one_off"
-                ? `One-off meeting${item.meetingName ? ` · ${item.meetingName}` : ""}`
-                : item.pollTitle
-                  ? `Meeting poll · ${item.pollTitle}`
-                  : item.bookingLinkKind === "event_type"
-                    ? "Single-use link"
-                    : item.eventTypeName ?? "Event booking";
-              return (
-                <div className={`booking-row-entry${view === "upcoming" && item.bookingLinkKind === "one_off" ? " booking-row-entry-one-off" : ""}`} key={item.id}>
-                  <Link
-                    className="booking-row-link"
-                    href={`/dashboard/bookings/${item.id}?view=${view}${page > 1 ? `&page=${page}` : ""}`}
-                  >
-                    <Card className="booking-row">
-                      <div className="booking-row-content">
-                        <p className="booking-row-source">{sourceLabel}</p>
-                        <h2>{item.inviteeName}</h2>
-                        <p>{item.inviteeEmail}</p>
-                        {item.bookingLinkKind === "one_off" && item.meetingDescription && <p>{item.meetingDescription}</p>}
-                        {item.bookingLinkKind === "one_off" && item.meetingLocation && <p>Location: {item.meetingLocation}</p>}
-                        <Badge className="booking-row-status" variant={item.status === "cancelled" ? "outline" : "secondary"}>Status: {item.status === "cancelled" ? "Cancelled" : view === "past" ? "Past" : "Confirmed"}</Badge>
-                      </div>
-                      <time dateTime={item.startUtc.toISOString()}>{formatInstant(item.startUtc, hostTimezone)}</time>
-                    </Card>
-                  </Link>
-                  {view === "upcoming" && (
-                    <BookingActions
-                      authorization={{ kind: "host", bookingId: item.id }}
-                      username={item.bookingLinkKind === "one_off" ? null : item.username}
-                      eventSlug={item.eventSlug ?? ""}
-                      durationMinutes={item.meetingDurationMinutes ?? item.durationMinutes ?? Math.round((item.endUtc.getTime() - item.startUtc.getTime()) / 60000)}
-                      timezone={hostTimezone}
-                      timezones={[hostTimezone]}
-                      horizonDays={item.pollId ? null : rules.bookingHorizonDays}
-                      inline
-                    />
-                  )}
-                </div>
-              );
-            })}
+          <div className="booking-table" data-panel="">
+            <table aria-label="Bookings">
+              <thead><tr>
+                <th scope="col">Invitee</th>
+                <th scope="col">Meeting</th>
+                <th scope="col">Date and time</th>
+                <th scope="col">Status</th>
+              </tr></thead>
+              <tbody>
+                {bookings.map((item) => {
+                  const sourceLabel = item.bookingLinkKind === "one_off"
+                    ? `One-off meeting${item.meetingName ? ` · ${item.meetingName}` : ""}`
+                    : item.pollTitle
+                      ? `Meeting poll · ${item.pollTitle}`
+                      : item.bookingLinkKind === "event_type"
+                        ? "Single-use link"
+                        : item.eventTypeName ?? "Event booking";
+                  const status = item.status === "cancelled" ? "Cancelled" : view === "past" ? "Past" : "Confirmed";
+                  const start = formatInstant(item.startUtc, hostTimezone);
+                  return (
+                    <tr key={item.id}>
+                      <td>
+                        <Dialog>
+                          <DialogTrigger className="booking-open" aria-label={`View booking for ${item.inviteeName}, ${start}`}>
+                            {item.inviteeName}
+                          </DialogTrigger>
+                          <DialogContent drawer data-drawer="" data-motion="drawer" className="booking-drawer">
+                            <DialogTitle>Booking details</DialogTitle>
+                            <div className="booking-drawer-body">
+                              <DialogDescription>{sourceLabel}</DialogDescription>
+                              <h2>{item.inviteeName}</h2>
+                              <p>{item.inviteeEmail}</p>
+                              <dl>
+                                <dt>Start</dt><dd>{start}</dd>
+                                <dt>End</dt><dd>{formatInstant(item.endUtc, hostTimezone)}</dd>
+                                <dt>Time zone</dt><dd>{hostTimezone}</dd>
+                                <dt>Status</dt><dd>{status}</dd>
+                              </dl>
+                              {item.bookingLinkKind === "one_off" && item.meetingDescription && <p>{item.meetingDescription}</p>}
+                              {item.bookingLinkKind === "one_off" && item.meetingLocation && <p>Location: {item.meetingLocation}</p>}
+                              <Link className="text-link" href={`/dashboard/bookings/${item.id}?view=${view}${page > 1 ? `&page=${page}` : ""}`}>
+                                View full booking
+                              </Link>
+                              {view === "upcoming" && (
+                                <BookingActions
+                                  authorization={{ kind: "host", bookingId: item.id }}
+                                  username={item.bookingLinkKind === "one_off" ? null : item.username}
+                                  eventSlug={item.eventSlug ?? ""}
+                                  durationMinutes={item.meetingDurationMinutes ?? item.durationMinutes ?? Math.round((item.endUtc.getTime() - item.startUtc.getTime()) / 60000)}
+                                  timezone={hostTimezone}
+                                  timezones={[hostTimezone]}
+                                  horizonDays={item.pollId ? null : rules.bookingHorizonDays}
+                                  inline
+                                />
+                              )}
+                            </div>
+                          </DialogContent>
+                        </Dialog>
+                        <span className="booking-email">{item.inviteeEmail}</span>
+                      </td>
+                      <td>{sourceLabel}</td>
+                      <td><time dateTime={item.startUtc.toISOString()}>{start}</time></td>
+                      <td><Badge variant={item.status === "cancelled" ? "outline" : "secondary"}>{status}</Badge></td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
           </div>
         ) : (
           <EmptyState
@@ -170,6 +197,8 @@ export default async function BookingsPage({
           </nav>
         )}
       </div>
-    </main>
+    </div>
   );
 }
+
+export const metadata = { title: "Bookings" };

@@ -10,7 +10,7 @@ import { getAvailabilityRules } from "../../../server/slots";
 import { formatInstant } from "../../../server/timezone";
 
 export const dynamic = "force-dynamic";
-export const metadata = { referrer: "no-referrer", robots: { index: false, follow: false } };
+export const metadata = { title: "Booking details", referrer: "no-referrer", robots: { index: false, follow: false } };
 
 const deliveryLabels = {
   pending: "Email is queued. Keep this page for your booking details.",

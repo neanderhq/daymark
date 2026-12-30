@@ -1,4 +1,5 @@
 "use client";
+import { ConfirmAction } from "../confirm-action";
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -201,7 +202,6 @@ export function PollDetail({
   }
 
   async function deletePoll() {
-    if (!window.confirm("Delete this poll? This cannot be undone.")) return;
     setDeletePending(true);
     setDeleteError("");
     try {
@@ -395,9 +395,7 @@ export function PollDetail({
         {!isBooked && (
           <div className="poll-delete-section">
             {deleteError && <ErrorField>{deleteError}</ErrorField>}
-            <Button type="button" variant="secondary" className="contact-delete-button" onClick={deletePoll} disabled={deletePending}>
-              {deletePending ? "Deleting…" : "Delete poll"}
-            </Button>
+            <ConfirmAction label="Delete poll" description="This cannot be undone." pending={deletePending} onConfirm={deletePoll} />
           </div>
         )}
       </div>

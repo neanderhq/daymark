@@ -1,9 +1,10 @@
 "use client";
+import { Dialog, DialogContent, DialogTitle, DialogDescription, DialogTrigger } from "@/components/ui/dialog";
 
 import Link from "next/link";
 import { useState, type FormEvent } from "react";
 
-import { Button, Card, EmptyState, ErrorField, Input } from "../ui";
+import { Button, EmptyState, ErrorField, Input } from "../ui";
 
 type ContactRecord = {
   id: string;
@@ -34,6 +35,7 @@ export function ContactsManager({ initialContacts, timezone }: { initialContacts
   const [search, setSearch] = useState("");
   const [searchError, setSearchError] = useState("");
   const [createError, setCreateError] = useState("");
+  const [open, setOpen] = useState(false);
   const [created, setCreated] = useState(false);
   const [searchPending, setSearchPending] = useState(false);
   const [createPending, setCreatePending] = useState(false);
@@ -78,6 +80,7 @@ export function ContactsManager({ initialContacts, timezone }: { initialContacts
       }
       form.reset();
       setCreated(true);
+      setOpen(false);
       try {
         await loadContacts(search);
       } catch {
@@ -92,22 +95,27 @@ export function ContactsManager({ initialContacts, timezone }: { initialContacts
 
   return (
     <div className="contacts-layout">
-      <Card className="contacts-add-card">
-        <h2>Add a contact</h2>
-        <p className="contacts-intro">Save someone you work with. Bookings stay in your booking history if you later remove a contact.</p>
-        <form className="form-stack" onSubmit={addContact}>
-          <Input name="name" label="Name" autoComplete="name" maxLength={80} required />
-          <Input name="email" label="Email address" type="email" autoComplete="email" maxLength={254} required />
-          {createError && <ErrorField>{createError}</ErrorField>}
-          {created && <p className="success-message" role="status">Contact added.</p>}
-          <Button type="submit" disabled={createPending}>{createPending ? "Adding…" : "Add contact"}</Button>
-        </form>
-      </Card>
-
       <section className="contacts-list-section" aria-labelledby="contacts-list-title">
         <div className="contacts-section-heading">
-          <h2 id="contacts-list-title">Your contacts</h2>
-          <p className="timezone-note">Last booking dates use {timezone}.</p>
+          <div>
+            <h1 id="contacts-list-title">Contacts</h1>
+            <p className="timezone-note">Last booking dates use {timezone}.</p>
+          </div>
+          <Dialog open={open} onOpenChange={next => { if (!createPending) { setOpen(next); setCreateError(""); setCreated(false); } }}>
+            <DialogTrigger asChild><Button type="button">Add contact</Button></DialogTrigger>
+            <DialogContent>
+              <DialogTitle>Add a contact</DialogTitle>
+              <DialogDescription>Save someone you work with. Removing a contact keeps their booking history.</DialogDescription>
+              <form className="form-stack" onSubmit={addContact}>
+                <Input name="name" label="Name" autoComplete="name" maxLength={80} required />
+                <Input name="email" label="Email address" type="email" autoComplete="email" maxLength={254} required />
+                {createError && <ErrorField>{createError}</ErrorField>}
+                <Button type="submit" disabled={createPending}>{createPending ? "Adding…" : "Add contact"}</Button>
+              </form>
+            </DialogContent>
+          </Dialog>
+          {created && <p className="success-message" role="status">Contact added.</p>}
+
         </div>
         <form className="contacts-search" onSubmit={submitSearch} role="search">
           <Input name="search" label="Search by name or email" type="search" value={search} maxLength={100} onChange={(event) => setSearch(event.target.value)} />
@@ -116,8 +124,11 @@ export function ContactsManager({ initialContacts, timezone }: { initialContacts
         {searchError && <ErrorField>{searchError}</ErrorField>}
         {contacts.length > 0 ? (
           <div className="contacts-list">
+            <div className="contact-columns" aria-hidden="true">
+              <span>Contact</span><span>Time zone</span><span>Bookings</span><span>Last booking</span>
+            </div>
             {contacts.map((contact) => (
-              <Card className="contact-row" key={contact.id}>
+              <article className="contact-row" key={contact.id}>
                 <div className="contact-row-main">
                   <h3><Link href={`/dashboard/contacts/${contact.id}`}>{contact.name}</Link></h3>
                   <p>{contact.email}</p>
@@ -127,7 +138,7 @@ export function ContactsManager({ initialContacts, timezone }: { initialContacts
                   <div><dt>Bookings</dt><dd>{contact.bookingCount}</dd></div>
                   <div><dt>Last booking</dt><dd>{formatLastBooking(contact.lastBookingAt, timezone)}</dd></div>
                 </dl>
-              </Card>
+              </article>
             ))}
           </div>
         ) : (

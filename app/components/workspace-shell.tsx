@@ -2,14 +2,11 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import {
-  CalendarCheck, CalendarDays, ChartColumn, Clock, House, Link2, Menu,
-  PanelLeftClose, Settings, Users, type LucideIcon,
+  CalendarCheck, CalendarDays, ChartColumn, Clock, House, Link2, CalendarClock,
+  Settings, Users, type LucideIcon,
 } from "lucide-react";
-import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
-import { BrandMark } from "./brand-mark";
 import { sections } from "./workspace-routes";
 
 const destinations = [
@@ -22,73 +19,35 @@ const icons: Record<string, LucideIcon> = {
   Contacts: Users, Polls: ChartColumn, Links: Link2, Settings,
 };
 
-export function useDestination() {
+import { AppShell } from "./app-shell";
+import { PageContext, type PageInfo } from "./workspace-header";
+import { useSignOut } from "./sign-out-button";
+import { PageEnter } from "./motion";
+
+const items = destinations.map(({title, href}) => ({ label: title, href, icon: icons[title] }));
+
+function SignedIn({ children, path, section }: { children: ReactNode; path: string; section: typeof items[number] }) {
+  const [info, setInfo] = useState<PageInfo>();
+  const { signOut, pending, error } = useSignOut();
+  const [target, setTarget] = useState<{ from: string; href: string }>();
+  useEffect(() => setTarget(undefined), [path]);
+  const crumbs = [{label: "Dashboard", href: "/dashboard"}, {label: section.label, href: info?.parent ?? section.href}];
+  if (path !== section.href && info?.record) crumbs.push({label: info.record, href: path});
+  return <PageContext.Provider value={setInfo}>
+    <AppShell link={Link} brand={{name: "Neander Meeting Booking", href: "/dashboard", mark: <CalendarClock aria-hidden />}}
+      groups={[{caption: "Scheduling", items: items.slice(0,-1)}]} manage={items.slice(-1)}
+      account={info && {...info.user, role: "Host", signOut, signingOut: pending}}
+      current={target?.from === path ? target.href : section.href}
+      onNavigate={(_, href) => setTarget({from: path, href: href.split("?")[0]})}
+      crumbs={crumbs}>
+      {error && <p role="alert">{error}</p>}
+      <PageEnter page={path}>{children}</PageEnter>
+    </AppShell>
+  </PageContext.Provider>;
+}
+
+export function WorkspaceShell({children}: {children: ReactNode}) {
   const path = usePathname();
-  return destinations.find(({ href }) => path === href || (href !== "/dashboard" && path.startsWith(href + "/")));
-}
-
-function Brand() {
-  return <div className="flex items-center gap-2 text-sm font-semibold">
-    <BrandMark /><span data-ui="brand-name">Neander Meeting Booking</span>
-  </div>;
-}
-
-function Destinations({ rail = false, onNavigate }: { rail?: boolean; onNavigate?: () => void }) {
-  const current = useDestination();
-  return <nav aria-label="Workspace" className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto p-2 pt-3">
-    {destinations.map(({ href, title }) => {
-      const Icon = icons[title];
-      const link = <Link key={href} href={href} aria-label={title} onClick={onNavigate}
-        aria-current={current?.href === href ? "page" : undefined}
-        className={`flex h-8 shrink-0 items-center gap-2 rounded-md px-2 text-sm hover:bg-sidebar-accent aria-current:bg-muted aria-current:font-semibold max-md:h-11 ${href === "/settings" ? "mt-auto" : ""}`}>
-        <Icon aria-hidden size={16} className="shrink-0" />
-        {!rail && <span className="truncate">{title}</span>}
-      </Link>;
-      return rail ? <Tooltip key={href}>
-        <TooltipTrigger asChild>{link}</TooltipTrigger>
-        <TooltipContent side="right">{title}</TooltipContent>
-      </Tooltip> : link;
-    })}
-  </nav>;
-}
-
-export function WorkspaceShell({ children }: { children: ReactNode }) {
-  const current = useDestination();
-  const [rail, setRail] = useState(false);
-  if (!current) return children;
-  const label = rail ? "Expand sidebar" : "Collapse sidebar";
-  return <TooltipProvider>
-    <div className="workspace-layout" data-rail={rail}>
-      <aside className="workspace-sidebar hidden flex-col bg-sidebar md:flex" aria-label="Neander Meeting Booking">
-        <div className="flex h-14 shrink-0 items-center justify-between border-b px-2">
-          {!rail && <Brand />}
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <button data-ui="rail-toggle" className={`group grid size-7 place-items-center rounded-full hover:bg-sidebar-accent ${rail ? "mx-auto" : ""}`}
-                type="button" aria-label={label} aria-expanded={!rail} onClick={() => setRail(!rail)}>
-                {rail ? <BrandMark expandable /> : <PanelLeftClose aria-hidden size={16} />}
-              </button>
-            </TooltipTrigger>
-            <TooltipContent side="right">{label}</TooltipContent>
-          </Tooltip>
-        </div>
-        <Destinations rail={rail} />
-      </aside>
-      {children}
-    </div>
-  </TooltipProvider>;
-}
-
-export function MobileNavigation() {
-  const [open, setOpen] = useState(false);
-  return <Dialog open={open} onOpenChange={setOpen}>
-    <DialogTrigger aria-label="Open navigation" className="grid size-11 shrink-0 place-items-center md:hidden">
-      <Menu size={18} aria-hidden />
-    </DialogTrigger>
-    <DialogContent aria-describedby={undefined} className="workspace-drawer">
-      <DialogTitle className="sr-only">Neander Meeting Booking navigation</DialogTitle>
-      <div className="flex h-14 shrink-0 items-center border-b px-2"><Brand /></div>
-      <Destinations onNavigate={() => setOpen(false)} />
-    </DialogContent>
-  </Dialog>;
+  const section = items.find(({href}) => path === href || (href !== "/dashboard" && path.startsWith(href + "/")));
+  return section ? <SignedIn path={path} section={section}>{children}</SignedIn> : children;
 }

@@ -50,12 +50,14 @@ export default async function BookingLinksPage() {
   }));
 
   return (
-    <main className="app-shell">
-      <WorkspaceHeader user={{ name: session.user.name, email: session.user.email }} />
+    <div className="app-shell">
+      <WorkspaceHeader user={{ id: session.user.id, image: session.user.image ?? undefined, name: session.user.name, email: session.user.email }} />
       <div className="dashboard-content scheduling-content">
         <PageHeader eyebrow="Your workspace" title="Links" description="Create one-off meeting links and manage links you have shared." />
         <BookingLinkManager initialLinks={initialLinks} timezone={timezone} />
       </div>
-    </main>
+    </div>
   );
 }
+
+export const metadata = { title: "Links" };

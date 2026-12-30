@@ -1,9 +1,10 @@
 "use client";
+import { ConfirmAction } from "../confirm-action";
 
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 
-import { Button, ErrorField } from "../ui";
+import { ErrorField } from "../ui";
 
 export function ContactDeleteButton({ contactId, contactName }: { contactId: string; contactName: string }) {
   const router = useRouter();
@@ -11,7 +12,6 @@ export function ContactDeleteButton({ contactId, contactName }: { contactId: str
   const [pending, setPending] = useState(false);
 
   async function removeContact() {
-    if (!window.confirm(`Delete ${contactName} from your contacts? Their bookings will not be deleted.`)) return;
     setPending(true);
     setError("");
     try {
@@ -33,9 +33,7 @@ export function ContactDeleteButton({ contactId, contactName }: { contactId: str
   return (
     <div className="contact-delete-control">
       {error && <ErrorField>{error}</ErrorField>}
-      <Button type="button" variant="secondary" className="contact-delete-button" onClick={removeContact} disabled={pending}>
-        {pending ? "Deleting…" : "Delete contact"}
-      </Button>
+      <ConfirmAction label="Delete contact" description={`Remove ${contactName} from your contacts? Their bookings will be kept.`} pending={pending} onConfirm={removeContact} />
     </div>
   );
 }

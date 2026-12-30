@@ -1,4 +1,5 @@
 "use client";
+import { ConfirmAction } from "../confirm-action";
 import { CalendarDays, LoaderCircle } from "lucide-react";
 import { Calendar } from "@/components/ui/calendar";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -110,7 +111,6 @@ export function AvailabilityOverrideForm({ overrides }: { overrides: OverrideRec
   }
 
   async function remove(stateDate: string) {
-    if (!window.confirm(`Restore weekly hours for ${formatDate(stateDate)}? This removes the exception.`)) return;
     setSaved(false);
     setError("");
     setRestoring(stateDate);
@@ -197,7 +197,7 @@ export function AvailabilityOverrideForm({ overrides }: { overrides: OverrideRec
                 <p className="override-state">{state.unavailable ? "Closed all day" : state.ranges.map((range) => `${minutesToTime(range.startMinute)}–${minutesToTime(range.endMinute)}`).join(", ")}</p>
               </div>
               <div className="question-actions">
-                <Button type="button" variant="secondary" disabled={pending} onClick={() => remove(state.date)} aria-label={`Restore weekly hours for ${formatDate(state.date)}`}>{restoring === state.date ? "Restoring…" : "Restore weekly hours"}</Button>
+                <ConfirmAction label="Restore weekly hours" description={`This removes the exception for ${formatDate(state.date)}.`} accessibleLabel={`Restore weekly hours for ${formatDate(state.date)}`} pending={pending} onConfirm={() => remove(state.date)} />
               </div>
             </div>
           ))

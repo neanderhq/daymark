@@ -26,3 +26,5 @@ export default async function SignupPage() {
     </main>
   );
 }
+
+export const metadata = { title: "Create account" };

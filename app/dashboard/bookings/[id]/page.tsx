@@ -94,8 +94,8 @@ export default async function BookingDetailsPage({
 
   const bookingsHref = Number(requestedPage) > 1 && Number.isSafeInteger(Number(requestedPage)) ? `/dashboard/bookings?view=${backView}&page=${Number(requestedPage)}` : listHref;
   return (
-    <main className="app-shell">
-      <WorkspaceHeader user={{ name: session.user.name, email: session.user.email }} parent={bookingsHref} record={bookingDetails?.inviteeName ?? "Booking not found"} />
+    <div className="app-shell">
+      <WorkspaceHeader user={{ id: session.user.id, image: session.user.image ?? undefined, name: session.user.name, email: session.user.email }} parent={bookingsHref} record={bookingDetails?.inviteeName ?? "Booking not found"} />
       <div className="dashboard-content scheduling-content">
         {bookingDetails ? (
           <>
@@ -200,6 +200,8 @@ export default async function BookingDetailsPage({
           </>
         )}
       </div>
-    </main>
+    </div>
   );
 }
+
+export const metadata = { title: "Booking details" };

@@ -34,8 +34,8 @@ export default async function EventTypePage({ searchParams }: { searchParams: Pr
     .limit(1);
 
   return (
-    <main className="app-shell">
-      <WorkspaceHeader user={{ name: session.user.name, email: session.user.email }} />
+    <div className="app-shell">
+      <WorkspaceHeader user={{ id: session.user.id, image: session.user.image ?? undefined, name: session.user.name, email: session.user.email }} />
       <div className="dashboard-content scheduling-content">
         <PageHeader eyebrow="Host settings" title="Event type" description="Manage the reusable links invitees use to book with you." />
         <Card className="scheduling-card">
@@ -62,6 +62,8 @@ export default async function EventTypePage({ searchParams }: { searchParams: Pr
         </Card>
         {event.isDefault && <EventBookingLinkButton />}
       </div>
-    </main>
+    </div>
   );
 }
+
+export const metadata = { title: "Event type" };
