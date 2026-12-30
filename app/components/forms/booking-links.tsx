@@ -54,7 +54,7 @@ export function BookingLinks({ links, timezone, origin, event }: { links: LinkRe
           ]} />}</td>
         </tr>)}</tbody>
       </table>
-      {!links.length && <EmptyState icon={Link2} title="No links yet" description="Send one guest a link that works once, for any free time or for times you choose." />}
+      {!links.length && <EmptyState icon={<Link2 aria-hidden="true" />} title="No links yet" description="Send one guest a link that works once, for any free time or for times you choose." />}
     </div>
     <Pages page={at} pageSize={pageSize} total={links.length} onPage={setPage} />
     <Confirm open={!!removing} title="Delete this link?" description="Whoever has it can no longer book with it." action="Delete link" onClose={() => setRemoving(undefined)}

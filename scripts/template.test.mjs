@@ -11,6 +11,7 @@ import { futureWeekday, samplePollDates, seed } from '../.neander/seed.mjs';
 import '../tests/managed-session.test.mjs';
 import '../tests/profile-photo.test.mjs';
 import '../tests/public-json-body.test.mjs';
+import '../tests/client-source.test.mjs';
 import { requireCurrentPublicBooking, RetiredPublicBookingLinkError, runLockedBookingWrite, StalePublicBookingDetailsError } from '../server/public-booking-identity.ts';
 
 test('credential forms require client readiness and use POST', async () => {

@@ -328,6 +328,8 @@ test('bookings, polls and password links reach the right mailbox once', { skip: 
     for (let index = 0; index < 14; index++) sender.push((await open(47 + Math.floor(index / 7), { hours: (index % 7) * 0.5, inviteeEmail: `s${index}@example.invalid` }, { sender: '192.0.2.7' })).status);
     assert.equal(sender.filter(status => status === 201).length, 12, 'One sender: ' + sender);
     assert.equal((await open(50, { inviteeEmail: 'neighbour@example.invalid' }, { sender: '192.0.2.8' })).status, 201, 'Somebody else still books');
+    await fresh();
+    for (let index = 0; index < 14; index++) assert.equal((await open(57 + Math.floor(index / 7), { hours: (index % 7) * 0.5, inviteeEmail: `u${index}@example.invalid` })).status, 201, 'Guests without a known sender do not share one limit');
     const { rows: kept } = await db.query("SELECT value FROM verification WHERE id LIKE 'daymark.open-booking:%'");
     assert.doesNotMatch(JSON.stringify(kept), /192\.0|@/, 'No address is stored readable');
     take();

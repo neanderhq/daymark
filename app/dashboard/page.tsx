@@ -67,14 +67,14 @@ export default async function HomePage() {
           <InitialsAvatar id={item.guest.email} name={item.guest.name} size="small" />
           <div data-grow=""><Link data-row-open="" href={`/dashboard/bookings?booking=${item.id}`}>{item.guest.name}</Link><span>{item.title}</span></div>
           <time dateTime={item.start}>{formatSpan(new Date(item.start), new Date(item.end), host.timezone)}</time>
-        </li>)}</ul> : <EmptyState icon={CalendarCheck} title="No upcoming meetings" description="Send somebody one of your links. The meeting shows up here once they book." />}
+        </li>)}</ul> : <EmptyState icon={<CalendarCheck aria-hidden="true" />} title="No upcoming meetings" description="Send somebody one of your links. The meeting shows up here once they book." />}
       </section>
       <section data-panel="" aria-labelledby="links-title">
         <PanelHeading id="links-title" title="Your booking links" description="Send one of them to a guest." />
         {host.username && active.length ? <ul data-panel-list="">{active.slice(0, 5).map(event => { const path = `/${host.username}/${event.slug}`; return <li key={event.id}>
           <div data-grow=""><strong>{event.name}</strong><span>{event.durationMinutes} minutes · <Link data-link="" href={path}>{origin.replace(/^https?:\/\//, "") + path}</Link></span></div>
           <CopyButton value={origin + path} name={event.name} />
-        </li>; })}</ul> : <EmptyState icon={Link2} title={host.username ? "Nothing is open for booking" : "No links to share yet"} description={host.username ? "Turn an event type on to share its link." : "Choose your name in the link first."}>
+        </li>; })}</ul> : <EmptyState icon={<Link2 aria-hidden="true" />} title={host.username ? "Nothing is open for booking" : "No links to share yet"} description={host.username ? "Turn an event type on to share its link." : "Choose your name in the link first."}>
           <Link data-link="" href={host.username ? "/dashboard/event-type" : "/settings/profile"}>{host.username ? "Open event types" : "Open your profile"}</Link></EmptyState>}
       </section>
     </div>

@@ -96,8 +96,8 @@ export function BookingsList({ rows, extra, total, page, pageSize, view, search,
         })}</tbody>
       </table>
       {!rows.length && (filtered
-        ? <EmptyState icon={SearchX} title="Nothing matches" description="Try another word, or clear the search and filters."><Button type="button" variant="secondary" onClick={() => { setQuery(""); setChosen([]); go(address({ q: "", meeting: [] })); }}>Clear search and filters</Button></EmptyState>
-        : <EmptyState icon={CalendarCheck} title={current.none} description={current.hint} />)}
+        ? <EmptyState icon={<SearchX aria-hidden="true" />} title="Nothing matches" description="Try another word, or clear the search and filters."><Button type="button" variant="secondary" onClick={() => { setQuery(""); setChosen([]); go(address({ q: "", meeting: [] })); }}>Clear search and filters</Button></EmptyState>
+        : <EmptyState icon={<CalendarCheck aria-hidden="true" />} title={current.none} description={current.hint} />)}
     </div>
     <Pages page={page} pageSize={pageSize} total={total} href={number => address({ page: number })} />
     <RecordDrawer open={!!open} close={close} title={shown?.title ?? "Meeting"} footer={shown && <Button type="button" variant="secondary" onClick={() => router.push(`/dashboard/bookings/${shown.id}`)}>Open as a page</Button>}>

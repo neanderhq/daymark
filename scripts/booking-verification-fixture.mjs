@@ -43,10 +43,3 @@ export async function bookWithProof(post, details, readCode) {
   const { response, verified } = await requestBookingProof(post, details, readCode);
   return verified ? post(verified) : response;
 }
-
-export async function enterBookingCode(page, readCode, email) {
-  const code = page.getByLabel('Email code', { exact: true });
-  await code.waitFor();
-  await code.fill(await readCode(email));
-  await page.getByRole('button', { name: 'Book meeting', exact: true }).click();
-}

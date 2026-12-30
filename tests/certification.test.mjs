@@ -92,7 +92,7 @@ async function certify(t, { missingHost = false } = {}) {
       return json({ url: '/api/profile/photo?v=1' }, 201);
     }
     if (at === 'GET /api/profile/photo') return new Response(photo, { headers: { 'Content-Type': 'image/png' } });
-    if (at === 'GET /settings') return new Response('<img src="/api/profile/photo?v=1">');
+    if (at === 'GET /settings/profile') return new Response('<img src="/api/profile/photo?v=1">');
     if (at === 'GET /api/me') return json({ id: 'host-id' });
     if (at === 'PATCH /api/event-type') {
       title = body.name;

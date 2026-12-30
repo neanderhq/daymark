@@ -30,6 +30,13 @@ function useWarn(unsaved: boolean) {
   }, [unsaved]);
 }
 
+/** Brings the cursor to the field that has to change, so nobody has to look for it. */
+function useProblemField(field?: string) {
+  const form = useRef<HTMLFormElement>(null);
+  useEffect(() => { if (field) form.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus(); }, [field]);
+  return form;
+}
+
 /** A longer form over the page it belongs to. Fields that show their own error are named in `shown`. */
 export function FormDrawer({ open, close, title, save, unsaved, action, pending = "Saving…", shown = [], children }: {
   open: boolean; close: () => void; title: string; save: Save; unsaved: boolean; action: string; pending?: string; shown?: string[]; children: ReactNode;
@@ -37,11 +44,12 @@ export function FormDrawer({ open, close, title, save, unsaved, action, pending 
   const id = useId(), error = useRef<HTMLDivElement>(null);
   const general = save.problem && !(save.problem.field && shown.includes(save.problem.field)) ? save.problem.text : "";
   useWarn(open && unsaved);
+  const form = useProblemField(save.saving ? undefined : save.problem?.field);
   useEffect(() => { if (general) error.current?.scrollIntoView({ block: "nearest" }); }, [general]);
   return <RecordDrawer open={open} close={close} title={title} unsaved={unsaved} saving={save.saving} footer={<>
     <Button type="submit" form={id} disabled={save.saving}>{save.saving ? pending : action}</Button>
   </>}>
-    <form id={id} data-form="" onSubmit={save.submit}>
+    <form ref={form} id={id} data-form="" onSubmit={save.submit}>
       {children}
       <div ref={error}>{general && <ErrorField>{general}</ErrorField>}</div>
     </form>
@@ -53,11 +61,12 @@ export function FormWindow({ open, close, title, description, save, unsaved, act
   const [asking, setAsking] = useState(false);
   const general = save.problem && !(save.problem.field && shown.includes(save.problem.field)) ? save.problem.text : "";
   useWarn(open && unsaved);
+  const form = useProblemField(save.saving ? undefined : save.problem?.field);
   const leave = () => { if (!save.saving) { if (unsaved) setAsking(true); else close(); } };
   return <Dialog open={open} onOpenChange={next => { if (!next) leave(); }}>
     <DialogContent data-motion="dialog" {...(description ? {} : { "aria-describedby": undefined })}>
       <DialogHeader><DialogTitle>{title}</DialogTitle>{description && <DialogDescription>{description}</DialogDescription>}</DialogHeader>
-      <form data-form="" onSubmit={save.submit}>
+      <form ref={form} data-form="" onSubmit={save.submit}>
         {children}
         {general && <ErrorField>{general}</ErrorField>}
         <DialogFooter>

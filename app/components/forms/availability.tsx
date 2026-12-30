@@ -105,7 +105,7 @@ export function SpecialDays({ days, timezone }: { days: Special[]; timezone: str
     {days.length ? <ul data-panel-list="">{(all ? days : days.slice(0, 5)).map(day => <li key={day.date}>
       <div data-grow=""><strong>{formatDay(day.date)}</strong><span>{day.ranges.length ? day.ranges.map(spoken).join(", ") : "Closed all day"}</span></div>
       <RowMenu name={formatDay(day.date)} actions={[{ label: "Edit", onSelect: () => setEditing(day) }, { label: "Use weekly hours again", destructive: true, onSelect: () => setRemoving(day) }]} />
-    </li>)}</ul> : <EmptyState icon={CalendarRange} title="No such days" description="Every week uses your weekly hours." />}
+    </li>)}</ul> : <EmptyState icon={<CalendarRange aria-hidden="true" />} title="No such days" description="Every week uses your weekly hours." />}
     <More shown={all} count={days.length} onPress={() => setAll(true)} />
     {editing && <SpecialForm day={editing === "new" ? undefined : editing} taken={days.map(day => day.date)} timezone={timezone} close={() => setEditing(undefined)} />}
     <Confirm open={!!removing} title="Use weekly hours again?" description={`${removing ? formatDay(removing.date) : "This day"} goes back to your weekly hours.`} action="Use weekly hours" onClose={() => setRemoving(undefined)}
@@ -149,7 +149,7 @@ export function BlockedTimes({ blocks, timezone }: { blocks: Block[]; timezone: 
     {blocks.length ? <ul data-panel-list="">{(all ? blocks : blocks.slice(0, 5)).map(block => <li key={block.id}>
       <div data-grow=""><strong>{formatDay(block.date)}</strong><span>{spoken(block)}{block.note && ` · ${block.note}`}</span></div>
       <IconButton type="button" variant="ghost" size="icon" aria-label={`Open ${spoken(block)} on ${formatDay(block.date)} for booking again`} title="Remove" onClick={() => setRemoving(block)}><X aria-hidden /></IconButton>
-    </li>)}</ul> : <EmptyState icon={CalendarOff} title="Nothing blocked" description="Block a time for an appointment or a long lunch." />}
+    </li>)}</ul> : <EmptyState icon={<CalendarOff aria-hidden="true" />} title="Nothing blocked" description="Block a time for an appointment or a long lunch." />}
     <More shown={all} count={blocks.length} onPress={() => setAll(true)} />
     {adding && <BlockForm timezone={timezone} close={() => setAdding(false)} />}
     <Confirm open={!!removing} title="Remove this blocked time?" description="Guests can book this time again." action="Remove" onClose={() => setRemoving(undefined)}

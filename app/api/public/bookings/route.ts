@@ -1,4 +1,4 @@
-import { bookingSender } from "../../../../server/booking-limits";
+import { trustedClientSource } from "../../../../server/client-source";
 import { calendarErrorResponse } from "../../../../server/google-calendar";
 
 import {
@@ -67,7 +67,7 @@ export async function POST(request: Request) {
       inviteeEmail: value.inviteeEmail,
       inviteeTimezone: value.inviteeTimezone,
       answers: value.answers,
-    }, { verificationCode: body.verificationCode, resendCode: body.resendCode === true, sender: bookingSender(request) });
+    }, { verificationCode: body.verificationCode, resendCode: body.resendCode === true, sender: trustedClientSource(request.headers) });
   } catch (error) {
     if (error instanceof RetiredPublicBookingLinkError) {
       return Response.json({ error: retiredUsernameMessage }, { status: 410 });

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { execFile, fork } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
+import { readFile, readdir, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -15,7 +15,14 @@ import { controlledProviders } from './test-milestone-providers.mjs';
 import { nativeLogin, startAuthEmulator } from './test-native-auth.mjs';
 
 const exec = promisify(execFile);
-const output = '.neander/screenshots';
+// The README shows the guest calendar, and its own copies of the page list and the receipt.
+const outputs = {
+  'cover.png': ['.neander/screenshots/cover.png'],
+  'reusable-booking-pages.png': ['.neander/screenshots/reusable-booking-pages.png', 'docs/screenshots/daymark-host-booking-pages.png'],
+  'booking-email-and-calendar-download.png': ['.neander/screenshots/booking-email-and-calendar-download.png', 'docs/screenshots/daymark-guest-receipt.png'],
+  'calendar-download-on-phone.png': ['.neander/screenshots/calendar-download-on-phone.png'],
+  'guest-calendar.png': ['docs/screenshots/daymark-guest-calendar.png'],
+};
 const standalone = resolve('.next/standalone');
 const container = 'daymark-gallery-' + randomUUID();
 const instant = '2025-06-02T08:00:00.000Z';
@@ -65,7 +72,7 @@ async function prepareWorkspace(owner, visitor, origin, provider) {
   const write = { headers: { origin: origin.origin } };
   await nativeLogin(owner, origin.origin, host, true);
   await json(await owner.patch('/api/event-type', { ...write, data: { ...discussion, username } }), 200, 'Set up the default booking page');
-  const intro = await json(await owner.post('/api/event-type', { ...write, data: {
+  await json(await owner.post('/api/event-type', { ...write, data: {
     ...discussion, name: 'Project introduction', slug: 'project-intro', durationMinutes: 15, location: 'Studio 1',
   } }), 201, 'Create the introduction booking page');
   await json(await owner.post('/api/event-type', { ...write, data: {
@@ -90,7 +97,7 @@ async function prepareWorkspace(owner, visitor, origin, provider) {
   assert.ok([...provider.state.deliveries.values()].some(({ payload }) =>
     payload.subject === 'Booking rescheduled: Project discussion' && payload.to.includes(guestEmail)),
   'The local inbox must accept the rescheduled booking email');
-  return { intro, booking, receipt };
+  return { booking, receipt };
 }
 
 async function pinBookingDates(db, id) {
@@ -104,7 +111,7 @@ async function pinBookingDates(db, id) {
   assert.equal(updated.rowCount, 1);
 }
 
-async function captureViews(browser, origin, owner, { intro, receipt }) {
+async function captureViews(browser, origin, owner, { receipt }) {
   const options = {
     baseURL: origin.origin, locale: 'en-US', timezoneId: 'UTC', colorScheme: 'light', reducedMotion: 'reduce',
     deviceScaleFactor: 1, viewport: { width: 1440, height: 1000 }, serviceWorkers: 'block',
@@ -141,6 +148,11 @@ async function captureViews(browser, origin, owner, { intro, receipt }) {
       await document.fonts.ready;
       return fonts.every(faces => faces.length > 0);
     }), true, 'Use the bundled Inter fonts');
+    // Links show the app's own address, which is a random local port here.
+    await page.evaluate(host => {
+      const texts = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      while (texts.nextNode()) texts.currentNode.data = texts.currentNode.data.replaceAll(host, 'book.example.com');
+    }, origin.host);
     const main = page.getByRole('main');
     await expect(main).toBeVisible();
     await expect(main).not.toContainText(/loading[.…]|sign in to|application error|something went wrong|could not be sent|isn’t valid/i);
@@ -156,24 +168,24 @@ async function captureViews(browser, origin, owner, { intro, receipt }) {
   }
 
   const cover = await open(desktop, '/dashboard');
-  await expect(cover.getByRole('heading', { name: 'Hello, Alex.' })).toBeVisible();
-  await expect(cover.getByText(/^Next: Jordan Vale,/)).toBeVisible();
+  await expect(cover.getByRole('heading', { name: 'Hello, Alex', exact: true })).toBeVisible();
+  await expect(cover.getByRole('region', { name: 'Next meetings', exact: true }).getByRole('link', { name: 'Jordan Vale', exact: true })).toBeVisible();
   await capture(cover, 'cover.png');
 
   // pages-desktop in test-milestone-browser.mjs.
-  const pages = await open(desktop, '/dashboard/event-type?page=' + intro.id);
-  const navigation = pages.getByRole('navigation', { name: 'Booking pages' });
-  await expect(navigation.getByRole('link')).toHaveText([/Project discussion.*Default/s, /Project introduction/, /Project consultation/]);
-  await expect(pages.getByLabel('Location', { exact: true })).toHaveValue('Studio 1');
+  const pages = await open(desktop, '/dashboard/event-type');
+  const list = pages.getByRole('region', { name: 'Event types', exact: true });
+  await expect(list.locator('[data-row-open]')).toHaveText(['Project discussion', 'Project introduction', 'Project consultation']);
+  await expect(list.getByRole('cell', { name: 'Studio 1', exact: true })).toBeVisible();
   await capture(pages, 'reusable-booking-pages.png');
 
   // receipt-calendar-desktop and receipt-download-phone in the same journey.
   for (const [context, name] of [[desktop, 'booking-email-and-calendar-download.png'], [phone, 'calendar-download-on-phone.png']]) {
     const page = await open(context, receipt);
-    await expect(page.getByText('Status: Confirmed')).toBeVisible();
-    await expect(page.getByText(/Jun 9, 2025.*6:00 AM/)).toBeVisible();
-    await expect(page.getByText(/email service accepted/i)).toBeVisible();
-    const link = page.getByRole('link', { name: 'Download calendar file' });
+    await expect(page.getByText('Confirmed', { exact: true })).toBeVisible();
+    await expect(page.getByText(/Jun 9, 2025, 6:00/)).toBeVisible();
+    await expect(page.getByText('We emailed these details to ' + guestEmail)).toBeVisible();
+    const link = page.getByRole('link', { name: 'Add to your calendar', exact: true });
     await expect(link).toBeVisible();
     if (context === phone) {
       await link.focus();
@@ -185,6 +197,11 @@ async function captureViews(browser, origin, owner, { intro, receipt }) {
     }
     await capture(page, name);
   }
+
+  const guest = await open(desktop, '/' + username + '/' + discussion.slug);
+  await expect(guest.getByRole('heading', { name: discussion.name, exact: true })).toBeVisible();
+  await expect(guest.getByRole('button', { name: /^Choose \d/ }).first()).toBeVisible();
+  await capture(guest, 'guest-calendar.png');
 
   assert.deepEqual(pageErrors, []);
   assert.equal(new Set(images.map(image => image.hash)).size, images.length, 'All gallery captures must be distinct');
@@ -264,8 +281,7 @@ const images = await (async () => {
   }
 })();
 
-await mkdir(output, { recursive: true });
 for (const { name, png, width, height, hash } of images) {
-  await writeFile(join(output, name), png);
+  for (const path of outputs[name]) await writeFile(path, png);
   console.log(`${name} ${width}x${height} sha256=${hash}`);
 }

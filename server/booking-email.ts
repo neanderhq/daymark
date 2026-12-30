@@ -59,7 +59,7 @@ type EmailRecipient = {
 };
 
 /** Queues one message for everybody in the meeting: the guest, the host and a poll's other attendees. */
-export async function queueBookingEmails(transaction: DbTransaction, bookingId: string, kind: keyof typeof sendLabels) {
+export async function queueBookingEmails(transaction: DbTransaction, bookingId: string, kind: keyof typeof sendLabels, knownVoters?: string[]) {
   const [record] = await transaction.select({
     recipient: booking.inviteeEmail, guestName: booking.inviteeName, timezone: booking.inviteeTimezone,
     start: booking.startUtc, end: booking.endUtc, updatedAt: booking.updatedAt,
@@ -75,8 +75,8 @@ export async function queueBookingEmails(transaction: DbTransaction, bookingId: 
   const attendees = await transaction.select({ name: bookingAttendee.name, email: bookingAttendee.email, timezone: bookingAttendee.timezone })
     .from(bookingAttendee).where(eq(bookingAttendee.bookingId, bookingId)).orderBy(asc(bookingAttendee.position));
   // Only a vote proves an attendee's mailbox. Addresses the host typed in share the unverified allowance.
-  const voters = new Set(attendees.length && record.pollId ? (await transaction.select({ email: pollVote.email }).from(pollVote)
-    .where(and(eq(pollVote.pollId, record.pollId), inArray(pollVote.email, attendees.map(({ email }) => email))))).map(({ email }) => email) : []);
+  const voters = new Set(knownVoters ?? (attendees.length && record.pollId ? (await transaction.select({ email: pollVote.email }).from(pollVote)
+    .where(and(eq(pollVote.pollId, record.pollId), inArray(pollVote.email, attendees.map(({ email }) => email))))).map(({ email }) => email) : []));
   const answers = kind === "confirmed" ? await transaction.select({ label: bookingAnswer.questionLabel, value: bookingAnswer.answer })
     .from(bookingAnswer).where(eq(bookingAnswer.bookingId, bookingId)).orderBy(asc(bookingAnswer.position)) : [];
 
@@ -101,7 +101,7 @@ export async function queueBookingEmails(transaction: DbTransaction, bookingId: 
   const before = kind === "rescheduled" ? record.history.at(-1) : undefined;
   await transaction.update(bookingEmail).set({ status: "superseded" }).where(and(eq(bookingEmail.bookingId, bookingId), eq(bookingEmail.status, "pending")));
   const emailConfigured = bookingEmailConfigured();
-  const ids: string[] = [];
+  const queued: (typeof bookingEmail.$inferInsert)[] = [];
 
   for (const recipient of recipients) {
     const id = crypto.randomUUID();
@@ -135,7 +135,7 @@ export async function queueBookingEmails(transaction: DbTransaction, bookingId: 
         ...(scheduledFor ? [{ id: reminderReservationId(id), scheduledFor }] : []),
       ],
     );
-    await transaction.insert(bookingEmail).values({
+    queued.push({
       id, bookingId, kind, revision, audience: recipient.audience, recipient: recipient.email,
       status: !allowed ? "limited" : emailConfigured ? "pending" : "unconfigured", sender: process.env.NEANDER_EMAIL_FROM,
       subject: heading + ": " + (title + (forHost ? " with " + guestName : "")).replace(/[\r\n]+/g, " "),
@@ -145,9 +145,9 @@ export async function queueBookingEmails(transaction: DbTransaction, bookingId: 
         name: forHost ? `${title} with ${guestName}` : title, location,
       }),
     });
-    ids.push(id);
   }
-  return ids;
+  await transaction.insert(bookingEmail).values(queued);
+  return queued.map(({ id }) => id);
 }
 
 /** Guest's words for somebody else's mailbox: short and without links. */
@@ -164,15 +164,18 @@ function isLimited(audience: BookingEmailAudience, guestLimited: boolean) {
 
 /** The booking is already saved, so a failed message must never fail the request. */
 export async function deliverBookingEmails(ids: string[]) {
-  for (let index = 0; index < ids.length; index += 10) {
-    await Promise.all(ids.slice(index, index + 10).map((id) => deliverBookingEmail(id).catch(() => {
-      console.error("Booking email could not be processed", { id });
-    })));
-  }
+  if (!ids.length || !bookingEmailConfigured()) return;
+  const client = bookingMailClient();
+  try {
+    for (let index = 0; index < ids.length; index += 10) {
+      await Promise.all(ids.slice(index, index + 10).map((id) => deliverBookingEmail(client, id).catch(() => {
+        console.error("Booking email could not be processed", { id });
+      })));
+    }
+  } finally { client.destroy(); }
 }
 
-async function deliverBookingEmail(id: string) {
-  if (!bookingEmailConfigured()) return;
+async function deliverBookingEmail(client: SESv2Client, id: string) {
   const database = getDb();
   const now = new Date();
   // SES SendEmail has no idempotency key. Claim before calling it; an unknown
@@ -197,7 +200,6 @@ async function deliverBookingEmail(id: string) {
     if (allowed) return email;
   });
   if (!record?.sender) return;
-  const client = bookingMailClient();
   try {
     const result = await client.send(new SendEmailCommand({
       FromEmailAddress: record.sender, ConfigurationSetName: process.env.AWS_SES_CONFIGURATION_SET,
@@ -219,7 +221,7 @@ async function deliverBookingEmail(id: string) {
         status: status === 429 ? "pending" : "failed", nextAttemptAt: new Date(now.getTime() + 30_000),
       }).where(eq(bookingEmail.id, id));
     }
-  } finally { client.destroy(); }
+  }
 }
 
 export async function bookingEmailStatus(bookingId: string) {

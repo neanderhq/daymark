@@ -44,6 +44,7 @@ const provider = await controlledProviders({ proxyMail: false });
 const host = 'booking-' + randomUUID();
 const otherHost = 'other-' + host;
 const token = randomUUID().replaceAll('-', '');
+const onceToken = randomUUID().replaceAll('-', '');
 const session = randomUUID();
 const date = new Date(Date.now() + 14 * 86_400_000);
 const at = (hour, minute = 0) => new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate(), hour, minute)).toISOString();
@@ -178,10 +179,9 @@ try {
   await db.query('INSERT INTO "user"(id, name, email, username) VALUES ($1, $1, $2, $1), ($3, $3, $4, $3)',
     [host, address('host'), otherHost, address('other-host')]);
   await db.query("INSERT INTO session(id, token, expires_at, user_id, updated_at) VALUES ($1, $1, now() + interval '1 day', $2, now())", [session, host]);
-  await db.query("INSERT INTO event_type(id, user_id, name, slug, duration_minutes) VALUES ($1, $2, 'Introduction', 'intro', 30)", [host, host]);
+  await db.query("INSERT INTO event_type(id, user_id, name, slug, duration_minutes, require_email_code) VALUES ($1, $2, 'Introduction', 'intro', 30, true)", [host, host]);
   await db.query('INSERT INTO availability_range(id, user_id, weekday, start_minute, end_minute) VALUES ($1, $1, $2, 540, 1080)', [host, date.getUTCDay()]);
-  await db.query(`INSERT INTO booking_link(id, token, host_id, kind, meeting_name, duration_minutes, proposed_starts)
-    VALUES ($1, $2, $1, 'one_off', 'Fixture meeting', 30, array[$3::timestamp, $4::timestamp])`, [host, token, at(9), at(11)]);
+  await db.query(`INSERT INTO booking_link(id, token, host_id, kind, event_type_id) VALUES ($1, $2, $1, 'event_type', $1)`, [host, token]);
   await db.query('INSERT INTO availability_rule(id, user_id) VALUES ($1, $1)', [host]);
   const authorization = new URL(await startGoogleCalendar(host, session));
   assert.equal(await completeGoogleCalendar(host, session, authorization.searchParams.get('state'), provider.issueCode(authorization), false), 'connected');
@@ -286,6 +286,26 @@ try {
     }
   });
   console.log('PASS refresh and free/busy share a deadline and leave proof available for retry');
+
+  // Without the email code the same locks protect the slot, and a one-off link still works once.
+  await db.query('UPDATE event_type SET require_email_code=false WHERE id=$1', [host]);
+  await db.query(`INSERT INTO booking_link(id, token, host_id, kind, meeting_name, duration_minutes, proposed_starts)
+    VALUES ($1, $1, $2, 'one_off', 'Fixture meeting', 30, array[$3::timestamp, $4::timestamp, $5::timestamp])`, [onceToken, host, at(12), at(17), at(17, 30)]);
+  const once = details => submitLink(post('/api/public/booking-links/' + onceToken, details), { params: Promise.resolve({ token: onceToken }) });
+  const mailedCodes = provider.state.attempts.filter(({ payload }) => payload.subject.startsWith('Verify')).length;
+  const openRace = await whileCalendarPending(3, [
+    () => direct(detailsAt('open-first', 12)), () => direct(detailsAt('open-second', 12)), () => once(detailsAt('open-link', 12)),
+  ]);
+  assert.deepEqual(openRace.map(response => response.status).sort(), [201, 409, 409]);
+  if (openRace[2].status === 409) {
+    const attempts = await whileCalendarPending(2, [() => once(detailsAt('open-link', 17)), () => once({ ...detailsAt('open-link-again', 17), startUtc: at(17, 30) })]);
+    assert.deepEqual(attempts.map(response => response.status).sort(), [201, 410]);
+  }
+  await expectStatus(once(detailsAt('open-link-late', 17)), 410);
+  const linkBookings = await db.query('SELECT 1 FROM booking WHERE booking_link_id=$1', [onceToken]);
+  assert.equal(linkBookings.rowCount, 1, 'A one-off link creates one booking');
+  assert.equal(provider.state.attempts.filter(({ payload }) => payload.subject.startsWith('Verify')).length, mailedCodes, 'No code is sent');
+  console.log('PASS concurrent submissions without an email code cannot double-book a slot or reuse a one-off link');
   await checkPollFinalizationLock();
 } finally {
   await provider.close();

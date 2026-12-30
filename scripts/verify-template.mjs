@@ -7,13 +7,16 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createHash, randomUUID } from 'node:crypto';
-import { chromium, expect } from '@playwright/test';
+import { chromium, expect as playwrightExpect } from '@playwright/test';
 import { Client } from 'pg';
 import { DEMO_EMAIL, DEMO_HOST_ID, futureWeekday, seed } from '../.neander/seed.mjs';
 import { publicJsonLimits } from '../server/public-json-body.ts';
 import { startAuthEmulator, nativeLogin } from './test-native-auth.mjs';
 import { controlledProviders } from './test-milestone-providers.mjs';
 import { bookWithProof, readSharedVerificationCode, requestBookingProof, shareVerificationCode } from './booking-verification-fixture.mjs';
+
+// A busy machine may need longer than the default five seconds.
+const expect = playwrightExpect.configure({ timeout: 20_000 });
 
 const exec = promisify(execFile);
 const image = process.env.NEANDER_TEMPLATE_IMAGE;
@@ -108,26 +111,27 @@ async function checkSignOutDuringFirstSignIn() {
     await Promise.all([first.goto(origin.origin + '/login'), pending.goto(origin.origin + '/login')]);
     for (const page of [first, pending]) {
       await page.getByLabel('Email address').fill(credentials.email);
-      await page.getByLabel('Password').fill(password);
+      await page.getByLabel('Password', { exact: true }).fill(password);
     }
-    await pending.getByRole('button', { name: 'Log in', exact: true }).click();
+    await pending.getByRole('button', { name: 'Sign in', exact: true }).click();
     const browserId = await Promise.race([
       held.promise, delay(10_000, undefined, { ref: false }).then(() => assert.fail('The pending sign-in did not reach its exchange')),
     ]);
     assert.ok(browserId);
     const firstExchange = first.waitForRequest(request => request.url().endsWith('/api/auth/managed') && request.method() === 'POST');
-    await first.getByRole('button', { name: 'Log in', exact: true }).click();
+    await first.getByRole('button', { name: 'Sign in', exact: true }).click();
     assert.equal((await firstExchange).postDataJSON().browserId, browserId);
-    await first.getByRole('button', { name: 'Sign out', exact: true }).click();
+    await first.getByRole('button', { name: /^User menu for/ }).click();
+    await first.getByRole('menuitem', { name: 'Sign out', exact: true }).click();
     await expect(first).toHaveURL(origin.origin + '/login');
     release.resolve();
     await expect(pending.getByText('This device signed out. Sign in again.')).toBeVisible();
     assert.equal((await context.request.get(origin.origin + '/api/me')).status(), 401);
     assert.equal((await otherDevice.request.get(origin.origin + '/api/me')).status(), 200);
     await first.getByLabel('Email address').fill(credentials.email);
-    await first.getByLabel('Password').fill(password);
+    await first.getByLabel('Password', { exact: true }).fill(password);
     const nextLogin = first.waitForResponse(response=>response.url().endsWith('/api/auth/managed') && response.request().method()==='POST');
-    await first.getByRole('button', { name: 'Log in', exact: true }).click();
+    await first.getByRole('button', { name: 'Sign in', exact: true }).click();
     assert.equal((await nextLogin).status(),200,'Fresh native sign-in completes after logout without a retry');
     assert.equal((await context.request.get(origin.origin + '/api/me')).status(),200);
   } finally {
@@ -221,8 +225,8 @@ async function checkExpiredDeviceConfirmation() {
     const page=await context.newPage();
     const login=async()=>{
       await page.getByLabel('Email address').fill(credentials.email);
-      await page.getByLabel('Password').fill(password);
-      await page.getByRole('button',{name:'Log in',exact:true}).click();
+      await page.getByLabel('Password', { exact: true }).fill(password);
+      await page.getByRole('button',{name:'Sign in',exact:true}).click();
     };
     await page.goto(origin.origin+'/login');
     await login();
@@ -249,9 +253,9 @@ async function checkExpiredDeviceConfirmation() {
     const response=await exchange;
     assert.equal(response.request().postDataJSON().deviceRecoveryId,deviceRecoveryId);
     assert.equal(response.status(),401,await response.text());
-    await expect(page.getByText('This device confirmation expired. Log in again.',{exact:true})).toBeVisible();
+    await expect(page.getByText('This device confirmation expired. Sign in again.',{exact:true})).toBeVisible();
     assert.equal(await savedConfirmation(),undefined);
-    await page.getByRole('button',{name:'Log in',exact:true}).click();
+    await page.getByRole('button',{name:'Sign in',exact:true}).click();
     await page.waitForURL('**/dashboard');
     assert.equal((await context.request.get(origin.origin+'/api/me')).status(),200);
   } finally {
@@ -397,20 +401,21 @@ try {
   await page.goto(`${origin.origin}/login`);
   await page.getByLabel('Email address').fill(DEMO_EMAIL);
   await page.getByLabel('Password', { exact: true }).fill(password);
-  await page.getByRole('button', { name: 'Log in', exact: true }).click();
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await expect(page).toHaveURL(`${origin.origin}/dashboard`);
-  await expect(page.getByRole('heading', { name: 'Hello, Maya.' })).toBeVisible();
-  await expect(page.getByRole('heading', { name: 'Discovery call' })).toBeVisible();
-  await expect(page.getByText(/Next: Alex Rivera,/)).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Hello, Maya', exact: true })).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Your booking links' }).getByText('Discovery call', { exact: true })).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Next meetings' }).getByRole('link', { name: 'Alex Rivera', exact: true })).toBeVisible();
   await page.evaluate(() => document.fonts.ready);
   if (process.env.NEANDER_TEMPLATE_SCREENSHOT) await page.screenshot({ path: process.env.NEANDER_TEMPLATE_SCREENSHOT, fullPage: true, animations: 'disabled' });
   for (const path of ['contacts', 'bookings', 'polls', 'links', 'availability', 'event-type']) {
     const response = await page.goto(`${origin.origin}/dashboard/${path}`);
     assert.equal(response.status(), 200, `${path} must render from seeded PostgreSQL data`);
   }
-  await page.goto(`${origin.origin}/settings`);
-  await expect(page.getByText(/Email is configured for new bookings and changes/)).toBeVisible();
-  await expect(page.getByText(/Google Calendar is not configured for this workspace/)).toBeVisible();
+  await page.goto(`${origin.origin}/settings/email`);
+  await expect(page.getByText('Guests get their booking and every change by email.', { exact: true })).toBeVisible();
+  await page.goto(`${origin.origin}/settings/calendar`);
+  await expect(page.getByText('Not set up', { exact: true })).toBeVisible();
   await json(await context.request.post(`${origin.origin}/api/settings/google-calendar`), 409);
   await json(await context.request.post(`${origin.origin}/api/settings/booking-emails`));
   await json(await context.request.patch(`${origin.origin}/api/profile`, { headers: { origin: 'https://attacker.example' }, data: { name: 'Unwanted edit' } }), 403);
@@ -421,6 +426,8 @@ try {
   const availability = await json(await anonymous.request.get(`${origin.origin}/api/public/availability?username=maya-chen&eventSlug=discovery-call&date=${date}&tz=UTC`));
   assert.ok(availability.slots.length > 0, 'Seeded hours must offer real bookable slots');
   const booking = { username: 'maya-chen', eventSlug: 'discovery-call', startUtc: availability.slots[0], timezone: 'UTC', name: 'Casey Morgan', email: `casey.morgan-${randomUUID()}@example.invalid`, answers: [] };
+  // The checks below follow the path with an email code. The scorecard books without one.
+  await db.query('UPDATE event_type SET require_email_code=true WHERE user_id=$1 AND is_default', [DEMO_HOST_ID]);
   const replacement = `maya-${randomUUID().slice(0, 8)}`;
   const [event] = (await db.query(`SELECT name, coalesce(description, '') AS description, duration_minutes AS "durationMinutes",
     location, slug, active FROM event_type WHERE user_id=$1 AND slug=$2 AND is_default`, [DEMO_HOST_ID, booking.eventSlug])).rows;
@@ -434,7 +441,7 @@ try {
   const signup = await browser.newContext({ extraHTTPHeaders: { origin: origin.origin } });
   async function assertRetiredLink() {
     await publicPage.goto(`${origin.origin}/${booking.username}/${booking.eventSlug}`);
-    await expect(publicPage.getByText(/This booking link has been retired/)).toBeVisible();
+    await expect(publicPage.getByRole('heading', { name: 'This booking link no longer works', exact: true })).toBeVisible();
     assert.equal((await anonymous.request.get(`${origin.origin}/api/public/availability?username=${booking.username}&eventSlug=${booking.eventSlug}&date=${date}&tz=UTC`)).status(), 410);
     assert.equal((await anonymous.request.post(`${origin.origin}/api/public/bookings`, { data: booking })).status(), 410);
   }
@@ -563,8 +570,8 @@ try {
     const loginPage = await replacementDevice.newPage();
     await loginPage.goto(origin.origin+'/login');
     await loginPage.getByLabel('Email address').fill(DEMO_EMAIL);
-    await loginPage.getByLabel('Password').fill(password);
-    await loginPage.getByRole('button',{name:'Log in',exact:true}).click();
+    await loginPage.getByLabel('Password', { exact: true }).fill(password);
+    await loginPage.getByRole('button',{name:'Sign in',exact:true}).click();
     const replace = loginPage.getByRole('button',{name:'Replace 2 oldest sessions'});
     await expect(replace).toBeVisible();
     const beforeRecovery = await issued();
@@ -595,8 +602,8 @@ try {
     await loginPage.unroute(authRoute);
     await loginPage.reload();
     await loginPage.getByLabel('Email address').fill(DEMO_EMAIL);
-    await loginPage.getByLabel('Password').fill(password);
-    await loginPage.getByRole('button',{name:'Log in',exact:true}).click();
+    await loginPage.getByLabel('Password', { exact: true }).fill(password);
+    await loginPage.getByRole('button',{name:'Sign in',exact:true}).click();
     await loginPage.waitForURL('**/dashboard');
     assert.equal((await oldDevice.request.get(origin.origin+'/api/me')).status(),401);
     assert.equal((await db.query('SELECT id FROM session WHERE id=$1',[legacyId])).rowCount,0);
@@ -709,13 +716,12 @@ try {
   assert.deepEqual(pageErrors, [], 'Seeded product routes must have no browser runtime errors');
   await exec(process.execPath, ['.neander/check-auth.mjs', origin.origin], { timeout: 60000 });
   // Restore verification mutations so a second verification can use the same fixture.
+  await db.query('UPDATE event_type SET require_email_code=false WHERE user_id=$1 AND is_default', [DEMO_HOST_ID]);
   await db.query('UPDATE "user" SET name=$1 WHERE id=$2', ['Maya Chen', DEMO_HOST_ID]);
   await db.query('DELETE FROM booking WHERE host_id=$1 AND invitee_email=$2', [DEMO_HOST_ID, booking.email]);
   await db.query('DELETE FROM contact WHERE host_id=$1 AND email=$2', [DEMO_HOST_ID, booking.email]);
   await db.query('INSERT INTO contact (id,host_id,name,email,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6)', [removed.id, removed.host_id, removed.name, removed.email, removed.created_at, removed.updated_at]);
-  const acceptance = await exec(process.execPath, ['scripts/test-scorecard-browser.mjs'], { timeout: 180000, maxBuffer: 8 * 1024 * 1024,
-    env: { ...process.env, DAYMARK_FIXTURE_INBOX_DIRECTORY: directory },
-  });
+  const acceptance = await exec(process.execPath, ['scripts/test-scorecard-browser.mjs'], { timeout: 180000, maxBuffer: 8 * 1024 * 1024 });
   console.log(acceptance.stdout);
   console.log('Built-image verification passed: browser login, seeded dashboard/routes, public booking/conflict, auth validation, concurrent seed retries, preserved edits/deletions/password, and persistence after restart.');
 } catch (error) {

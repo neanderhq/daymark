@@ -123,7 +123,7 @@ function Questions({ questions }: { questions: QuestionRecord[] }) {
         index < rows.length - 1 && { label: "Move down", onSelect: () => void move(index, 1) },
         { label: "Delete question", destructive: true, onSelect: () => setRemoving(question) },
       ]} />
-    </li>)}</ul> : <EmptyState icon={CircleHelp} title="No questions yet" description="Ask what the meeting is about, so you can prepare." />}
+    </li>)}</ul> : <EmptyState icon={<CircleHelp aria-hidden="true" />} title="No questions yet" description="Ask what the meeting is about, so you can prepare." />}
     {editing && <QuestionForm key={editing === "new" ? "new" : editing.id} question={editing === "new" ? undefined : editing} close={() => setEditing(undefined)} />}
     <Confirm open={!!removing} title="Delete this question?" description={`Guests will no longer be asked “${removing?.label}”. Answers you already have are kept.`} action="Delete question"
       onClose={() => setRemoving(undefined)} onConfirm={async () => { await send(`/api/questions/${removing!.id}`, "DELETE"); notify("Question deleted."); router.refresh(); }} />

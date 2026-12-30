@@ -37,6 +37,8 @@
 - Date-specific hours replace the weekly hours for that date, a date marked unavailable offers no times, and a slot overlapping a blocked range is never offered.
 - A booking plus its buffers must not overlap another active booking plus its buffers, and a slot inside the minimum-notice window is not offered. Re-check these rules on the server inside the booking transaction so a stale open page cannot create a booking that breaks them.
 - Validate one-off link details and 1–20 distinct future UTC proposed starts on the server. During redemption, lock and check the active link, recheck availability through `server/slots.ts` and existing double-booking protection, then create the booking and mark the link used in the same transaction. One-off bookings have no event type, remain in booking history/details, can be cancelled, and cannot be rescheduled; event-type-link bookings retain normal rescheduling.
+- Guests book at once by default. `event_type.require_email_code` makes one event type ask for a six-digit code first; one-off links never ask. Poll votes always ask for their own code.
+- Limit bookings without a code in `server/booking-limits.ts`: for each email address, host and the whole app, and for each sender when the sender is known. Read the sender only through `server/client-source.ts`. It uses the header Neander names in `TRUSTED_CLIENT_IP_HEADER`. Without that binding there is no limit for each sender, and the other limits stay.
 - Reject cancellation and rescheduling after a booking has started. Rescheduling locks and atomically updates the same booking row; inside the transaction, use the single `server/slots.ts` rules path and exclude the booking being moved.
 - Enforce per-host limits on the number of date-specific dates and blocked ranges.
 - `server/slots.ts` remains the single place that computes available times; date overrides, blocked ranges, buffers, minimum notice, booking horizon, start spacing, and meeting caps all live there, and no second slot calculation may be added. Booking and reschedule transactions recheck eligible event-type slots through this module after taking the host's shared event-row lock.
@@ -45,7 +47,7 @@
 
 ## UI and project rules
 
-- Reuse `Button`, `Input`, `ErrorField`, `Card`, `PageHeader`, and `EmptyState` from `app/components/ui.tsx` before introducing another one-off pattern.
+- Reuse the fields, `Button`, `Status` and `EmptyState` from `app/components/ui.tsx`, the headings from `app-shell.tsx` and the forms from `form-drawer.tsx` before introducing another one-off pattern.
 - Keep screens responsive, keyboard accessible, and visually consistent with the quiet neutral palette. Label inputs and connect validation messages to their fields.
 - Keep each change focused on the requested step. Do not add later scheduling workflows until they are requested.
 - Preserve the deployment contract, the public health route, and existing data. Scope all local Docker Compose commands with an explicit unique `-p` and `-f`; never remove the database volume during routine shutdown.

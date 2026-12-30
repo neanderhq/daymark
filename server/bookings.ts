@@ -342,6 +342,7 @@ async function writeBooking(input: NewBooking, publicChecks?: { proof?: BookingR
     // Nobody proved this address, so its emails come out of the daily allowance.
     let limitNotifications = !!publicChecks && !publicChecks.proof;
     let attendees = input.attendees;
+    let voters: string[] = [];
     if (input.pollId) {
       const [lockedPoll] = await transaction.select().from(poll).where(eq(poll.id, input.pollId)).for("update");
       if (!lockedPoll || lockedPoll.hostId !== input.hostId) throw new Error("Poll not found.");
@@ -358,6 +359,7 @@ async function writeBooking(input: NewBooking, publicChecks?: { proof?: BookingR
       // Read under the same poll lock as voting so finalization includes any
       // ballot accepted before it acquired the lock.
       const { ballots } = await getPollBallots(lockedPoll.id, transaction);
+      voters = ballots.flatMap(({ email }) => normalizeEmail(email) ?? []);
       const participants = new Map<string, Attendee>();
       for (const attendee of [...ballots, ...(attendees ?? [])]) {
         const name = normalizeUserName(attendee.name);
@@ -526,7 +528,7 @@ async function writeBooking(input: NewBooking, publicChecks?: { proof?: BookingR
       if (!usedLink) throw new BookingLinkAlreadyUsedError();
     }
 
-    const deliveryIds = await queueBookingEmails(transaction, id, "confirmed");
+    const deliveryIds = await queueBookingEmails(transaction, id, "confirmed", voters);
     return { kind: "created" as const, id, confirmationToken, deliveryIds };
     }));
     if (result.kind === "created") {

@@ -275,12 +275,24 @@ export function formatSpan(start: Date, end: Date, timezone: string): string {
   return plain(new Intl.DateTimeFormat("en-US", { ...dayAndTime, timeZone: timezone }).formatRange(start, end));
 }
 
+// Browsers and databases still list some cities under an old name. People look for today's.
+const renamed: Record<string, string> = {
+  Asmera: "Asmara", Calcutta: "Kolkata", Coral_Harbour: "Atikokan", Enderbury: "Kanton", Faeroe: "Faroe", Godthab: "Nuuk",
+  Katmandu: "Kathmandu", Kiev: "Kyiv", Ponape: "Pohnpei", Rangoon: "Yangon", Saigon: "Ho Chi Minh City", Truk: "Chuuk",
+};
+
+/** The city of a zone such as "Asia/Calcutta", as it is called today: "Kolkata". */
+export function zoneCity(timezone: string): string {
+  const city = timezone.split("/").at(-1)!;
+  return (renamed[city] ?? city).replaceAll("_", " ");
+}
+
 /** "Berlin time (GMT+1)" */
 export function zoneName(timezone: string, at = new Date()): string {
   const offset = new Intl.DateTimeFormat("en-US", { timeZone: timezone, timeZoneName: "shortOffset" })
     .formatToParts(at).find(part => part.type === "timeZoneName")?.value ?? timezone;
   if (!timezone.includes("/") || timezone.startsWith("Etc/")) return timezone === "UTC" ? "UTC" : offset;
-  return `${timezone.split("/").at(-1)!.replaceAll("_", " ")} time (${offset})`;
+  return `${zoneCity(timezone)} time (${offset})`;
 }
 
 /** A calendar day without a time, such as 2027-01-05. */

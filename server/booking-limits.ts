@@ -9,12 +9,7 @@ const namespace = "daymark.open-booking:";
 const shortMs = 10 * 60_000, dayMs = 24 * 60 * 60_000;
 const limits = { address: { short: 5, day: 15 }, sender: { short: 12, day: 60 }, host: { short: 25, day: 150 }, everyone: { short: 100, day: Infinity } };
 
-/** The network address the nearest proxy saw. What a visitor writes in front of it is not used. */
-export function bookingSender(request: Request) {
-  return request.headers.get("x-forwarded-for")?.split(",").at(-1)?.trim() || null;
-}
-
-/** Counts this booking, or answers false when there were too many. A booking that fails is rolled back with its count. */
+/** Counts this booking, or answers false when there were too many. Without a sender the other limits decide. A booking that fails is rolled back with its count. */
 export async function reserveOpenBooking(transaction: DbTransaction, { hostId, email, sender }: { hostId: string; email: string; sender: string | null }) {
   const secret = process.env.DAYMARK_APP_SECRET ?? "";
   // Only keyed hashes are stored, and only for a day.

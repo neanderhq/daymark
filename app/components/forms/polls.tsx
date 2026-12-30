@@ -55,7 +55,7 @@ export function Polls({ polls, timezone, origin }: { polls: PollRow[]; timezone:
           ]} /></td>
         </tr>)}</tbody>
       </table>
-      {!polls.length && <EmptyState icon={ChartColumn} title="No polls yet" description="Offer a few times and send one link to everybody. You see who can come when." />}
+      {!polls.length && <EmptyState icon={<ChartColumn aria-hidden="true" />} title="No polls yet" description="Offer a few times and send one link to everybody. You see who can come when." />}
     </div>
     <Pages page={at} pageSize={pageSize} total={polls.length} onPage={setPage} />
     <DeletePoll poll={removing} onClose={() => setRemoving(undefined)} after={() => router.refresh()} />

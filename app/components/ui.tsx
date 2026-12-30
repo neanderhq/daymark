@@ -1,6 +1,6 @@
 "use client";
 
-import { Check, ChevronsUpDown, Inbox, type LucideIcon } from "lucide-react";
+import { Check, ChevronsUpDown, Inbox } from "lucide-react";
 import { useId, useMemo, useRef, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type TextareaHTMLAttributes } from "react";
 import { Alert, AlertDescription } from "../../components/ui/alert";
 import { Badge } from "../../components/ui/badge";
@@ -121,9 +121,9 @@ export function Status({ tone, children }: { tone: Tone; children: ReactNode }) 
   return <Badge variant="secondary" data-status-badge={tone === "neutral" ? "" : tone}><i data-dot="" aria-hidden />{children}</Badge>;
 }
 
-export function EmptyState({ title, description, icon: Icon = Inbox, children }: { title: string; description: string; icon?: LucideIcon; children?: ReactNode }) {
+export function EmptyState({ title, description, icon = <Inbox aria-hidden />, children }: { title: string; description: string; icon?: ReactNode; children?: ReactNode }) {
   return <div data-empty="">
-    <Icon aria-hidden />
+    {icon}
     <h3>{title}</h3>
     <p>{description}</p>
     {children}

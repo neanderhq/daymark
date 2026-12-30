@@ -20,8 +20,17 @@ class DeploymentExamplesTests(unittest.TestCase):
         requirements = {item['name']: item for item in metadata['environment']}
         self.assertEqual(metadata['contract_version'], 2)
         self.assertEqual(metadata['managed_services'], {'web': ['auth', 'storage', 'email', 'scheduling']})
-        self.assertEqual(set(requirements), {'DATABASE_URL', 'DAYMARK_APP_URL', 'DAYMARK_APP_SECRET', 'DAYMARK_REMINDER_FUNCTION_ARN'})
+        self.assertEqual(set(requirements), {'DATABASE_URL', 'DAYMARK_APP_URL', 'DAYMARK_APP_SECRET', 'DAYMARK_REMINDER_FUNCTION_ARN', 'TRUSTED_CLIENT_IP_HEADER'})
+        # Neander fills this only where its load balancer sets the header; it must stay optional.
+        self.assertEqual(requirements.pop('TRUSTED_CLIENT_IP_HEADER'), {
+            'service': 'web', 'name': 'TRUSTED_CLIENT_IP_HEADER', 'required': False,
+            'source': 'provisioned', 'provider': 'Neander', 'binding': 'client_ip_header',
+        })
         self.assertTrue(all(item['required'] for item in requirements.values()))
+        # The first release that accepts the client address binding.
+        release = lambda value: tuple(int(part) for part in value.split('.'))
+        minimum = yaml.safe_load((ROOT / '.neander/template.yaml').read_text())['minimum_neander_release']
+        self.assertGreaterEqual(release(minimum), release('2026.12.1797191902'))
         self.assertEqual(requirements['DATABASE_URL']['provider'], 'Neon')
         self.assertEqual(requirements['DAYMARK_APP_URL']['binding'], 'public_origin')
         self.assertEqual(requirements['DAYMARK_REMINDER_FUNCTION_ARN']['binding'], 'function_arn')

@@ -394,7 +394,7 @@ export async function POST(request: Request) {
     if (!session) return Response.json({ error: "Too many recent sign-ins. Try again shortly." }, { status: 429 });
     if (session.kind === "signed-out") return Response.json({ error: "This device signed out. Sign in again." }, { status: 401 });
     if (session.kind === "stale-exchange") return Response.json(deviceId
-      ? { code: "DEVICE_RECOVERY_UNUSABLE", error: "This device confirmation expired. Log in again." }
+      ? { code: "DEVICE_RECOVERY_UNUSABLE", error: "This device confirmation expired. Sign in again." }
       : { error: "This sign-in was replaced. Use your current session." },
     { status: 401 });
     if (session.kind === "device-limit") {

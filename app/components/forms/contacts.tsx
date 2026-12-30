@@ -68,8 +68,8 @@ export function Contacts({ contacts, timezone }: { contacts: ContactRecord[]; ti
           <td data-menu=""><RowMenu name={contact.name} actions={[{ label: "Open", href: `/dashboard/contacts/${contact.id}` }, { label: "Edit", onSelect: () => setEditing(contact) }, { label: "Delete contact", destructive: true, onSelect: () => setRemoving(contact) }]} /></td>
         </tr>)}</tbody>
       </table>
-      {!found.length && (contacts.length ? <EmptyState icon={SearchX} title="Nobody matches" description="Try another name or email address."><Button type="button" variant="secondary" onClick={() => setQuery("")}>Clear search</Button></EmptyState>
-        : <EmptyState icon={Users} title="No contacts yet" description="Guests show up here once they book. You can also add people yourself." />)}
+      {!found.length && (contacts.length ? <EmptyState icon={<SearchX aria-hidden="true" />} title="Nobody matches" description="Try another name or email address."><Button type="button" variant="secondary" onClick={() => setQuery("")}>Clear search</Button></EmptyState>
+        : <EmptyState icon={<Users aria-hidden="true" />} title="No contacts yet" description="Guests show up here once they book. You can also add people yourself." />)}
     </div>
     <Pages page={at} pageSize={pageSize} total={found.length} onPage={setPage} />
     {(creating || editing) && <ContactForm key={editing?.id ?? "new"} contact={editing} close={() => { setEditing(undefined); if (creating) window.history.replaceState(null, "", "/dashboard/contacts"); }} />}

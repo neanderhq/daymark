@@ -1,4 +1,4 @@
-import { bookingSender } from "../../../../../server/booking-limits";
+import { trustedClientSource } from "../../../../../server/client-source";
 import { bookingEmailConfigured } from "../../../../../server/booking-email";
 import { calendarErrorResponse } from "../../../../../server/google-calendar";
 import {
@@ -114,7 +114,7 @@ export async function POST(request: Request, context: RouteContext) {
       inviteeEmail: validated.value.inviteeEmail,
       inviteeTimezone,
       answers: validated.value.answers,
-    }, { verificationCode: body.verificationCode, resendCode: body.resendCode === true, sender: bookingSender(request) });
+    }, { verificationCode: body.verificationCode, resendCode: body.resendCode === true, sender: trustedClientSource(request.headers) });
   } catch (error) {
     const calendarUnavailable = calendarErrorResponse(error);
     if (calendarUnavailable) return calendarUnavailable;

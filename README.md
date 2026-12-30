@@ -11,7 +11,7 @@ The demo runs in your browser. You can book a time, move it and see the original
 ## Get your own booking link
 
 1. Open [Neander Meeting Booking](https://app.neander.ai/starter-templates/calendly), sign in to Neander and choose **Use this Template**. Neander sets up the app for you.
-2. Once the app is live, create a host account. You get a booking page with weekday hours. Change the meeting length and the hours guests can book.
+2. Once the app is live, create a host account. You get an event type with weekday hours. Set the meeting length and the hours guests can book, then open it for booking.
 3. Open your public link in a private window. Book a test call and check the time in your dashboard before sharing the link.
 
 Of 32 launches from December 1 to 21, 2026, [18 went live in under 10 minutes](https://neander.ai/templates/calendly-clone#timing), two took longer and 12 failed. Allow extra time to set up your host profile and test your link.
@@ -20,7 +20,7 @@ Of 32 launches from December 1 to 21, 2026, [18 went live in under 10 minutes](h
 
 ## What hosts and guests can do
 
-- Create reusable booking pages, one-off links and meeting polls. Each host has a private contact list and can upload a profile photo in Settings.
+- Create event types, one-off links and meeting polls. An event type can ask guests to confirm their email address with a code. Each host has a private contact list and can upload a profile photo in Settings.
 - Set availability, add buffers between calls and cap how many meetings guests can book.
 - Send confirmation and change emails. Neander Meeting Booking schedules a reminder five minutes before the meeting when the guest books far enough ahead.
 - Download a calendar file from the receipt. Google Calendar sync requires a separate OAuth setup.
@@ -28,7 +28,7 @@ Of 32 launches from December 1 to 21, 2026, [18 went live in under 10 minutes](h
 <details>
 <summary>See the host dashboard and guest receipt</summary>
 
-![The host edits the first of three booking pages.](docs/screenshots/daymark-host-booking-pages.png)
+![The host sees three event types with their length, place and status.](docs/screenshots/daymark-host-booking-pages.png)
 
 ![The guest receipt shows a rescheduled appointment and controls for changing the booking.](docs/screenshots/daymark-guest-receipt.png)
 

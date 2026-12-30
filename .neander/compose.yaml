@@ -53,6 +53,12 @@ x-neander:
       provider: Neander
       binding: function_arn
       resource: booking-reminder
+    - service: web
+      name: TRUSTED_CLIENT_IP_HEADER
+      required: false
+      source: provisioned
+      provider: Neander
+      binding: client_ip_header
   probes:
     - path: /api/health
       success_status_range: 2xx
