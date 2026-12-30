@@ -18,10 +18,11 @@ test('credential forms require client readiness and use POST', async () => {
   const [readiness, signup, login] = source.split(/export function (?:SignupForm|LoginForm)\(\)/);
   assert.match(readiness, /const \[ready, setReady\] = useState\(false\)/);
   assert.match(readiness, /useEffect\(\(\) => setReady\(true\), \[\]\)/);
+  assert.match(login, /const busy = !ready \|\| pending;/);
   for (const form of [signup, login]) {
     assert.match(form, /const ready = useClientReady\(\)/);
     assert.match(form, /<form\b[^>]*\bmethod="post"[^>]*\bonSubmit=\{submit\}/);
-    assert.match(form, /<Button\b[^>]*\btype="submit"[^>]*\bdisabled=\{!ready \|\| pending\}/);
+    assert.match(form, /<button\b[^>]*\btype="submit"[^>]*\bdisabled=\{(?:!ready \|\| pending|busy)\}/);
   }
 });
 
@@ -123,9 +124,10 @@ test('Scheduler failures log safe reminder diagnostics and a later attempt can s
   const { setDb } = await import(databaseModule);
   const record = {
     status: 'active', history: [], startsAt: new Date('2030-03-02T12:00:00Z'),
-    recipient: 'casey@example.invalid', token: 'fictional-booking-token', eventTitle: 'Fixture meeting',
+    recipient: 'casey@example.invalid', token: 'fictional-booking-token', pollTitle: null, oneOffTitle: null, eventTitle: 'Fixture meeting',
+    timezone: 'Asia/Kolkata', hostName: 'Fixture host', oneOffLocation: null, eventLocation: 'Room 2',
   };
-  const selection = { from: () => selection, leftJoin: () => selection, where: () => selection, for: () => [record] };
+  const selection = { from: () => selection, innerJoin: () => selection, leftJoin: () => selection, where: () => selection, for: () => [record] };
   let stored;
   const transaction = {
     select: fields => Object.hasOwn(fields, 'installedRevision')
@@ -253,12 +255,12 @@ test('availability and booking writes honor elapsed meeting time across a clock 
     ['./google-calendar', calendar],
     ['./auth', moduleUrl('export const getAuth = () => { throw new Error("Public availability does not need a session"); };')],
     ['./booking-email', moduleUrl(`
-      export const queueBookingEmail = () => null;
-      export const deliverBookingEmail = () => {};
+      export const queueBookingEmails = () => [];
+      export const deliverBookingEmails = () => {};
       export const bookingEmailConfigured = () => false;
       export const sendBookingVerificationEmail = () => { throw new Error("Email is unconfigured"); };
     `)],
-    ['./booking-reminders', moduleUrl('export const reconcileBookingReminder = () => {};')],
+    ['./booking-reminders', moduleUrl('export const reconcileSavedBookingReminder = () => {};')],
     ['./contacts', moduleUrl('export const upsertBookingContact = () => {};')],
   ]);
   const hooks = registerHooks({
@@ -665,11 +667,17 @@ test('reminder handler uses bound origin and sender, not event-supplied URLs', a
   assert.match(Html.Data, /Plan &amp; review &lt;studio&gt; 🗓️/);
   assert.doesNotMatch(Html.Data, /<studio>/);
   for (const body of [Text, Html]) {
-    assert.ok(body.Data.includes('January 1, 2030 at 10:00:00 AM UTC'));
+    // An event scheduled before the reader's time zone was sent along.
+    assert.ok(body.Data.includes('Tue, Jan 1, 2030, 10:00 AM (UTC)'));
     assert.ok(body.Data.includes(link));
     assert.ok(!body.Data.includes('untrusted.example.invalid'));
   }
   assert.ok(Html.Data.includes('href="' + link + '"'));
+  const detailed = reminderEmail({ ...event, timezone: 'Asia/Kolkata', hostName: 'Maya <Chen>', location: 'https://meet.example.invalid/a' }, env).Content.Simple.Body;
+  assert.match(detailed.Text.Data, /Starts: Tue, Jan 1, 2030, 3:30 PM \(India Standard Time, Asia\/Kolkata\)/);
+  assert.match(detailed.Text.Data, /With: Maya <Chen>\nWhere: https:\/\/meet/);
+  assert.match(detailed.Html.Data, /Maya &lt;Chen&gt;/);
+  assert.ok(detailed.Html.Data.includes('href="https://meet.example.invalid/a"'));
   assert.throws(()=>reminderEmail({...event,token:'../other-user'},env),/Invalid booking/);
 });
 

@@ -1,14 +1,16 @@
-import { and, count, desc, eq, lte } from "drizzle-orm";
+import { and, asc, count, desc, eq, inArray, lte } from "drizzle-orm";
 import { SESv2Client, SendEmailCommand } from "@aws-sdk/client-sesv2";
-import { bookingEmailHtml } from "../lambda/email-layout.mjs";
+import { emailHtml, emailText, meetingTime } from "../lambda/email-layout.mjs";
 import { reminderReservationId, reserveBookingNotifications } from "./booking-notification-budget";
 import { pendingReminderTime, reminderConfigured } from "./booking-reminders";
 import { getDb, type DbTransaction } from "./db";
 import { providerEndpoint } from "./provider-endpoints";
-import { booking, bookingEmail, bookingLink, eventType, poll } from "./schema";
-import { formatInstant } from "./timezone";
+import { calendarFile } from "./calendar-file";
+import { meetingFields, meetingLocation, meetingTitle } from "./meeting-details";
+import { booking, bookingAnswer, bookingAttendee, bookingEmail, bookingLink, eventType, poll, pollVote, user, type BookingEmailAudience } from "./schema";
 
 const sendLabels = { confirmed: "Booking confirmed", rescheduled: "Booking rescheduled", cancelled: "Booking cancelled" };
+const hostLabels = { confirmed: "New booking", rescheduled: "Booking moved", cancelled: "Booking cancelled" };
 
 export function bookingEmailConfigured(): boolean {
   return Boolean(process.env.AWS_REGION && process.env.NEANDER_EMAIL_FROM && process.env.AWS_SES_CONFIGURATION_SET && process.env.DAYMARK_APP_URL);
@@ -19,7 +21,17 @@ function bookingMailClient() {
   return new SESv2Client({ region: process.env.AWS_REGION, maxAttempts: 1, ...(endpoint ? { endpoint } : {}) });
 }
 
-export async function sendBookingVerificationEmail(recipient: string, code: string) {
+export function sendBookingVerificationEmail(recipient: string, code: string) {
+  return sendSecurityEmail(recipient, "Verify your email for Neander Meeting Booking", {
+    text: [
+      "Neander Meeting Booking booking code: " + code,
+      "Enter this code on the booking page within 10 minutes to finish booking.",
+      "If you did not request this code, you can ignore this message.",
+    ].join("\n"),
+  });
+}
+
+export async function sendSecurityEmail(recipient: string, subject: string, { text, html }: { text: string; html?: string }) {
   const client = bookingMailClient();
   try {
     const sent = await client.send(new SendEmailCommand({
@@ -27,12 +39,8 @@ export async function sendBookingVerificationEmail(recipient: string, code: stri
       ConfigurationSetName: process.env.AWS_SES_CONFIGURATION_SET,
       Destination: { ToAddresses: [recipient] },
       Content: { Simple: {
-        Subject: { Data: "Verify your email for Neander Meeting Booking" },
-        Body: { Text: { Data: [
-          "Neander Meeting Booking booking code: " + code,
-          "Enter this code on the booking page within 10 minutes to finish booking.",
-          "If you did not request this code, you can ignore this message.",
-        ].join("\n") } },
+        Subject: { Data: subject, Charset: "UTF-8" },
+        Body: { Text: { Data: text, Charset: "UTF-8" }, ...(html ? { Html: { Data: html, Charset: "UTF-8" } } : {}) },
       } },
     }), { abortSignal: AbortSignal.timeout(10_000) });
     return sent.MessageId ? "accepted" : "unknown";
@@ -46,47 +54,112 @@ export async function sendBookingVerificationEmail(recipient: string, code: stri
   }
 }
 
-export async function queueBookingEmail(transaction: DbTransaction, bookingId: string, kind: keyof typeof sendLabels) {
+type EmailRecipient = {
+  audience: BookingEmailAudience; email: string; timezone: string; counterpart: string;
+};
+
+/** Queues one message for everybody in the meeting: the guest, the host and a poll's other attendees. */
+export async function queueBookingEmails(transaction: DbTransaction, bookingId: string, kind: keyof typeof sendLabels) {
   const [record] = await transaction.select({
-    recipient: booking.inviteeEmail, timezone: booking.inviteeTimezone, start: booking.startUtc, end: booking.endUtc,
+    recipient: booking.inviteeEmail, guestName: booking.inviteeName, timezone: booking.inviteeTimezone,
+    start: booking.startUtc, end: booking.endUtc, updatedAt: booking.updatedAt,
     hostId: booking.hostId, limitNotifications: booking.limitNotifications,
-    token: booking.confirmationToken, history: booking.rescheduleHistory, title: eventType.name,
-    pollTitle: poll.title, pollToken: poll.token, oneOffTitle: bookingLink.meetingName,
-  }).from(booking).leftJoin(eventType, eq(booking.eventTypeId, eventType.id))
+    token: booking.confirmationToken, history: booking.rescheduleHistory,
+    actor: booking.cancellationActor, reason: booking.cancellationReason,
+    pollId: booking.pollId, pollToken: poll.token, ...meetingFields,
+    hostName: user.name, hostEmail: user.email, hostTimezone: user.timezone, hostWantsEmail: user.bookingEmails,
+  }).from(booking).innerJoin(user, eq(booking.hostId, user.id))
+    .leftJoin(eventType, eq(booking.eventTypeId, eventType.id))
     .leftJoin(bookingLink, eq(booking.bookingLinkId, bookingLink.id))
     .leftJoin(poll, eq(booking.pollId, poll.id)).where(eq(booking.id, bookingId));
-  const id = crypto.randomUUID();
-  const title = record.pollTitle ?? record.oneOffTitle ?? record.title ?? "Meeting";
+  const attendees = await transaction.select({ name: bookingAttendee.name, email: bookingAttendee.email, timezone: bookingAttendee.timezone })
+    .from(bookingAttendee).where(eq(bookingAttendee.bookingId, bookingId)).orderBy(asc(bookingAttendee.position));
+  // Only a vote proves an attendee's mailbox. Addresses the host typed in share the unverified allowance.
+  const voters = new Set(attendees.length && record.pollId ? (await transaction.select({ email: pollVote.email }).from(pollVote)
+    .where(and(eq(pollVote.pollId, record.pollId), inArray(pollVote.email, attendees.map(({ email }) => email))))).map(({ email }) => email) : []);
+  const answers = kind === "confirmed" ? await transaction.select({ label: bookingAnswer.questionLabel, value: bookingAnswer.answer })
+    .from(bookingAnswer).where(eq(bookingAnswer.bookingId, bookingId)).orderBy(asc(bookingAnswer.position)) : [];
+
+  const hostEmail = record.hostEmail.toLowerCase();
+  const recipients: EmailRecipient[] = [
+    { audience: "guest", email: record.recipient, timezone: record.timezone, counterpart: record.hostName },
+    ...attendees.map(({ email, timezone }): EmailRecipient => ({
+      audience: voters.has(email) || email === hostEmail ? "voter" : "added",
+      email, timezone: timezone ?? record.hostTimezone, counterpart: record.hostName,
+    })),
+  ];
+  if (record.hostWantsEmail && !recipients.some(({ email }) => email === hostEmail)) {
+    recipients.push({ audience: "host", email: hostEmail, timezone: record.hostTimezone, counterpart: record.guestName });
+  }
+
+  const title = meetingTitle(record);
+  const location = meetingLocation(record);
   const origin = process.env.DAYMARK_APP_URL;
-  const recipientPath = record.pollToken ? "/polls/" + record.pollToken : "/booking/" + record.token;
-  const receipt = origin ? new URL(recipientPath, origin).href : null;
-  const action = receipt ? { label: record.pollToken ? "View poll result" : "Open your current booking receipt", url: receipt } : null;
-  const heading = sendLabels[kind];
-  const starts = formatInstant(record.start, record.timezone);
-  const ends = formatInstant(record.end, record.timezone);
   const revision = record.history.length + (kind === "cancelled" ? 1 : 0);
+  const others = attendees.length === 0 ? "" : attendees.length === 1 ? " and 1 other" : ` and ${attendees.length} others`;
+  const before = kind === "rescheduled" ? record.history.at(-1) : undefined;
   await transaction.update(bookingEmail).set({ status: "superseded" }).where(and(eq(bookingEmail.bookingId, bookingId), eq(bookingEmail.status, "pending")));
   const emailConfigured = bookingEmailConfigured();
-  const scheduledFor = kind !== "cancelled" && reminderConfigured() ? pendingReminderTime(record.start) : null;
-  const allowed = !record.limitNotifications || await reserveBookingNotifications(transaction, record, [
-    ...(emailConfigured ? [{ id }] : []),
-    ...(scheduledFor ? [{ id: reminderReservationId(id), scheduledFor }] : []),
-  ]);
-  await transaction.insert(bookingEmail).values({
-    id, bookingId, kind, revision, recipient: record.recipient,
-    status: !allowed ? "limited" : emailConfigured ? "pending" : "unconfigured", sender: process.env.NEANDER_EMAIL_FROM,
-    subject: heading + ": " + title.replace(/[\r\n]+/g, " "),
-    message: [heading + ". " + title,
-      "Starts: " + starts,
-      "Ends: " + ends,
-      action ? action.label + ": " + action.url : "",
-    ].join("\n"),
-    htmlMessage: bookingEmailHtml({ heading, title, starts, ends, action }),
-  });
-  return id;
+  const ids: string[] = [];
+
+  for (const recipient of recipients) {
+    const id = crypto.randomUUID();
+    const forHost = recipient.audience === "host";
+    const heading = forHost ? hostLabels[kind] : sendLabels[kind];
+    const [path, label] = forHost ? ["/dashboard/bookings/" + bookingId, "Open the booking"]
+      : record.pollToken ? ["/polls/" + record.pollToken, "View poll result"]
+        : ["/booking/" + record.token, kind === "cancelled" ? "Open your booking" : "View, change or cancel your booking"];
+    const cancelledBy = record.actor === "host" ? record.hostName : record.guestName;
+    const message = {
+      heading, title,
+      rows: [
+        { label: "When", value: meetingTime(record.start, record.end, recipient.timezone) },
+        ...(before ? [{ label: "Before", value: meetingTime(new Date(before.startUtc), new Date(before.endUtc), recipient.timezone) }] : []),
+        { label: "With", value: forHost ? `${record.guestName} (${record.recipient})${others}` : recipient.counterpart },
+        ...(kind === "cancelled" ? [] : [{ label: "Where", value: location ?? (forHost ? "No place set" : `Not set yet. ${record.hostName} will let you know.`) }]),
+        ...(kind === "cancelled" ? [{ label: "Cancelled by", value: cancelledBy }] : []),
+        ...(kind === "cancelled" && record.reason ? [{ label: "Reason", value: record.reason }] : []),
+        ...(forHost ? answers : []),
+      ],
+      action: origin ? { label, url: new URL(path, origin).href } : null,
+    };
+    // Only the guest gets a reminder, so only the guest's message reserves one.
+    const scheduledFor = recipient.audience === "guest" && kind !== "cancelled" && reminderConfigured() ? pendingReminderTime(record.start) : null;
+    const allowed = !isLimited(recipient.audience, record.limitNotifications) || await reserveBookingNotifications(
+      transaction, { hostId: record.hostId, recipient: recipient.email }, [
+        ...(emailConfigured ? [{ id }] : []),
+        ...(scheduledFor ? [{ id: reminderReservationId(id), scheduledFor }] : []),
+      ],
+    );
+    await transaction.insert(bookingEmail).values({
+      id, bookingId, kind, revision, audience: recipient.audience, recipient: recipient.email,
+      status: !allowed ? "limited" : emailConfigured ? "pending" : "unconfigured", sender: process.env.NEANDER_EMAIL_FROM,
+      subject: heading + ": " + (title + (forHost ? " with " + record.guestName : "")).replace(/[\r\n]+/g, " "),
+      message: emailText(message), htmlMessage: emailHtml(message),
+      calendarFile: kind === "cancelled" ? null : calendarFile({
+        id: bookingId, start: record.start, end: record.end, stamp: record.updatedAt, revision,
+        name: forHost ? `${title} with ${record.guestName}` : title, location,
+      }),
+    });
+    ids.push(id);
+  }
+  return ids;
 }
 
-export async function deliverBookingEmail(id: string) {
+function isLimited(audience: BookingEmailAudience, guestLimited: boolean) {
+  return audience === "added" || (audience === "guest" && guestLimited);
+}
+
+/** The booking is already saved, so a failed message must never fail the request. */
+export async function deliverBookingEmails(ids: string[]) {
+  for (let index = 0; index < ids.length; index += 10) {
+    await Promise.all(ids.slice(index, index + 10).map((id) => deliverBookingEmail(id).catch(() => {
+      console.error("Booking email could not be processed", { id });
+    })));
+  }
+}
+
+async function deliverBookingEmail(id: string) {
   if (!bookingEmailConfigured()) return;
   const database = getDb();
   const now = new Date();
@@ -99,7 +172,8 @@ export async function deliverBookingEmail(id: string) {
       .where(and(eq(bookingEmail.id, id), eq(bookingEmail.status, "pending"), lte(bookingEmail.nextAttemptAt, now)))
       .for("update", { of: bookingEmail });
     if (!candidate?.email.sender) return;
-    const { email, hostId, limitNotifications } = candidate;
+    const { email, hostId } = candidate;
+    const limitNotifications = isLimited(email.audience, candidate.limitNotifications);
     // Refresh a delayed first attempt and charge every explicit provider retry separately.
     const allowed = !limitNotifications || await reserveBookingNotifications(
       transaction, { hostId, recipient: email.recipient }, [{ id: email.firstAttemptAt ? crypto.randomUUID() : id }],
@@ -119,8 +193,11 @@ export async function deliverBookingEmail(id: string) {
         Text: { Data: record.message, Charset: "UTF-8" },
         // Pre-migration rows retain the original send payload, including any retry.
         ...(record.htmlMessage === null ? {} : { Html: { Data: record.htmlMessage, Charset: "UTF-8" } }),
-      } } },
-    }));
+      }, ...(record.calendarFile === null ? {} : { Attachments: [{
+        FileName: "meeting.ics", ContentType: "text/calendar; charset=utf-8", ContentDisposition: "ATTACHMENT" as const,
+        ContentTransferEncoding: "BASE64" as const, RawContent: Buffer.from(record.calendarFile),
+      }] }) } },
+    }), { abortSignal: AbortSignal.timeout(10_000) });
     if (result.MessageId) await database.update(bookingEmail).set({ status: "accepted" }).where(eq(bookingEmail.id, id));
   } catch (error) {
     const status = (error as { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode;
@@ -134,8 +211,15 @@ export async function deliverBookingEmail(id: string) {
 
 export async function bookingEmailStatus(bookingId: string) {
   const [latest] = await getDb().select({ status: bookingEmail.status }).from(bookingEmail)
-    .where(eq(bookingEmail.bookingId, bookingId)).orderBy(desc(bookingEmail.revision)).limit(1);
+    .where(and(eq(bookingEmail.bookingId, bookingId), eq(bookingEmail.audience, "guest"))).orderBy(desc(bookingEmail.revision)).limit(1);
   return latest?.status;
+}
+
+/** Who the latest message went to and how that ended, for the host. */
+export async function bookingEmailDelivery(bookingId: string) {
+  const rows = await getDb().select({ audience: bookingEmail.audience, recipient: bookingEmail.recipient, status: bookingEmail.status, revision: bookingEmail.revision })
+    .from(bookingEmail).where(eq(bookingEmail.bookingId, bookingId)).orderBy(desc(bookingEmail.revision), asc(bookingEmail.recipient));
+  return rows.filter(({ revision }) => revision === rows[0].revision);
 }
 
 export async function pendingBookingEmails(hostId: string) {
@@ -148,6 +232,6 @@ export async function retryBookingEmails(hostId: string) {
   const rows = await getDb().select({ id: bookingEmail.id }).from(bookingEmail).innerJoin(booking, eq(bookingEmail.bookingId, booking.id))
     .where(and(eq(booking.hostId, hostId), eq(bookingEmail.status, "pending"), lte(bookingEmail.nextAttemptAt, new Date())))
     .orderBy(bookingEmail.nextAttemptAt).limit(5);
-  await Promise.all(rows.map(({ id }) => deliverBookingEmail(id)));
+  await deliverBookingEmails(rows.map(({ id }) => id));
   return rows.length;
 }

@@ -772,7 +772,7 @@ try {
     await tabTo(guest, download);
     const downloading = guest.waitForEvent('download');
     await guest.keyboard.press('Enter');
-    assert.equal((await downloading).suggestedFilename(), 'daymark.ics');
+    assert.equal((await downloading).suggestedFilename(), 'meeting.ics');
     await fit(guest, 'calendar download receipt');
     await capture(guest, 'receipt-download-phone');
     await data(await visitor.post(`/api/public/bookings/${emailed.confirmationToken}/cancel`, { data: {} }));

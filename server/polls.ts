@@ -58,6 +58,7 @@ export type PollVoteInput = {
   name: string;
   email: string;
   optionIds: string[];
+  timezone: string | null;
 };
 
 const hostPollFields = {
@@ -322,7 +323,8 @@ async function getOptionIdsByVote(voteIds: string[]) {
 export function validateVoteInput(body: unknown): Validated<PollVoteInput> {
   if (!isRecord(body)) return { ok: false, error: invalidPollDetailsMessage };
   const expectedKeys = ["name", "email", "optionIds"];
-  const keys = Object.keys(body);
+  // Pages opened before an update do not send the voter's time zone.
+  const keys = Object.keys(body).filter((key) => key !== "timezone");
   if (
     keys.length !== expectedKeys.length ||
     expectedKeys.some((key) => !Object.hasOwn(body, key))
@@ -334,6 +336,7 @@ export function validateVoteInput(body: unknown): Validated<PollVoteInput> {
   if (name === null) return { ok: false, error: "Enter your name." };
   const email = normalizeEmail(body.email);
   if (email === null) return { ok: false, error: invalidEmailMessage };
+  if (body.timezone !== undefined && !isIanaTimezone(body.timezone)) return { ok: false, error: invalidPollDetailsMessage };
   if (!Array.isArray(body.optionIds) || body.optionIds.length < 1 || body.optionIds.length > 40) {
     return { ok: false, error: invalidPollDetailsMessage };
   }
@@ -347,7 +350,7 @@ export function validateVoteInput(body: unknown): Validated<PollVoteInput> {
     seen.add(optionId);
     optionIds.push(optionId);
   }
-  return { ok: true, value: { name, email, optionIds } };
+  return { ok: true, value: { name, email, optionIds, timezone: body.timezone ?? null } };
 }
 
 export async function submitPollVote(token: string, body: unknown): Promise<{ status: number; error?: string }> {
@@ -390,7 +393,7 @@ export async function submitPollVote(token: string, body: unknown): Promise<{ st
 
     const voteId = crypto.randomUUID();
     const [inserted] = await transaction.insert(pollVote).values({
-      id: voteId, pollId: record.id, name: ballot.name, email: ballot.email,
+      id: voteId, pollId: record.id, name: ballot.name, email: ballot.email, timezone: ballot.timezone,
     }).onConflictDoNothing({ target: [pollVote.pollId, pollVote.email] }).returning({ id: pollVote.id });
     await usePollVoteProof(transaction, proof.id);
     if (!inserted) return { status: 409, error: alreadyVotedMessage };

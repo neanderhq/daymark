@@ -28,6 +28,7 @@ export async function GET(_request: Request, context: RouteContext) {
     booking: publicPoll.booking
       ? {
           startUtc: publicPoll.booking.startUtc.toISOString(),
+          status: publicPoll.booking.status,
         }
       : null,
   });

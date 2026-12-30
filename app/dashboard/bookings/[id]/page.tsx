@@ -8,9 +8,21 @@ import { BookingActions } from "../../../components/booking-confirmation-actions
 import { Card, PageHeader } from "../../../components/ui";
 import { getAuth } from "../../../../server/auth";
 import { getDb } from "../../../../server/db";
-import { booking, bookingAnswer, bookingAttendee, bookingLink, eventType, user } from "../../../../server/schema";
+import { booking, bookingAnswer, bookingAttendee, bookingLink, eventType, poll, user } from "../../../../server/schema";
+import { bookingEmailDelivery } from "../../../../server/booking-email";
+import { meetingFields, meetingLocation } from "../../../../server/meeting-details";
 import { getAvailabilityRules } from "../../../../server/slots";
 import { formatInstant } from "../../../../server/timezone";
+
+const deliveryLabels = {
+  accepted: "Sent",
+  pending: "Waiting to be sent",
+  failed: "Not sent. Tell them yourself.",
+  unknown: "May not have arrived",
+  unconfigured: "Not sent. Email is not set up.",
+  limited: "Not sent. Too many emails today.",
+  superseded: "Replaced by a newer one",
+};
 
 export default async function BookingDetailsPage({
   params,
@@ -45,7 +57,7 @@ export default async function BookingDetailsPage({
       bookingLinkKind: bookingLink.kind,
       meetingName: bookingLink.meetingName,
       meetingDescription: bookingLink.description,
-      meetingLocation: bookingLink.location,
+      ...meetingFields,
       meetingDurationMinutes: bookingLink.durationMinutes,
       eventName: eventType.name,
       eventSlug: eventType.slug,
@@ -56,6 +68,7 @@ export default async function BookingDetailsPage({
     .leftJoin(eventType, eq(booking.eventTypeId, eventType.id))
     .innerJoin(user, eq(booking.hostId, user.id))
     .leftJoin(bookingLink, eq(booking.bookingLinkId, bookingLink.id))
+    .leftJoin(poll, eq(booking.pollId, poll.id))
     .where(and(eq(booking.id, id), eq(booking.hostId, session.user.id)))
     .limit(1);
   const answers = bookingDetails
@@ -85,6 +98,7 @@ export default async function BookingDetailsPage({
         .where(eq(bookingAttendee.bookingId, bookingDetails.id))
         .orderBy(asc(bookingAttendee.position))
     : [];
+  const delivery = bookingDetails ? await bookingEmailDelivery(bookingDetails.id) : [];
   const hostTimezone = profile?.timezone ?? session.user.timezone;
   const rules = await getAvailabilityRules(session.user.id);
   const hasStarted = bookingDetails ? bookingDetails.startUtc.getTime() <= Date.now() : true;
@@ -122,18 +136,16 @@ export default async function BookingDetailsPage({
                     {bookingDetails.meetingDescription}
                   </p>
                 )}
-                {isOneOffBooking && bookingDetails.meetingLocation && (
-                  <p>
-                    <span className="field-label">Location</span>
-                    {bookingDetails.meetingLocation}
-                  </p>
-                )}
+                <p>
+                  <span className="field-label">Where</span>
+                  {meetingLocation(bookingDetails) ?? "No place set"}
+                </p>
               </div>
               {bookingDetails.status === "cancelled" && <div className="booking-details">
                 {bookingDetails.cancellationActor && (
                   <p>
                     <span className="field-label">Cancelled by</span>
-                    {bookingDetails.cancellationActor === "host" ? "You" : "Invitee"}
+                    {bookingDetails.cancellationActor === "host" ? "You" : bookingDetails.inviteeName}
                   </p>
                 )}
                 {bookingDetails.cancellationReason && (
@@ -161,6 +173,14 @@ export default async function BookingDetailsPage({
                       <span className="field-label">{attendee.name}</span>
                       {attendee.email}
                     </p>
+                  ))}
+                </div>
+              )}
+              {delivery.length > 0 && (
+                <div className="booking-details">
+                  <h2 className="field-label">Emails</h2>
+                  {delivery.map(({ recipient, audience, status }) => (
+                    <p key={recipient}><span className="field-label">{audience === "host" ? "You" : recipient}</span>{deliveryLabels[status]}</p>
                   ))}
                 </div>
               )}

@@ -6,6 +6,7 @@ import { eq } from "drizzle-orm";
 import { BookingEmailSettings } from "../components/forms/booking-email-settings";
 import { GoogleCalendarSettings } from "../components/forms/google-calendar-settings";
 import { ProfileForm } from "../components/forms/profile-form";
+import { PasswordForm } from "../components/forms/password-form";
 import { ProfilePhotoForm } from "../components/forms/profile-photo-form";
 import { Card, PageHeader } from "../components/ui";
 import { getAuth } from "../../server/auth";
@@ -20,7 +21,7 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
   const session = await getAuth().api.getSession({ headers: await headers() });
   if (!session) redirect("/login");
   const [profile] = await getDb()
-    .select({ name: user.name, email: user.email, timezone: user.timezone, image: user.image })
+    .select({ name: user.name, email: user.email, timezone: user.timezone, image: user.image, bookingEmails: user.bookingEmails })
     .from(user)
     .where(eq(user.id, session.user.id))
     .limit(1);
@@ -37,7 +38,8 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
         <PageHeader eyebrow="Your account" title="Profile settings" description="Keep your name, email, and time zone up to date." />
         <Card className="settings-card"><ProfileForm profile={profile} /></Card>
         <Card className="settings-card"><ProfilePhotoForm image={profile.image} /></Card>
-        <Card className="settings-card"><BookingEmailSettings configured={emailConfigured} pending={pending} /></Card>
+        <Card className="settings-card"><h2>Password</h2><PasswordForm email={profile.email} /></Card>
+        <Card className="settings-card"><BookingEmailSettings configured={emailConfigured} pending={pending} enabled={profile.bookingEmails} /></Card>
         <Card className="settings-card"><GoogleCalendarSettings {...calendar} result={result} /></Card>
       </div>
     </div>

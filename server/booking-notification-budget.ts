@@ -32,6 +32,7 @@ export async function retireSupersededReminderReservations(
   const superseded = transaction.select({ id: sql<string>`'reminder:' || ${bookingEmail.id}` })
     .from(bookingEmail).where(and(
       eq(bookingEmail.bookingId, bookingId),
+      eq(bookingEmail.audience, "guest"),
       lt(bookingEmail.revision, revision),
       installedRevision === null ? undefined : ne(bookingEmail.revision, installedRevision),
     ));

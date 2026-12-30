@@ -158,7 +158,7 @@ export function PublicPoll({ token }: { token: string }) {
       const response = await fetch(`/api/public/polls/${encodeURIComponent(token)}/vote`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ name, email, optionIds: selectedOptionIds, code: code.trim() }),
+        body: JSON.stringify({ name, email, optionIds: selectedOptionIds, timezone, code: code.trim() }),
       });
       if (!response.ok) {
         setVoteError(await readError(response, "Your vote couldn’t be submitted. Please try again."));

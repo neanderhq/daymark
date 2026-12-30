@@ -180,7 +180,7 @@ async function captureViews(browser, origin, owner, { intro, receipt }) {
       const download = page.waitForEvent('download');
       await page.keyboard.press('Enter');
       const calendar = await download;
-      assert.equal(calendar.suggestedFilename(), 'daymark.ics');
+      assert.equal(calendar.suggestedFilename(), 'meeting.ics');
       assert.match(await readFile(await calendar.path(), 'utf8'), /^DTSTART:20250609T100000Z\r?$/m);
     }
     await capture(page, name);

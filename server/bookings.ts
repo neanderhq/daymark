@@ -5,14 +5,14 @@ import {
   snapshotBookingCalendar,
   type BookingCalendarSnapshot,
 } from "./google-calendar";
-import { deliverBookingEmail, queueBookingEmail } from "./booking-email";
+import { deliverBookingEmails, queueBookingEmails } from "./booking-email";
 import {
   bookingVerificationResponse,
   consumeBookingRecipient,
   prepareBookingRecipient,
   type BookingRecipientProof,
 } from "./booking-verification";
-import { reconcileBookingReminder } from "./booking-reminders";
+import { reconcileSavedBookingReminder } from "./booking-reminders";
 import { randomBytes } from "node:crypto";
 
 import { and, eq, gt, lt } from "drizzle-orm";
@@ -206,6 +206,8 @@ export function validateBookingInput(
   };
 }
 
+type Attendee = { name: string; email: string; timezone?: string | null };
+
 type NewBooking = {
   hostId: string;
   eventTypeId?: string;
@@ -219,7 +221,7 @@ type NewBooking = {
   answers: BookingInput["answers"];
   durationMinutes?: number;
   pollId?: string;
-  attendees?: { name: string; email: string }[];
+  attendees?: Attendee[];
 };
 
 export async function createBooking(input: Omit<NewBooking, "publicLink" | "bookingLinkId">) {
@@ -315,6 +317,7 @@ async function writeBooking(input: NewBooking, publicChecks?: { proof: BookingRe
 
     let inviteeName = fallbackName;
     let inviteeEmail = fallbackEmail;
+    let inviteeTimezone = input.inviteeTimezone;
     let limitNotifications = false;
     let attendees = input.attendees;
     if (input.pollId) {
@@ -333,16 +336,17 @@ async function writeBooking(input: NewBooking, publicChecks?: { proof: BookingRe
       // Read under the same poll lock as voting so finalization includes any
       // ballot accepted before it acquired the lock.
       const { ballots } = await getPollBallots(lockedPoll.id, transaction);
-      const participants = new Map<string, { name: string; email: string }>();
+      const participants = new Map<string, Attendee>();
       for (const attendee of [...ballots, ...(attendees ?? [])]) {
         const name = normalizeUserName(attendee.name);
         const email = normalizeEmail(attendee.email);
         if (name === null || email === null) throw new Error(invalidBookingDetailsMessage);
-        if (!participants.has(email)) participants.set(email, { name, email });
+        if (!participants.has(email)) participants.set(email, { name, email, timezone: attendee.timezone ?? null });
       }
       attendees = [...participants.values()];
       const primary = attendees.shift();
       if (primary) {
+        inviteeTimezone = primary.timezone ?? input.inviteeTimezone;
         inviteeName = primary.name;
         inviteeEmail = primary.email;
         limitNotifications = ballots.length === 0 && primary.email !== fallbackEmail;
@@ -432,7 +436,7 @@ async function writeBooking(input: NewBooking, publicChecks?: { proof: BookingRe
       bookingLinkId: input.bookingLinkId ?? null,
       inviteeName,
       inviteeEmail,
-      inviteeTimezone: input.inviteeTimezone,
+      inviteeTimezone,
       limitNotifications,
       startUtc: input.startUtc,
       endUtc,
@@ -457,14 +461,14 @@ async function writeBooking(input: NewBooking, publicChecks?: { proof: BookingRe
     await upsertBookingContact(transaction, input.hostId, inviteeName, inviteeEmail);
 
     if (attendees && attendees.length > 0) {
-      const normalizedAttendees: { name: string; email: string }[] = [];
+      const normalizedAttendees: Attendee[] = [];
       const emails = new Set<string>();
       for (const attendee of attendees) {
         const name = normalizeUserName(attendee.name);
         const email = normalizeEmail(attendee.email);
         if (name === null || email === null || emails.has(email)) throw new Error(invalidAttendeeMessage);
         emails.add(email);
-        normalizedAttendees.push({ name, email });
+        normalizedAttendees.push({ name, email, timezone: attendee.timezone });
       }
       await transaction.insert(bookingAttendee).values(
         normalizedAttendees.map((attendee, index) => ({
@@ -472,6 +476,7 @@ async function writeBooking(input: NewBooking, publicChecks?: { proof: BookingRe
           bookingId: id,
           name: attendee.name,
           email: attendee.email,
+          timezone: attendee.timezone ?? null,
           position: index,
         })),
       );
@@ -496,12 +501,12 @@ async function writeBooking(input: NewBooking, publicChecks?: { proof: BookingRe
       if (!usedLink) throw new BookingLinkAlreadyUsedError();
     }
 
-    const deliveryId = await queueBookingEmail(transaction, id, "confirmed");
-    return { kind: "created" as const, id, confirmationToken, deliveryId };
+    const deliveryIds = await queueBookingEmails(transaction, id, "confirmed");
+    return { kind: "created" as const, id, confirmationToken, deliveryIds };
     }));
     if (result.kind === "created") {
-      await deliverBookingEmail(result.deliveryId);
-      await reconcileBookingReminder(result.id);
+      await deliverBookingEmails(result.deliveryIds);
+      await reconcileSavedBookingReminder(result.id);
     }
     return result;
   } catch (error) {
@@ -578,11 +583,11 @@ async function cancelBooking(selector: BookingActionSelector, actor: "host" | "i
       .where(and(eq(booking.id, existing.id), eq(booking.status, "active"), gt(booking.startUtc, now)))
       .returning({ id: booking.id });
     if (!cancelled) throw new BookingNotAvailableError();
-    const deliveryId = await queueBookingEmail(transaction, cancelled.id, "cancelled");
-    return { cancelled, deliveryId };
+    const deliveryIds = await queueBookingEmails(transaction, cancelled.id, "cancelled");
+    return { cancelled, deliveryIds };
   });
-  await deliverBookingEmail(result.deliveryId);
-  await reconcileBookingReminder(result.cancelled.id);
+  await deliverBookingEmails(result.deliveryIds);
+  await reconcileSavedBookingReminder(result.cancelled.id);
   return result.cancelled;
 }
 
@@ -655,14 +660,14 @@ async function rescheduleBooking(selector: BookingActionSelector, startUtc: Date
     if (!updated) throw new BookingNotAvailableError();
 
     await upsertBookingContact(transaction, existing.hostId, existing.inviteeName, existing.inviteeEmail);
-    const deliveryId = await queueBookingEmail(transaction, updated.id, "rescheduled");
-    return { updated, deliveryId };
+    const deliveryIds = await queueBookingEmails(transaction, updated.id, "rescheduled");
+    return { updated, deliveryIds };
   }).catch(async (error: unknown) => {
     await recordCalendarFailure(error);
     throw error;
   });
-  await deliverBookingEmail(result.deliveryId);
-  await reconcileBookingReminder(result.updated.id);
+  await deliverBookingEmails(result.deliveryIds);
+  await reconcileSavedBookingReminder(result.updated.id);
   return result.updated;
 }
 

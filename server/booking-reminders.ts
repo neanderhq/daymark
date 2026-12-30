@@ -2,7 +2,8 @@ import { createHash, createHmac } from "node:crypto";
 import { CreateScheduleCommand, DeleteScheduleCommand, SchedulerClient, UpdateScheduleCommand } from "@aws-sdk/client-scheduler";
 import { and, eq, gt, gte, isNull, sql } from "drizzle-orm";
 import { getDb, type DbTransaction } from "./db";
-import { booking, bookingEmail, bookingLink, bookingNotificationReservation, bookingReminder, eventType, poll, type BookingReminderStatus } from "./schema";
+import { meetingFields, meetingLocation, meetingTitle } from "./meeting-details";
+import { booking, bookingEmail, bookingLink, bookingNotificationReservation, bookingReminder, eventType, poll, user, type BookingReminderStatus } from "./schema";
 import { reminderReservationId, retireReminderReservation, retireSupersededReminderReservations } from "./booking-notification-budget";
 import { providerEndpoint } from "./provider-endpoints";
 
@@ -25,11 +26,17 @@ export async function reconcileBookingReminder(bookingId: string) {
   await getDb().transaction(transaction => reconcileReminder(transaction, bookingId));
 }
 
+/** The booking is already saved, so a reminder that cannot be arranged must not fail the request. */
+export async function reconcileSavedBookingReminder(bookingId: string) {
+  try { await reconcileBookingReminder(bookingId); }
+  catch { console.error("Booking reminder could not be processed", { bookingId }); }
+}
+
 function activeReservation(database: DbTransaction, bookingId: string, revision: number, scheduledFor?: Date) {
   const id = sql<string>`coalesce('reminder:' || ${bookingEmail.id}, ${`legacy-reminder:${bookingId}`})`;
   return database.select({ id: bookingNotificationReservation.id })
     .from(bookingNotificationReservation).leftJoin(bookingEmail, and(
-      eq(bookingEmail.bookingId, bookingId), eq(bookingEmail.revision, revision),
+      eq(bookingEmail.bookingId, bookingId), eq(bookingEmail.revision, revision), eq(bookingEmail.audience, "guest"),
     )).where(and(
       eq(bookingNotificationReservation.id, id),
       gt(bookingNotificationReservation.expiresAt, sql`clock_timestamp() at time zone 'UTC'`),
@@ -41,8 +48,8 @@ async function reconcileReminder(database: DbTransaction, bookingId: string) {
   const [record] = await database.select({
     status: booking.status, history: booking.rescheduleHistory, startsAt: booking.startUtc,
     recipient: booking.inviteeEmail, token: booking.confirmationToken, limited: booking.limitNotifications,
-    eventTitle: eventType.name, pollTitle: poll.title, oneOffTitle: bookingLink.meetingName,
-  }).from(booking).leftJoin(eventType, eq(booking.eventTypeId, eventType.id))
+    timezone: booking.inviteeTimezone, hostName: user.name, ...meetingFields,
+  }).from(booking).innerJoin(user, eq(booking.hostId, user.id)).leftJoin(eventType, eq(booking.eventTypeId, eventType.id))
     .leftJoin(poll, eq(booking.pollId, poll.id)).leftJoin(bookingLink, eq(booking.bookingLinkId, bookingLink.id))
     .where(eq(booking.id, bookingId)).for("update", { of: booking });
   if (!record) return;
@@ -59,6 +66,7 @@ async function reconcileReminder(database: DbTransaction, bookingId: string) {
     status: bookingReminder.status, installedRevision: bookingReminder.installedRevision, emailId: bookingEmail.id,
   }).from(bookingReminder).leftJoin(bookingEmail, and(
     eq(bookingEmail.bookingId, bookingReminder.bookingId), eq(bookingEmail.revision, bookingReminder.installedRevision),
+    eq(bookingEmail.audience, "guest"),
   )).where(eq(bookingReminder.bookingId, bookingId));
   const installedRevision = previous?.installedRevision ?? null;
   if (record.limited && revision > 0) {
@@ -105,7 +113,8 @@ async function reconcileReminder(database: DbTransaction, bookingId: string) {
       Target: { Arn: process.env.DAYMARK_REMINDER_FUNCTION_ARN!, RoleArn: process.env.AWS_SCHEDULER_EXECUTION_ROLE_ARN!,
         RetryPolicy: { MaximumEventAgeInSeconds: 3600, MaximumRetryAttempts: 0 },
         Input: JSON.stringify({ bookingId, claimKey, token: record.token, recipient: record.recipient,
-          title: record.pollTitle ?? record.oneOffTitle ?? record.eventTitle ?? "Meeting", startsAt: record.startsAt.toISOString() }),
+          title: meetingTitle(record), startsAt: record.startsAt.toISOString(),
+          timezone: record.timezone, hostName: record.hostName, location: meetingLocation(record) }),
       },
     };
     operation = "CreateSchedule";

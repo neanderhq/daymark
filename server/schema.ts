@@ -293,6 +293,7 @@ export const pollVote = pgTable(
       .references(() => poll.id, { onDelete: "cascade" }),
     name: text("name").notNull(),
     email: text("email").notNull(),
+    timezone: text("timezone"),
     createdAt: timestamp("created_at").defaultNow().notNull(),
   },
   (table) => [
@@ -327,6 +328,7 @@ export const bookingAttendee = pgTable(
       .references(() => booking.id, { onDelete: "cascade" }),
     name: text("name").notNull(),
     email: text("email").notNull(),
+    timezone: text("timezone"),
     position: integer("position").notNull(),
     createdAt: timestamp("created_at").defaultNow().notNull(),
   },
@@ -338,6 +340,7 @@ export const bookingAttendee = pgTable(
 );
 
 export type BookingEmailKind = "confirmed" | "rescheduled" | "cancelled";
+export type BookingEmailAudience = "guest" | "host" | "voter" | "added";
 export type BookingEmailStatus = "pending" | "accepted" | "failed" | "unknown" | "unconfigured" | "superseded" | "limited";
 
 export const bookingEmail = pgTable(
@@ -349,14 +352,16 @@ export const bookingEmail = pgTable(
     kind: text("kind").$type<BookingEmailKind>().notNull(),
     status: text("status").$type<BookingEmailStatus>().notNull(),
     sender: text("sender"),
+    audience: text("audience").$type<BookingEmailAudience>().default("guest").notNull(),
     recipient: text("recipient").notNull(),
     subject: text("subject").notNull(),
     message: text("message").notNull(),
     htmlMessage: text("html_message"),
+    calendarFile: text("calendar_file"),
     firstAttemptAt: timestamp("first_attempt_at"),
     nextAttemptAt: timestamp("next_attempt_at").defaultNow().notNull(),
   },
-  (table) => [uniqueIndex("booking_email_revision_idx").on(table.bookingId, table.revision)],
+  (table) => [uniqueIndex("booking_email_recipient_idx").on(table.bookingId, table.revision, table.recipient)],
 );
 
 export const bookingNotificationReservation = pgTable(

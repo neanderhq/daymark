@@ -4,6 +4,10 @@ Run `pnpm verify` after [development setup](development.md). This preserves the
 existing app tests and build, and adds the common repository policy check.
 TypeScript is the existing static gate; this migration does not introduce a new lint ruleset.
 
+The email and password-link tests in `tests/booking-emails.test.mjs` run the real
+booking code against a database. Point `DAYMARK_EMAIL_TEST_DATABASE_URL` at an empty
+local database whose name contains `test`. Without it, those tests are skipped.
+
 ## CI gates
 
 - **policy** checks repository identity/files, runtime pins, immutable action pins,

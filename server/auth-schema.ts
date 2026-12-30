@@ -14,6 +14,7 @@ export const user = pgTable("user", {
     .notNull(),
   timezone: text("timezone").default("UTC").notNull(),
   username: text("username").unique(),
+  bookingEmails: boolean("booking_emails").default(true).notNull(),
 });
 
 export const session = pgTable(
