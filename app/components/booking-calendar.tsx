@@ -3,6 +3,7 @@
 import type { ReactNode } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { shiftMonth } from "./booking-days";
+import { Tip } from "./tip";
 import { Button } from "./ui";
 
 const words = (day: string, options: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat("en-US", { ...options, timeZone: "UTC" }).format(new Date(`${day}T12:00:00Z`));
@@ -28,8 +29,8 @@ export function BookingCalendar({ month, days, date, availableDates, loading, mi
     <div data-calendar-nav="">
       <h3 aria-live="polite">{words(`${month}-01`, { month: "long" })} <span>{month.slice(0, 4)}</span></h3>
       {children}
-      <Button variant="secondary" type="button" aria-label="Previous month" disabled={month <= min.slice(0, 7)} onClick={() => onMonth(shiftMonth(month, -1))}><ChevronLeft aria-hidden /></Button>
-      <Button variant="secondary" type="button" aria-label="Next month" disabled={Boolean(max && month >= max.slice(0, 7))} onClick={() => onMonth(shiftMonth(month, 1))}><ChevronRight aria-hidden /></Button>
+      <Tip label="Previous month"><Button variant="secondary" type="button" aria-label="Previous month" disabled={month <= min.slice(0, 7)} onClick={() => onMonth(shiftMonth(month, -1))}><ChevronLeft aria-hidden /></Button></Tip>
+      <Tip label="Next month"><Button variant="secondary" type="button" aria-label="Next month" disabled={Boolean(max && month >= max.slice(0, 7))} onClick={() => onMonth(shiftMonth(month, 1))}><ChevronRight aria-hidden /></Button></Tip>
     </div>
     <div data-calendar-days="">
       {["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map(day => <b key={day}>{day}</b>)}

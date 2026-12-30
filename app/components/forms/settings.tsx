@@ -16,6 +16,7 @@ import { PictureSetting } from "../picture-setting";
 import { send, words } from "../send";
 import { SettingRow, SettingRows } from "../setting-row";
 import { themeKey } from "../theme";
+import { Tip } from "../tip";
 import { Button, SearchSelect, Status } from "../ui";
 import { zonesWith } from "../zones";
 import { guestsSeePhoto } from "../../../server/public-pictures";
@@ -76,7 +77,7 @@ function Secret(props: ComponentProps<"input">) {
   const [shown, setShown] = useState(false), Icon = shown ? EyeOff : Eye;
   return <div data-secret="">
     <PasswordInput {...props} type={shown ? "text" : "password"} autoCapitalize="none" spellCheck={false} />
-    <button type="button" aria-controls={props.id} aria-label={shown ? "Hide password" : "Show password"} onClick={() => setShown(!shown)}><Icon aria-hidden /></button>
+    <Tip label={shown ? "Hide password" : "Show password"}><button type="button" aria-controls={props.id} aria-label={shown ? "Hide password" : "Show password"} onClick={() => setShown(!shown)}><Icon aria-hidden /></button></Tip>
   </div>;
 }
 
@@ -110,7 +111,15 @@ const looks = [
 
 export function AppearanceSettings() {
   const [look, setLook] = useState("");
-  useEffect(() => { try { setLook(localStorage.getItem(themeKey) ?? "system"); } catch { setLook("system"); } }, []);
+  // The menu at the person's name changes it too, and so does another window.
+  useEffect(() => {
+    const read = () => { try { setLook(localStorage.getItem(themeKey) ?? "system"); } catch { setLook(now => now || "system"); } };
+    read();
+    const page = new MutationObserver(read);
+    page.observe(document.documentElement, { attributeFilter: ["class"] });
+    window.addEventListener("storage", read);
+    return () => { page.disconnect(); window.removeEventListener("storage", read); };
+  }, []);
   function choose(next: string) {
     setLook(next);
     try { if (next === "system") localStorage.removeItem(themeKey); else localStorage.setItem(themeKey, next); } catch { /* It then lasts until the page closes. */ }

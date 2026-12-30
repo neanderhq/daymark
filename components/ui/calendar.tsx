@@ -13,7 +13,11 @@ import {
   type DayButton,
 } from "react-day-picker"
 
+import { Tip } from "@/app/components/tip"
 import { Button, buttonVariants } from "@/components/ui/button"
+
+const PreviousMonthButton = (props: React.ComponentProps<"button">) => <Tip label="Previous month"><button {...props} /></Tip>
+const NextMonthButton = (props: React.ComponentProps<"button">) => <Tip label="Next month"><button {...props} /></Tip>
 
 function Calendar({
   className,
@@ -147,6 +151,8 @@ function Calendar({
         ...classNames,
       }}
       components={{
+        PreviousMonthButton,
+        NextMonthButton,
         Root: ({ className, rootRef, ...props }) => {
           return (
             <div

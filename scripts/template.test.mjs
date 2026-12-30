@@ -16,7 +16,7 @@ import { requireCurrentPublicBooking, RetiredPublicBookingLinkError, runLockedBo
 
 test('credential forms require client readiness and use POST', async () => {
   const source = await readFile(new URL('../app/components/forms/auth-forms.tsx', import.meta.url), 'utf8');
-  const [readiness, signup, login] = source.split(/export function (?:SignupForm|LoginForm)\(\)/);
+  const [readiness, signup, login] = source.split(/export function (?:SignupForm|LoginForm)\(/);
   assert.match(readiness, /const \[ready, setReady\] = useState\(false\)/);
   assert.match(readiness, /useEffect\(\(\) => setReady\(true\), \[\]\)/);
   assert.match(login, /const busy = !ready \|\| pending;/);
@@ -125,7 +125,7 @@ test('Scheduler failures log safe reminder diagnostics and a later attempt can s
   const { reconcileBookingReminder } = await import(reminderModule.href);
   const { setDb } = await import(databaseModule);
   const record = {
-    status: 'active', history: [], startsAt: new Date('2030-03-02T12:00:00Z'),
+    status: 'active', history: [], placeChanges: 0, startsAt: new Date('2030-03-02T12:00:00Z'),
     recipient: 'casey@example.invalid', token: 'fictional-booking-token', pollTitle: null, oneOffTitle: null, eventTitle: 'Fixture meeting',
     timezone: 'Asia/Kolkata', hostName: 'Fixture host', oneOffLocation: null, eventLocation: 'Room 2',
   };

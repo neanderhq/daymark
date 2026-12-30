@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { and, eq, ne, sql } from "drizzle-orm";
+import { and, eq, isNull, ne, sql } from "drizzle-orm";
 
 import { getDb, type DbTransaction } from "./db";
 import { eventType, user, verification } from "./schema";
@@ -84,7 +84,7 @@ export async function getPublicEvent(username: string, eventSlug: string, execut
     .from(sql`(select 1) as requested`)
     .leftJoin(verification, usernameClaim(username)!)
     .leftJoin(user, and(eq(user.username, username), eq(user.id, verification.value))!)
-    .leftJoin(eventType, and(eq(eventType.userId, user.id), eq(eventType.slug, eventSlug))!)
+    .leftJoin(eventType, and(eq(eventType.userId, user.id), eq(eventType.slug, eventSlug), isNull(eventType.deletedAt))!)
     .limit(1);
 
   if (result.claimedBy && !result.host) return { kind: "retired" } as const;

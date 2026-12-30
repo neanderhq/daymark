@@ -151,7 +151,7 @@ async function certifyPollVote() {
     await data(await app(path + '/vote/request', 'POST', { email: mailbox }), 202, 'Request the confirmation email');
     const messageId = await received('Confirm your Neander Meeting Booking poll vote', Date.now() + 120_000, existing);
     const message = await inbox('messages/' + encodeURIComponent(messageId));
-    const code = message.text?.match(/^([A-Za-z0-9_-]{22})\s*$/m)?.[1];
+    const code = message.text?.match(/^Neander Meeting Booking poll code: (\d{6})\s*$/m)?.[1];
     if (!code) throw new Error('The staging inbox did not contain a poll confirmation code');
     await data(await app(path + '/vote', 'POST', { ...ballot, code }), 201, 'Record the verified vote');
 

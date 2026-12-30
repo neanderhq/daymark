@@ -21,12 +21,13 @@ function fold(line: string): string {
   return result;
 }
 
-export function calendarFile(event: { id: string; start: Date; end: Date; stamp: Date; revision: number; name: string; location: string | null }) {
+export function calendarFile(event: { id: string; start: Date; end: Date; stamp: Date; revision: number; name: string; location: string | null; cancelled?: boolean }) {
   return [
-    "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Neander//Meeting Booking//EN", "BEGIN:VEVENT",
+    "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Neander//Meeting Booking//EN", ...(event.cancelled ? ["METHOD:CANCEL"] : []), "BEGIN:VEVENT",
     `UID:${calendarText(event.id)}@daymark`, `DTSTAMP:${utc(event.stamp)}`, `DTSTART:${utc(event.start)}`,
     `DTEND:${utc(event.end)}`, `SEQUENCE:${event.revision}`, `SUMMARY:${calendarText(event.name)}`,
     ...(event.location ? [`LOCATION:${calendarText(event.location)}`] : []),
+    ...(event.cancelled ? ["STATUS:CANCELLED"] : []),
     "END:VEVENT", "END:VCALENDAR", "",
   ].map(fold).join("\r\n");
 }

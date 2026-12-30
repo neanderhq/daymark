@@ -14,6 +14,8 @@ export async function GET(_request: Request, context: RouteContext) {
   return Response.json({
     title: publicPoll.title,
     description: publicPoll.description,
+    // The booked meeting can have another place. Its emails say which.
+    location: publicPoll.booking ? null : publicPoll.location,
     durationMinutes: publicPoll.durationMinutes,
     showVotes: publicPoll.showVotes,
     status: publicPoll.status,

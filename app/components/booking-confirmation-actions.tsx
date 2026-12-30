@@ -10,7 +10,7 @@ import { notify } from "./notices";
 import { send, words } from "./send";
 import { Button, ErrorField, TextArea } from "./ui";
 
-export type BookingMode = "idle" | "cancel" | "move";
+export type BookingMode = "idle" | "cancel" | "move" | "place";
 type Authorization = { kind: "invitee"; token: string } | { kind: "host"; bookingId: string };
 
 /** Move or cancel a meeting, for the host and for the guest. */
@@ -24,7 +24,7 @@ export function BookingActions({ authorization, username, eventSlug, durationMin
 }) {
   const router = useRouter();
   const host = authorization.kind === "host";
-  const [mode, setMode] = useState<BookingMode>(initial === "move" && !username ? "idle" : initial);
+  const [mode, setMode] = useState<BookingMode>(initial === "place" || (initial === "move" && !username) ? "idle" : initial);
   const [reason, setReason] = useState("");
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);

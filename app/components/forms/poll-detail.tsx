@@ -9,19 +9,20 @@ import { Input as TextField } from "../../../components/ui/input";
 import { Switch } from "../../../components/ui/switch";
 import { formatInstant, formatSpan, zoneName } from "../../../server/timezone";
 import { PageHeading, PanelHeading } from "../app-shell";
-import { Facts, Person } from "../booking-detail";
+import { Facts, Person, Place } from "../booking-detail";
 import { CopyButton } from "../copy-button";
 import { FormDrawer, useSave } from "../form-drawer";
 import { notify } from "../notices";
 import { RowMenu } from "../row-menu";
 import { send, words } from "../send";
 import { SidePanel } from "../side-panel";
-import { Button, Status } from "../ui";
+import { Tip } from "../tip";
+import { Button, Input, Status } from "../ui";
 import { DeletePoll, PollStatus } from "./polls";
 
 type Voter = { name: string; email: string };
 type Result = { id: string; startUtc: string; voteCount: number; voters: Voter[]; conflictsWithBooking: boolean };
-type Poll = { id: string; title: string; description: string | null; durationMinutes: number; token: string; showVotes: boolean; status: "open" | "closed"; createdAt: string; booking: { id: string; startUtc: string; status: "active" | "cancelled" } | null };
+type Poll = { id: string; title: string; description: string | null; location: string | null; durationMinutes: number; token: string; showVotes: boolean; status: "open" | "closed"; createdAt: string; booking: { id: string; startUtc: string; status: "active" | "cancelled" } | null };
 
 export function PollDetail({ poll, results, votesTruncated, timezone, origin }: { poll: Poll; results: Result[]; votesTruncated: boolean; timezone: string; origin: string }) {
   const router = useRouter(), url = `${origin}/polls/${poll.token}`, open = poll.status === "open" && !poll.booking;
@@ -61,7 +62,7 @@ export function PollDetail({ poll, results, votesTruncated, timezone, origin }: 
       </section>
       <SidePanel title="About this poll">
           {open && <div data-field=""><span>Link to vote</span><p data-link-box="">{url}</p><div><CopyButton value={url} /></div></div>}
-          <Facts items={[["Length", `${poll.durationMinutes} minutes`], ["Created", formatInstant(new Date(poll.createdAt), timezone)]]} />
+          <Facts items={[["Length", `${poll.durationMinutes} minutes`], ["Where", poll.location && <Place place={poll.location} />], ["Created", formatInstant(new Date(poll.createdAt), timezone)]]} />
           {open && <label data-switch="" htmlFor="show-votes"><span>Show votes to the group<small>Everybody with the link sees who picked which time.</small></span><Switch id="show-votes" checked={show} disabled={changing} onCheckedChange={next => void change(next)} /></label>}
           {error && <p role="alert">{error}</p>}
           {!open && !poll.booking && <p>This poll no longer takes votes.</p>}
@@ -74,22 +75,23 @@ export function PollDetail({ poll, results, votesTruncated, timezone, origin }: 
 
 function BookTime({ poll, result, when, timezone, everyone, close }: { poll: Poll; result: Result; when: string; timezone: string; everyone: Voter[]; close: () => void }) {
   const router = useRouter();
-  const [extra, setExtra] = useState<Voter[]>([]), [done, setDone] = useState(false);
+  const [extra, setExtra] = useState<Voter[]>([]), [location, setLocation] = useState(poll.location ?? ""), [done, setDone] = useState(false);
   const set = (index: number, change: Partial<Voter>) => { save.clear(); setExtra(now => now.map((person, at) => at === index ? { ...person, ...change } : person)); };
   const save = useSave(async () => {
-    await send(`/api/polls/${poll.id}/book`, "POST", { startUtc: result.startUtc, ...(extra.length ? { extraAttendees: extra } : {}) }, "This time could not be booked. Try again.");
+    await send(`/api/polls/${poll.id}/book`, "POST", { startUtc: result.startUtc, location, ...(extra.length ? { extraAttendees: extra } : {}) }, "This time could not be booked. Try again.");
     setDone(true); close(); notify("Meeting booked."); router.refresh();
   });
-  return <FormDrawer open close={close} title="Book this time" save={save} unsaved={!done && extra.some(person => person.name || person.email)} action="Book meeting" pending="Booking…">
+  return <FormDrawer open close={close} title="Book this time" save={save} unsaved={!done && (location !== (poll.location ?? "") || extra.some(person => person.name || person.email))} action="Book meeting" pending="Booking…">
     <Facts items={[["Meeting", poll.title], ["When", <>{when}<small>{zoneName(timezone, new Date(result.startUtc))}</small></>]]} />
     {result.conflictsWithBooking && <p data-note="">You already have a meeting around this time.</p>}
+    <Input id="book-location" label="Where" optional maxLength={500} hint="A video link, a phone number or an address. Everybody gets it by email." value={location} onChange={({ target }) => { save.clear(); setLocation(target.value); }} />
     <section data-field=""><span>Who is invited</span>
       <p>{everyone.length ? "Everybody who voted, also for other times." : "Nobody voted yet, so add at least one person."}</p>
       {everyone.map(person => <Person key={person.email} {...person} />)}</section>
     {extra.map((person, index) => <div key={index} data-attendee="" role="group" aria-label={`Added person ${index + 1}`}>
       <TextField aria-label="Name" placeholder="Name" required maxLength={80} autoComplete="off" value={person.name} onChange={({ target }) => set(index, { name: target.value })} />
       <TextField aria-label="Email address" placeholder="Email address" type="email" required maxLength={254} autoComplete="off" value={person.email} onChange={({ target }) => set(index, { email: target.value })} />
-      <IconButton type="button" variant="ghost" size="icon" aria-label={`Remove added person ${index + 1}`} onClick={() => setExtra(now => now.filter((_, at) => at !== index))}><X aria-hidden /></IconButton>
+      <Tip label="Remove"><IconButton type="button" variant="ghost" size="icon" aria-label={`Remove added person ${index + 1}`} onClick={() => setExtra(now => now.filter((_, at) => at !== index))}><X aria-hidden /></IconButton></Tip>
     </div>)}
     <div><Button type="button" variant="secondary" disabled={extra.length >= 10} onClick={() => setExtra(now => [...now, { name: "", email: "" }])}><Plus aria-hidden />Add a person</Button></div>
   </FormDrawer>;

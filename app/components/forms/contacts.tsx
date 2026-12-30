@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Plus, SearchX, Users } from "lucide-react";
 import { Input as SearchField } from "../../../components/ui/input";
 import { formatInstant, formatSpan, zoneName } from "../../../server/timezone";
@@ -43,16 +43,26 @@ function DeleteContact({ contact, onClose, after }: { contact?: Card; onClose: (
 }
 
 export function Contacts({ contacts, timezone }: { contacts: ContactRecord[]; timezone: string }) {
-  const router = useRouter(), creating = useSearchParams().has("new");
-  const [query, setQuery] = useState(""), [page, setPage] = useState(1), [editing, setEditing] = useState<Card>(), [removing, setRemoving] = useState<Card>();
+  const router = useRouter(), params = useSearchParams(), creating = params.has("new"), wanted = params.get("q") ?? "";
+  const [query, setQuery] = useState(wanted), [editing, setEditing] = useState<Card>(), [removing, setRemoving] = useState<Card>();
   const parts = query.toLowerCase().split(/\s+/).filter(Boolean);
   const found = contacts.filter(({ name, email }) => parts.every(part => `${name} ${email}`.toLowerCase().includes(part)));
-  const at = Math.min(page, Math.max(1, Math.ceil(found.length / pageSize)));
+  // The address keeps the search and the page, so a reload or a way back finds the same list.
+  const address = (change: { page?: number; adding?: boolean }, q = query) => {
+    const next = new URLSearchParams();
+    if (q.trim()) next.set("q", q.trim());
+    if (change.page && change.page > 1) next.set("page", String(change.page));
+    if (change.adding) next.set("new", "");
+    return `/dashboard/contacts${next.size ? `?${next}` : ""}`;
+  };
+  const search = (text: string) => { setQuery(text); window.history.replaceState(null, "", address({}, text)); };
+  useEffect(() => { const now = new URLSearchParams(window.location.search).get("q") ?? ""; setQuery(typed => typed.trim() === now ? typed : now); }, [wanted]);
+  const at = Math.min(Math.max(1, Math.trunc(Number(params.get("page"))) || 1), Math.max(1, Math.ceil(found.length / pageSize)));
   return <>
     <PageHeading title="Contacts" description={`Everybody who met you or will. Times are in ${zoneName(timezone)}.`}>
       {contacts.length > 0 && <label data-list-search=""><span className="sr-only">Search contacts</span>
-        <SearchField type="search" placeholder="Search contacts" maxLength={100} value={query} onChange={({ target }) => { setQuery(target.value); setPage(1); }} /></label>}
-      <Button type="button" onClick={() => window.history.pushState(null, "", "/dashboard/contacts?new")}><Plus aria-hidden />Add contact</Button>
+        <SearchField type="search" placeholder="Search contacts" maxLength={100} value={query} onChange={({ target }) => search(target.value)} /></label>}
+      <Button type="button" onClick={() => window.history.pushState(null, "", address({ page: at, adding: true }))}><Plus aria-hidden />Add contact</Button>
     </PageHeading>
     <div data-table-frame="" data-list="" role="region" aria-label="Contacts">
       <table>
@@ -68,11 +78,11 @@ export function Contacts({ contacts, timezone }: { contacts: ContactRecord[]; ti
           <td data-menu=""><RowMenu name={contact.name} actions={[{ label: "Open", href: `/dashboard/contacts/${contact.id}` }, { label: "Edit", onSelect: () => setEditing(contact) }, { label: "Delete contact", destructive: true, onSelect: () => setRemoving(contact) }]} /></td>
         </tr>)}</tbody>
       </table>
-      {!found.length && (contacts.length ? <EmptyState icon={<SearchX aria-hidden="true" />} title="Nobody matches" description="Try another name or email address."><Button type="button" variant="secondary" onClick={() => setQuery("")}>Clear search</Button></EmptyState>
+      {!found.length && (contacts.length ? <EmptyState icon={<SearchX aria-hidden="true" />} title="Nobody matches" description="Try another name or email address."><Button type="button" variant="secondary" onClick={() => search("")}>Clear search</Button></EmptyState>
         : <EmptyState icon={<Users aria-hidden="true" />} title="No contacts yet" description="Guests show up here once they book. You can also add people yourself." />)}
     </div>
-    <Pages page={at} pageSize={pageSize} total={found.length} onPage={setPage} />
-    {(creating || editing) && <ContactForm key={editing?.id ?? "new"} contact={editing} close={() => { setEditing(undefined); if (creating) window.history.replaceState(null, "", "/dashboard/contacts"); }} />}
+    <Pages page={at} pageSize={pageSize} total={found.length} href={page => address({ page })} />
+    {(creating || editing) && <ContactForm key={editing?.id ?? "new"} contact={editing} close={() => { setEditing(undefined); if (creating) window.history.replaceState(null, "", address({ page: at })); }} />}
     <DeleteContact contact={removing} onClose={() => setRemoving(undefined)} after={() => router.refresh()} />
   </>;
 }

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHash, createHmac, randomBytes } from 'node:crypto';
+import { createHash, createHmac, randomInt } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 
 async function json(response, status = 200) {
@@ -19,14 +19,16 @@ function pollScope(host, pollId) {
   return host + digest(pollId) + ':';
 }
 
+const proofId = (poll, email) => namespace + digest(poll.id + email);
+
 export async function seedPollVoteProof(db, poll, email) {
   const host = await hostScope(db, poll.id);
-  const code = randomBytes(16).toString('base64url');
-  const recipient = createHmac('sha256', process.env.DAYMARK_APP_SECRET)
-    .update(JSON.stringify([poll.id, email])).digest('hex');
+  const code = String(randomInt(1_000_000)).padStart(6, '0');
+  const sign = value => createHmac('sha256', process.env.DAYMARK_APP_SECRET).update(value).digest('hex');
+  const identifier = pollScope(host, poll.id) + sign(JSON.stringify([poll.id, email])) + ':to:' + sign(namespace + email);
   await db.query(`INSERT INTO verification (id, identifier, value, expires_at)
-    VALUES ($1, $2, 'pending', (now() AT TIME ZONE 'UTC') + interval '15 minutes')`,
-  [namespace + digest(code), pollScope(host, poll.id) + recipient]);
+    VALUES ($1, $2, $3, (now() AT TIME ZONE 'UTC') + interval '15 minutes')`,
+  [proofId(poll, email), identifier, 'open:0:' + sign(identifier + ':' + code)]);
   return code;
 }
 
@@ -91,7 +93,7 @@ export async function checkPollBallotBudget({ db, owner, anonymous, dateAt, meas
   const expiredAddress = 'expired@example.invalid';
   const expiredCode = await seedPollVoteProof(db, poll, expiredAddress);
   await db.query("UPDATE verification SET expires_at=(now() AT TIME ZONE 'UTC') - interval '1 second' WHERE id=$1",
-    [namespace + digest(expiredCode)]);
+    [proofId(poll, expiredAddress)]);
   assert.equal((await vote(expiredAddress, expiredCode)).status(), 403, 'Expired proofs must be denied');
   const differentPoll = await createFixture(5, 0);
   await json(await anonymous.post(`/api/public/polls/${differentPoll.token}/vote`, { data: {
@@ -153,11 +155,12 @@ export async function checkPollSendBudget({ db, owner, anonymous, dateAt, provid
   const attempts = () => provider.state.attempts.filter(({ payload }) => payload.subject === 'Confirm your Neander Meeting Booking poll vote').length;
   const request = ({ token }, email) => anonymous.post(`/api/public/polls/${token}/vote/request`, { data: { email } });
 
+  const tooMany = { error: 'Too many people are voting right now. Try again in 15 minutes.' };
   const beforePollLimit = attempts();
   await seedUsedPollSends(db, pollScope(scope, first.id), 79);
   assert.deepEqual(await json(await request(first, 'poll-budget-final@example.invalid'), 202), { ok: true });
   assert.equal(attempts(), beforePollLimit + 1, 'The first poll can use its last send');
-  assert.deepEqual(await json(await request(first, 'poll-budget-suppressed@example.invalid'), 202), { ok: true });
+  assert.deepEqual(await json(await request(first, 'poll-budget-suppressed@example.invalid'), 429), tooMany);
   assert.equal(attempts(), beforePollLimit + 1, 'A full poll must suppress sends even with host capacity remaining');
   const otherRecipient = 'poll-budget-other@example.invalid';
   assert.deepEqual(await json(await request(second, otherRecipient), 202), { ok: true });
@@ -172,10 +175,10 @@ export async function checkPollSendBudget({ db, owner, anonymous, dateAt, provid
   const before = attempts();
   const responses = await contendForPollSendBudget(db, () =>
     Promise.all([second, third].map((poll, index) => request(poll, `shared-budget-${index}@example.invalid`))));
-  assert.deepEqual(await Promise.all(responses.map(response => json(response, 202))), [{ ok: true }, { ok: true }]);
+  assert.deepEqual(responses.map(response => response.status()).sort(), [202, 429]);
   assert.equal(attempts(), before + 1, 'The host has one remaining send across both polls');
   assert.equal(await countActive(), 100);
-  assert.deepEqual(await json(await request(second, 'over-budget@example.invalid'), 202), { ok: true });
+  assert.deepEqual(await json(await request(second, 'over-budget@example.invalid'), 429), tooMany);
   assert.equal(attempts(), before + 1, 'Suppressed requests must never reach the mail provider');
   console.log('PASS concurrent confirmation emails share the host send budget');
 }
@@ -227,10 +230,7 @@ export async function checkPollSharedMailBudget({ db, owner, otherOwner, anonymo
   }
   const [first, second, third] = polls;
   assert.notEqual(await hostScope(db, second.id), await hostScope(db, third.id));
-  const request = async (poll, email) => {
-    const path = `/api/public/polls/${poll.token}/vote/request`;
-    assert.deepEqual(await json(await anonymous.post(path, { data: { email } }), 202), { ok: true });
-  };
+  const request = async (poll, email) => (await anonymous.post(`/api/public/polls/${poll.token}/vote/request`, { data: { email } })).status();
   const vote = (poll, email, code) => anonymous.post(`/api/public/polls/${poll.token}/vote`, {
     data: { name: 'Shared budget voter', email, code, optionIds: [poll.options[0].id] },
   });
@@ -239,44 +239,49 @@ export async function checkPollSharedMailBudget({ db, owner, otherOwner, anonymo
     WHERE identifier LIKE $1 AND expires_at > (now() AT TIME ZONE 'UTC')`, [namespace + '%'])).rows[0].total;
 
   const mailbox = 'shared-destination@example.invalid';
-  await request(first, mailbox);
+  assert.equal(await request(first, mailbox), 202);
   const firstAttempt = attempts().at(-1).payload;
   assert.deepEqual(firstAttempt.to, [mailbox]);
-  const code = firstAttempt.text.match(/^([A-Za-z0-9_-]{22})$/m)?.[1];
+  const code = firstAttempt.text.match(/^Neander Meeting Booking poll code: (\d{6})$/m)?.[1];
   assert.ok(code);
-  await contendForPollSendBudget(db, () => Promise.all([request(second, mailbox.toUpperCase()), request(third, mailbox)]));
+  // Two more codes went to this mailbox before, so one of its four is left.
+  await db.query(`INSERT INTO verification (id, identifier, value, expires_at)
+    SELECT id || n::text, identifier, 'used', expires_at FROM verification, generate_series(1, 2) AS n WHERE identifier LIKE $1`, [namespace + '%:to:%']);
+  const shared = await contendForPollSendBudget(db, () => Promise.all([request(second, mailbox.toUpperCase()), request(third, mailbox)]));
+  assert.deepEqual(shared.sort(), [202, 429]);
   assert.equal(attempts().filter(({ payload }) => payload.to.includes(mailbox)).length, 2,
     'Concurrent requests across hosts share the normalized mailbox allowance');
-  assert.equal(await activeCount(), 2, 'Only admitted requests reserve a send');
+  assert.equal(await activeCount(), 4, 'Only admitted requests reserve a send');
   assert.equal((await vote(third, mailbox, code)).status(), 403, 'The original proof is scoped to its poll');
   assert.equal((await vote(first, 'other-mailbox@example.invalid', code)).status(), 403);
   assert.equal((await vote(first, mailbox, code)).status(), 201);
   assert.equal((await vote(first, mailbox, code)).status(), 403, 'The proof is single-use');
-  assert.equal(await activeCount(), 2, 'Using a proof keeps its send reservation');
+  assert.equal(await activeCount(), 4, 'Using a proof keeps its send reservation');
   console.log('PASS concurrent poll confirmation emails share the mailbox allowance across hosts');
 
-  const legacyMailbox = 'previous-release@example.invalid';
-  const legacyCode = await seedPollVoteProof(db, third, legacyMailbox);
-  const beforeLegacyRequest = attempts().length;
-  await request(third, legacyMailbox);
-  assert.equal(attempts().length, beforeLegacyRequest, 'A pre-upgrade proof still enforces the poll cooldown');
+  const waitingMailbox = 'waiting-voter@example.invalid';
+  const waitingCode = await seedPollVoteProof(db, third, waitingMailbox);
+  const beforeRepeat = attempts().length;
+  assert.equal(await request(third, waitingMailbox), 429);
+  assert.equal(attempts().length, beforeRepeat, 'A second code has to wait a moment');
 
   // Reserve prior sends from other fixture hosts, leaving one deployment slot.
-  for (const [index, total] of [75, 75, 75, 71].entries()) {
+  for (const [index, total] of [75, 75, 75, 69].entries()) {
     const historicalHost = namespace + digest(`historical-mail-host-${index}`) + ':';
     await seedUsedPollSends(db, pollScope(historicalHost, 'historical-poll'), total);
   }
   assert.equal(await activeCount(), 299);
   const before = attempts().length;
-  await contendForPollSendBudget(db, () => Promise.all([
+  const last = await contendForPollSendBudget(db, () => Promise.all([
     request(second, 'deployment-budget-a@example.invalid'), request(third, 'deployment-budget-b@example.invalid'),
   ]));
+  assert.deepEqual(last.sort(), [202, 429]);
   assert.equal(attempts().length, before + 1, 'Different hosts share the final deployment send');
   assert.equal(await activeCount(), 300);
-  await request(third, 'deployment-budget-suppressed@example.invalid');
+  assert.equal(await request(third, 'deployment-budget-suppressed@example.invalid'), 429);
   assert.equal(attempts().length, before + 1, 'A full deployment allowance suppresses further mail');
   assert.equal(await activeCount(), 300);
-  assert.equal((await vote(third, legacyMailbox, legacyCode)).status(), 201,
-    'An outstanding proof from the previous release remains redeemable even at the deployment limit');
+  assert.equal((await vote(third, waitingMailbox, waitingCode)).status(), 201,
+    'A code that was sent remains redeemable even at the deployment limit');
   console.log('PASS concurrent poll confirmation emails share the deployment allowance across hosts');
 }

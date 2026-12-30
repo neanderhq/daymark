@@ -142,7 +142,7 @@ test('bookings, polls and password links reach the right mailbox once', { skip: 
     assert.match(cancelled[0].text, /Cancelled by: You/);
     assert.doesNotMatch(cancelled[0].text, /Ill today/, 'A guest’s own words are not mailed to the address they typed');
     assert.match(cancelled[1].text, /Cancelled by: Lena Vogt\nReason: Ill today/);
-    for (const { file } of cancelled) assert.equal(file, undefined);
+    for (const { text, file } of cancelled) { assert.match(file, /METHOD:CANCEL[\s\S]*SEQUENCE:2[\s\S]*STATUS:CANCELLED/); assert.match(text, /delete it there/); }
   });
 
   await t.test('a failed or missing email service never undoes the booking', async () => {
@@ -175,7 +175,7 @@ test('bookings, polls and password links reach the right mailbox once', { skip: 
     const { rows: options } = await db.query('SELECT id FROM poll_option ORDER BY start_utc');
     for (const [name, email, timezone] of [['Ada', 'ada@example.invalid', 'America/New_York'], ['Kenji', 'kenji@example.invalid', 'Asia/Tokyo'], ['Old page', 'old@example.invalid', undefined]]) {
       assert.equal((await requestPollVoteCode(poll.token, { email })).status, 202);
-      const code = take()[0].text.match(/^([\w-]{22})$/m)[1];
+      const code = take()[0].text.match(/^Neander Meeting Booking poll code: (\d{6})$/m)[1];
       assert.equal((await submitPollVote(poll.token, { name, email, optionIds: [options[0].id], code, ...(timezone ? { timezone } : {}) })).status, 201);
     }
     const { id, confirmationToken } = await bookPollOption({ hostId: 'host', pollId: poll.id, startUtc: start(8), extraAttendees: [{ name: 'Sam', email: 'sam@example.invalid' }] });
@@ -363,8 +363,8 @@ test('bookings, polls and password links reach the right mailbox once', { skip: 
     const { rows: [poll] } = await db.query("SELECT id, token FROM poll WHERE title = 'Retro'");
     const { rows: options } = await db.query('SELECT id FROM poll_option WHERE poll_id = $1 ORDER BY start_utc', [poll.id]);
     const vote = async (option) => {
-      assert.deepEqual(await requestPollVoteCode(poll.token, { email: 'ivo@example.invalid' }), { status: 202, send: true });
-      const code = take()[0].text.match(/^([\w-]{22})$/m)[1];
+      assert.deepEqual(await requestPollVoteCode(poll.token, { email: 'ivo@example.invalid' }), { status: 202 });
+      const code = take()[0].text.match(/^Neander Meeting Booking poll code: (\d{6})$/m)[1];
       return (await submitPollVote(poll.token, { name: 'Ivo', email: 'ivo@example.invalid', optionIds: [option], code })).status;
     };
     assert.equal(await vote(options[0].id), 201);
@@ -374,6 +374,56 @@ test('bookings, polls and password links reach the right mailbox once', { skip: 
     await bookPollOption({ hostId: 'host', pollId: poll.id, startUtc: start(41), extraAttendees: [] });
     assert.deepEqual(await counts(), [[0, false], [1, false]]);
     take();
+  });
+
+  await t.test('a poll code is six digits, only the newest works, and five wrong tries close it', async () => {
+    const { requestPollVoteCode } = await import('../server/poll-vote-proof.ts');
+    await createPoll('host', { title: 'Codes', durationMinutes: 30, showVotes: true, options: [start(44).toISOString(), start(45).toISOString()] });
+    const { rows: [poll] } = await db.query("SELECT id, token FROM poll WHERE title = 'Codes'");
+    const { rows: [option] } = await db.query('SELECT id FROM poll_option WHERE poll_id = $1 LIMIT 1', [poll.id]);
+    const email = 'nia@example.invalid';
+    const ask = async () => { const { status } = await requestPollVoteCode(poll.token, { email }); return [status, take()[0]?.text.match(/poll code: (\d{6})$/m)[1]]; };
+    const vote = async code => { const { status, error } = await submitPollVote(poll.token, { name: 'Nia', email, optionIds: [option.id], code }); return [status, error]; };
+    const wait = () => db.query("UPDATE verification SET created_at = created_at - interval '31 seconds'");
+    const [, first] = await ask();
+    assert.deepEqual(await ask(), [429, undefined]);
+    await wait();
+    const [status, second] = await ask();
+    assert.equal(status, 202);
+    if (first !== second) assert.equal((await vote(first))[0], 403, 'The older code no longer works');
+    const wrong = second === '000000' ? '111111' : '000000';
+    // All at once, so that nobody gets more tries by hurrying.
+    const tries = await Promise.all(Array.from({ length: first === second ? 5 : 4 }, () => vote(wrong)));
+    assert.ok(tries.every(([code]) => code === 403) && tries.some(([, error]) => /too many/.test(error)));
+    assert.equal((await vote(second))[0], 403, 'A closed code does not work');
+    await wait();
+    const [, third] = await ask();
+    assert.equal((await vote(`${third.slice(0, 3)} ${third.slice(3)}`))[0], 201);
+    assert.equal((await vote(third))[0], 403, 'A code works once');
+  });
+
+  await t.test('one meeting can have a place of its own, and everybody hears about it once', async () => {
+    const { id, confirmationToken } = await book(46);
+    take();
+    await bookings.changeBookingPlace({ hostId: 'host', bookingId: id, place: 'https://meet.example/room' });
+    const changed = take();
+    assert.deepEqual(changed.map(({ to }) => to), ['lena@example.invalid', 'maya@example.invalid']);
+    for (const { text, file } of changed) { assert.match(text, /Where: https:\/\/meet.example\/room/); assert.match(file, /SEQUENCE:1[\s\S]*LOCATION:https/); }
+    await bookings.changeBookingPlace({ hostId: 'host', bookingId: id, place: 'https://meet.example/room' });
+    assert.equal(take().length, 0, 'The same place is no change');
+    await bookings.rescheduleBookingByConfirmationToken({ confirmationToken, startUtc: start(47) });
+    for (const { file } of take()) assert.match(file, /SEQUENCE:2[\s\S]*LOCATION:https/);
+    await bookings.changeBookingPlace({ hostId: 'host', bookingId: id, place: null });
+    for (const { text, file } of take()) { assert.doesNotMatch(text + file, /Room 2|meet.example/); assert.match(file, /SEQUENCE:3/); }
+    await assert.rejects(bookings.changeBookingPlace({ hostId: 'somebody', bookingId: id, place: 'x' }));
+    await bookings.cancelBookingAsHost({ hostId: 'host', bookingId: id });
+    for (const { file } of take()) assert.match(file, /SEQUENCE:4/);
+    await assert.rejects(bookings.changeBookingPlace({ hostId: 'host', bookingId: id, place: 'Late' }));
+
+    await createPoll('host', { title: 'With a place', durationMinutes: 30, showVotes: true, location: 'Studio 4', options: [start(48).toISOString(), start(49).toISOString()] });
+    const { rows: [poll] } = await db.query("SELECT id FROM poll WHERE title = 'With a place'");
+    await bookPollOption({ hostId: 'host', pollId: poll.id, startUtc: start(48), extraAttendees: [{ name: 'Sam', email: 'sam@example.invalid' }] });
+    for (const { text, file } of take()) assert.match(text + file, /Where: Studio 4[\s\S]*LOCATION:Studio 4/);
   });
 
   await t.test('a known contact and a deleted link are handled', async () => {

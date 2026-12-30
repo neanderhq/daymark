@@ -4,6 +4,7 @@ import { useRef, useState } from "react"
 import { flushSync } from "react-dom"
 import { Check, LoaderCircle, Pencil, X } from "lucide-react"
 import { SettingRow } from "./setting-row"
+import { Tip } from "./tip";
 
 // A short text edited where it stands: it keeps its place, size and line breaks. Copy unchanged. Styles live in standard.css.
 
@@ -59,15 +60,15 @@ export function InlineText({ id, label, help, value, maxLength, autoComplete, on
                   if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); if (!busy) stop() }
                 }} />
             </span>
-            <button type="button" aria-label={`Save ${thing}`} aria-disabled={busy} aria-busy={busy} onClick={() => void save()}>
+            <Tip label="Save"><button type="button" aria-label={`Save ${thing}`} aria-disabled={busy} aria-busy={busy} onClick={() => void save()}>
               {busy ? <LoaderCircle className="animate-spin" /> : <Check />}
-            </button>
-            <button type="button" aria-label="Cancel" aria-disabled={busy} onClick={() => { if (!busy) stop() }}><X /></button>
+            </button></Tip>
+            <Tip label="Cancel"><button type="button" aria-label="Cancel" aria-disabled={busy} onClick={() => { if (!busy) stop() }}><X /></button></Tip>
           </>
         ) : (
           <>
             <span>{value}</span>
-            <button ref={pencil} type="button" aria-label={`Edit ${thing}`} onClick={start}><Pencil /></button>
+            <Tip label={`Edit ${thing}`}><button ref={pencil} type="button" aria-label={`Edit ${thing}`} onClick={start}><Pencil /></button></Tip>
           </>
         )}
       </div>

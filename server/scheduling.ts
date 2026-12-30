@@ -6,6 +6,7 @@ import { availabilityRange, bookingQuestion, eventType } from "./schema";
 
 export const invalidEventDetailsMessage = "Check the event details.";
 export const invalidQuestionDetailsMessage = "Check the question.";
+export const changedElsewhereMessage = "This was changed somewhere else. Reload to see the newest version, then make your change again.";
 export const invalidAvailabilityDetailsMessage = "Check your hours.";
 
 export type EventTypeInput = {
@@ -67,7 +68,7 @@ export type BlockedTimeInput = {
   note: string | null;
 };
 
-type Validated<T> = { ok: true; value: T } | { ok: false; error: string; field?: "slug" };
+type Validated<T> = { ok: true; value: T } | { ok: false; error: string; field?: "slug" | "options" };
 
 export const invalidAvailabilityRulesMessage =
   "Enter valid buffers, notice, booking horizon, start-time increment and meeting limits.";
@@ -100,6 +101,13 @@ function normalizeOptionalText(value: unknown, maxLength: number): string | null
   if (typeof value !== "string") return "invalid";
   const text = value.trim();
   return text.length <= maxLength ? (text.length === 0 ? null : text) : "invalid";
+}
+
+/** Where a meeting is. Undefined when it is no text or too long. */
+export function normalizePlace(value: unknown): string | null | undefined {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "string" || value.trim().length > 500) return undefined;
+  return value.trim() || null;
 }
 
 function isCalendarDate(value: unknown): value is string {
@@ -182,6 +190,11 @@ export function validateQuestionInput(body: Record<string, unknown>): Validated<
       return { ok: false, error: "Single-choice questions need 1–20 non-empty options." };
     }
     options = body.options.map((option) => (option as string).trim());
+    const seen = new Set<string>();
+    for (const option of options) {
+      if (seen.has(option.toLowerCase())) return { ok: false, error: `“${option}” is in the list twice. Each choice must be different.`, field: "options" };
+      seen.add(option.toLowerCase());
+    }
   } else if (questionType === "single_choice") {
     return { ok: false, error: "Single-choice questions need 1–20 non-empty options." };
   }

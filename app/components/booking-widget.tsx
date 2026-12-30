@@ -11,6 +11,7 @@ import { BookingWeek } from "./booking-week";
 import { useBookingView, useClock } from "./guest-clock";
 import { LogoLoader } from "./logo-loader";
 import { ProductMark } from "./product-mark";
+import { Tip } from "./tip";
 import { Button, Choice, ErrorField, Field, Input, SearchSelect, TextArea } from "./ui";
 import { zones, zonesWith } from "./zones";
 import { addDaysToDateString as addDays, formatDay, formatInstant, formatTimeInTimezone, formatTimeSpan, getDateInTimezone, zoneName } from "../../server/timezone";
@@ -339,6 +340,11 @@ export function BookingWidget({
         return;
       }
       if (reschedule) {
+        // Back must not lead to a step that is done. Only then the page loads the new time.
+        if (steps && stepOf(window.history.state)) await new Promise(done => {
+          window.addEventListener("popstate", done, { once: true });
+          window.history.go(-stepOf(window.history.state));
+        });
         reschedule.onRescheduled();
         return;
       }
@@ -365,6 +371,32 @@ export function BookingWidget({
     switched.current = false;
     frame.current?.querySelector<HTMLButtonElement>('[aria-label="View"] [aria-pressed="true"]')?.focus();
   }, [view]);
+  // Every step of a guest is one step of the browser's Back button. What was typed stays.
+  const steps = !reschedule?.bookingId, step = !selected ? 0 : verifyingEmail ? 2 : 1, chosenBefore = useRef<string | null>(null);
+  if (selected) chosenBefore.current = selected;
+  const stepOf = (state: unknown) => Number((state as { bookingStep?: number } | null)?.bookingStep ?? 0);
+  useEffect(() => {
+    if (!steps) return;
+    const now = stepOf(window.history.state);
+    for (let next = now + 1; next <= step; next++) window.history.pushState({ bookingStep: next }, "");
+    // The chosen time was taken, for example, so the page went back by itself.
+    if (step < now) window.history.go(step - now);
+  }, [steps, step]);
+  useEffect(() => {
+    if (!steps) return;
+    const follow = (event: PopStateEvent) => {
+      const next = stepOf(event.state);
+      setSubmitError(""); setCodeNote("");
+      setSelected(now => next ? now ?? chosenBefore.current : null);
+      if (next < 2) { setVerifyingEmail(false); setVerificationCode(""); }
+    };
+    window.addEventListener("popstate", follow);
+    return () => {
+      window.removeEventListener("popstate", follow);
+      // Closed in the middle, on the same page.
+      if (stepOf(window.history.state)) window.history.go(-stepOf(window.history.state));
+    };
+  }, [steps]);
   const moving = Boolean(reschedule);
   useEffect(() => { if (moving) pickerHeading.current?.focus(); }, [moving]);
   const formStep = reschedule
@@ -415,8 +447,8 @@ export function BookingWidget({
   const picker = view === "week" && mounted ? <div data-week-part="">
     <div data-week-bar="">
       <h3 aria-live="polite">{weekWords(week)}</h3>
-      <Button type="button" variant="secondary" aria-label="Previous 7 days" disabled={week[0] <= today} onClick={() => chooseWeek(-1)}><ChevronLeft aria-hidden /></Button>
-      <Button type="button" variant="secondary" aria-label="Next 7 days" disabled={Boolean(maximumDate && addDays(week[0], 7) > maximumDate)} onClick={() => chooseWeek(1)}><ChevronRight aria-hidden /></Button>
+      <Tip label="Previous 7 days"><Button type="button" variant="secondary" aria-label="Previous 7 days" disabled={week[0] <= today} onClick={() => chooseWeek(-1)}><ChevronLeft aria-hidden /></Button></Tip>
+      <Tip label="Next 7 days"><Button type="button" variant="secondary" aria-label="Next 7 days" disabled={Boolean(maximumDate && addDays(week[0], 7) > maximumDate)} onClick={() => chooseWeek(1)}><ChevronRight aria-hidden /></Button></Tip>
       <div>{clockSwitch}{viewSwitch}</div>
     </div>
     {taken}
@@ -496,6 +528,7 @@ export function BookingWidget({
             <Button type="submit" disabled={submitPending} aria-busy={submitPending}>{submitPending && <LoaderCircle aria-hidden data-loader="spin" />}{submitPending ? formStep.pending : formStep.submit}</Button>
             <Button type="button" variant="secondary" disabled={submitPending} onClick={() => {
               setSubmitError("");
+              if (steps && stepOf(window.history.state) === step) return window.history.back();
               if (!verifyingEmail) return setSelected(null);
               setVerifyingEmail(false); setVerificationCode(""); setCodeNote("");
             }}><ArrowLeft aria-hidden />Back</Button>

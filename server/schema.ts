@@ -22,6 +22,8 @@ export const eventType = pgTable(
     active: boolean("active").default(true).notNull(),
     requireEmailCode: boolean("require_email_code").default(false).notNull(),
     isDefault: boolean("is_default").default(false).notNull(),
+    /** Meetings keep the name and the place of an event type that was deleted, so its row stays. */
+    deletedAt: timestamp("deleted_at"),
     createdAt: timestamp("created_at").defaultNow().notNull(),
     updatedAt: timestamp("updated_at")
       .defaultNow()
@@ -30,7 +32,7 @@ export const eventType = pgTable(
   },
   (table) => [
     uniqueIndex("event_type_default_owner_idx").on(table.userId).where(sql`${table.isDefault}`),
-    uniqueIndex("event_type_userId_slug_unique").on(table.userId, table.slug),
+    uniqueIndex("event_type_userId_slug_unique").on(table.userId, table.slug).where(sql`${table.deletedAt} is null`),
   ],
 );
 
@@ -160,6 +162,10 @@ export const booking = pgTable(
     cancellationActor: text("cancellation_actor").$type<BookingCancellationActor>(),
     cancellationReason: text("cancellation_reason"),
     rescheduleHistory: jsonb("reschedule_history").$type<BookingRescheduleHistoryEntry[]>().default([]).notNull(),
+    /** Only when this meeting has a place of its own. Empty text means that it has none. */
+    location: text("location"),
+    /** Every change of the place counts like a move, so emails, calendars and the reminder know the newest version. */
+    placeChanges: integer("place_changes").default(0).notNull(),
     confirmationToken: text("confirmation_token").notNull(),
     pollId: text("poll_id").references(() => poll.id, { onDelete: "set null" }),
     bookingLinkId: text("booking_link_id").references(() => bookingLink.id, { onDelete: "set null" }),
@@ -223,6 +229,7 @@ export const poll = pgTable(
     title: text("title").notNull(),
     description: text("description"),
     durationMinutes: integer("duration_minutes").notNull(),
+    location: text("location"),
     token: text("token").notNull(),
     showVotes: boolean("show_votes").default(false).notNull(),
     status: text("status").$type<PollStatus>().default("open").notNull(),
@@ -340,7 +347,7 @@ export const bookingAttendee = pgTable(
   ],
 );
 
-export type BookingEmailKind = "confirmed" | "rescheduled" | "cancelled";
+export type BookingEmailKind = "confirmed" | "rescheduled" | "place" | "cancelled";
 export type BookingEmailAudience = "guest" | "host" | "voter" | "added";
 export type BookingEmailStatus = "pending" | "accepted" | "failed" | "unknown" | "unconfigured" | "superseded" | "limited";
 

@@ -15,7 +15,7 @@ import { RowMenu } from "../row-menu";
 import { send, words } from "../send";
 import { Button, Choice, EmptyState, Field, Input, Status, TextArea, Tick } from "../ui";
 
-export type EventRecord = { id: string; name: string; description: string | null; durationMinutes: number; location: string | null; slug: string; active: boolean; requireEmailCode: boolean; isDefault: boolean; updatedAt: string };
+export type EventRecord = { id: string; name: string; description: string | null; durationMinutes: number; location: string | null; slug: string; active: boolean; requireEmailCode: boolean; isDefault: boolean; updatedAt: string; /** Booked and still to come. */ meetings: number };
 export type QuestionRecord = { id: string; label: string; questionType: "short_text" | "long_text" | "single_choice"; options: string[] | null; required: boolean };
 
 const kinds = [{ value: "short_text", label: "Short answer" }, { value: "long_text", label: "Long answer" }, { value: "single_choice", label: "Pick one of a list" }];
@@ -23,7 +23,8 @@ const ending = (name: string) => name.normalize("NFKD").replace(/[\u0300-\u036f]
 const fields = ({ name, description, durationMinutes, location, slug, active, requireEmailCode }: EventRecord) => ({ name, description, durationMinutes, location, slug, active, requireEmailCode });
 
 export function EventTypes({ events, questions, username, origin, canSendEmail }: { canSendEmail: boolean; events: EventRecord[]; questions: QuestionRecord[]; username: string | null; origin: string }) {
-  const router = useRouter(), wanted = useSearchParams().get("page");
+  const router = useRouter(), params = useSearchParams(), wanted = params.get("page"), copied = params.get("copy");
+  const [removing, setRemoving] = useState<EventRecord>();
   const editing = events.find(event => event.id === wanted), open = wanted === "new" || !!editing;
   const show = (page: string) => window.history.pushState(null, "", `/dashboard/event-type?page=${page}`);
   const close = () => window.history.replaceState(null, "", "/dashboard/event-type");
@@ -59,19 +60,34 @@ export function EventTypes({ events, questions, username, origin, canSendEmail }
             event.active && !!username && { label: "Copy link", onSelect: () => copyLink(origin + path(event)) },
             event.active && !!username && { label: "Open booking page", href: path(event) },
             event.isDefault && event.active && { label: "Make a link for one booking", href: "/dashboard/links?new=once" },
+            { label: "Make a copy", onSelect: () => show(`new&copy=${encodeURIComponent(event.id)}`) },
             { label: event.active ? "Pause booking" : "Open for booking", onSelect: () => void change(event) },
+            { label: "Delete event type", destructive: true, onSelect: () => events.length > 1 ? setRemoving(event) : notify("This is your only event type. Add another one first, or pause it.") },
           ]} /></td>
         </tr>)}</tbody>
       </table>
     </div>
     <Questions questions={questions} />
-    {open && <EventForm key={wanted} event={editing} username={username} host={origin.replace(/^https?:\/\//, "")} canSendEmail={canSendEmail} close={close} />}
+    {open && <EventForm key={`${wanted} ${copied}`} event={editing} source={wanted === "new" ? events.find(event => event.id === copied) : undefined} taken={events.map(event => event.slug)} username={username} host={origin.replace(/^https?:\/\//, "")} canSendEmail={canSendEmail} close={close} />}
+    <Confirm open={!!removing} title={`Delete ${removing?.name ?? "this event type"}?`} action="Delete event type" onClose={() => setRemoving(undefined)}
+      description={`${removing?.isDefault ? "Its link and its unused links for one booking stop" : "Its link stops"} working. ${!removing?.meetings ? "Past meetings stay in Bookings." : removing.meetings === 1 ? "The meeting that is booked stays." : `The ${removing.meetings} meetings that are booked stay.`} This cannot be undone.`}
+      onConfirm={async () => { await send("/api/event-type", "DELETE", { id: removing!.id }); notify("Event type deleted."); router.refresh(); }} />
   </>;
 }
 
-function EventForm({ event, username, host, canSendEmail, close }: { canSendEmail: boolean; event?: EventRecord; username: string | null; host: string; close: () => void }) {
+/** An ending no other event type has: "call", "call-2", "call-3". */
+function freeEnding(wanted: string, taken: string[]) {
+  let slug = wanted;
+  for (let number = 2; taken.includes(slug); number++) slug = `${wanted.slice(0, 60)}-${number}`;
+  return slug;
+}
+
+function EventForm({ event, source, taken, username, host, canSendEmail, close }: { canSendEmail: boolean; event?: EventRecord; /** What a new one is a copy of. */ source?: EventRecord; taken: string[]; username: string | null; host: string; close: () => void }) {
   const router = useRouter();
-  const start = { name: event?.name ?? "", description: event?.description ?? "", duration: String(event?.durationMinutes ?? 30), location: event?.location ?? "", slug: event?.slug ?? "", active: event?.active ?? true, requireEmailCode: event?.requireEmailCode ?? false };
+  const [start] = useState(() => {
+    const like = event ?? source, name = event?.name ?? (source ? `Copy of ${source.name}`.slice(0, 80).trim() : "");
+    return { name, description: like?.description ?? "", duration: String(like?.durationMinutes ?? 30), location: like?.location ?? "", slug: event?.slug ?? freeEnding(ending(name), taken), active: like?.active ?? true, requireEmailCode: like?.requireEmailCode ?? false };
+  });
   const [form, setForm] = useState(start), [ownSlug, setOwnSlug] = useState(!!event);
   const [done, setDone] = useState(false);
   const unsaved = !done && JSON.stringify(form) !== JSON.stringify(start);
@@ -84,7 +100,7 @@ function EventForm({ event, username, host, canSendEmail, close }: { canSendEmai
     setDone(true); close(); notify(event ? "Event type saved." : "Event type created."); router.refresh();
   });
   return <FormDrawer open close={close} title={event ? "Edit event type" : "New event type"} save={save} unsaved={unsaved} action={event ? "Save" : "Create event type"} shown={["slug"]}>
-    <Input id="event-name" label="Name" maxLength={80} required value={form.name} onChange={({ target }) => set({ name: target.value, ...(ownSlug ? {} : { slug: ending(target.value) }) })} />
+    <Input id="event-name" label="Name" maxLength={80} required value={form.name} onChange={({ target }) => set({ name: target.value, ...(ownSlug ? {} : { slug: ending(target.value) && freeEnding(ending(target.value), taken) }) })} />
     <DurationField id="event-duration" value={form.duration} onChange={duration => set({ duration })} />
     <Input id="event-location" label="Where" optional maxLength={500} hint="A video link, a phone number or an address. Guests see it when they book and in their emails." value={form.location} onChange={({ target }) => set({ location: target.value })} />
     <TextArea id="event-description" label="Description" optional rows={4} maxLength={2000} value={form.description} onChange={({ target }) => set({ description: target.value })} />
@@ -142,10 +158,10 @@ function QuestionForm({ question, close }: { question?: QuestionRecord; close: (
     });
     close(); notify(question ? "Question saved." : "Question added."); router.refresh();
   });
-  return <FormWindow open close={close} title={question ? "Edit question" : "Add a question"} save={save} unsaved={JSON.stringify(form) !== JSON.stringify(start)} action={question ? "Save" : "Add question"}>
+  return <FormWindow open close={close} title={question ? "Edit question" : "Add a question"} save={save} unsaved={JSON.stringify(form) !== JSON.stringify(start)} action={question ? "Save" : "Add question"} shown={["options"]}>
     <Input id="question-label" label="Question" maxLength={160} required value={form.label} onChange={({ target }) => set({ label: target.value })} />
     <Field id="question-type" label="Kind of answer"><Choice id="question-type" value={form.questionType} options={kinds} onChange={questionType => set({ questionType: questionType as QuestionRecord["questionType"] })} /></Field>
-    {form.questionType === "single_choice" && <TextArea id="question-options" label="Choices" hint="One on each line." rows={4} required value={form.options} onChange={({ target }) => set({ options: target.value })} />}
+    {form.questionType === "single_choice" && <TextArea id="question-options" label="Choices" hint="One on each line." error={save.errorFor("options")} rows={4} required value={form.options} onChange={({ target }) => set({ options: target.value })} />}
     <Tick checked={form.required} onChange={required => set({ required })}>Guests must answer it</Tick>
   </FormWindow>;
 }

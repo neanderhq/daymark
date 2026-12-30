@@ -32,7 +32,7 @@ async function certify(t, { missingHost = false } = {}) {
     to: [{ address: reader === 'host-reader' ? host : guest }],
   });
   const slots = Array.from({ length: 12 }, (_, index) => new Date(Date.now() + index * 5 * 60_000).toISOString());
-  const code = '204816', ballotCode = 'v'.repeat(22);
+  const code = '204816', ballotCode = '730915';
   let verified = false, votes = [], photo, booked, title;
 
   function identity(action, body) {
@@ -63,7 +63,7 @@ async function certify(t, { missingHost = false } = {}) {
     if (at === 'POST /api/polls') return json({ id: 'poll', token: 'poll', options: [{ id: 'option' }] }, 201);
     if (at === 'GET /api/public/polls/poll') return json({ votes });
     if (at === 'POST /api/public/polls/poll/vote/request') {
-      deliver('guest-reader', 'Confirm your Neander Meeting Booking poll vote', 'Your code:\n' + ballotCode + '\n');
+      deliver('guest-reader', 'Confirm your Neander Meeting Booking poll vote', 'Neander Meeting Booking poll code: ' + ballotCode + '\n');
       return json({}, 202);
     }
     if (at === 'POST /api/public/polls/poll/vote') {

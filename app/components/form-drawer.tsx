@@ -3,6 +3,7 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { useBackGuard } from "./back-guard";
 import { RecordDrawer } from "./record-drawer";
 import { SendError, words } from "./send";
 import { Button, ErrorField } from "./ui";
@@ -63,6 +64,7 @@ export function FormWindow({ open, close, title, description, save, unsaved, act
   useWarn(open && unsaved);
   const form = useProblemField(save.saving ? undefined : save.problem?.field);
   const leave = () => { if (!save.saving) { if (unsaved) setAsking(true); else close(); } };
+  const back = useBackGuard(open && (unsaved || save.saving), leave);
   return <Dialog open={open} onOpenChange={next => { if (!next) leave(); }}>
     <DialogContent data-motion="dialog" {...(description ? {} : { "aria-describedby": undefined })}>
       <DialogHeader><DialogTitle>{title}</DialogTitle>{description && <DialogDescription>{description}</DialogDescription>}</DialogHeader>
@@ -74,10 +76,10 @@ export function FormWindow({ open, close, title, description, save, unsaved, act
           <Button type="submit" disabled={save.saving}>{save.saving ? pending : action}</Button>
         </DialogFooter>
       </form>
-      <AlertDialog open={asking} onOpenChange={setAsking}>
+      <AlertDialog open={asking} onOpenChange={next => { setAsking(next); if (!next) back.stay(); }}>
         <AlertDialogContent data-motion="dialog">
           <AlertDialogHeader><AlertDialogTitle>Discard what you typed?</AlertDialogTitle><AlertDialogDescription>It has not been saved.</AlertDialogDescription></AlertDialogHeader>
-          <AlertDialogFooter><AlertDialogCancel autoFocus>Keep editing</AlertDialogCancel><AlertDialogAction onClick={close}>Discard</AlertDialogAction></AlertDialogFooter>
+          <AlertDialogFooter><AlertDialogCancel autoFocus>Keep editing</AlertDialogCancel><AlertDialogAction onClick={() => { close(); back.leave(); }}>Discard</AlertDialogAction></AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
     </DialogContent>

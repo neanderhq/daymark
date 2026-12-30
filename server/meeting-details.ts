@@ -1,21 +1,30 @@
-import { bookingLink, eventType, poll } from "./schema";
+import { booking, bookingLink, eventType, poll } from "./schema";
 
 export const meetingFields = {
   eventTitle: eventType.name, eventLocation: eventType.location,
   oneOffTitle: bookingLink.meetingName, oneOffLocation: bookingLink.location,
-  pollTitle: poll.title,
+  pollTitle: poll.title, pollLocation: poll.location,
+  ownLocation: booking.location,
 };
 
 type Meeting = {
   eventTitle: string | null; eventLocation: string | null;
-  oneOffTitle: string | null; oneOffLocation: string | null; pollTitle: string | null;
+  oneOffTitle: string | null; oneOffLocation: string | null;
+  pollTitle: string | null; pollLocation: string | null;
+  ownLocation: string | null;
 };
 
 export function meetingTitle(meeting: Meeting) {
   return meeting.pollTitle ?? meeting.oneOffTitle ?? meeting.eventTitle ?? "Meeting";
 }
 
-// A poll has no place of its own. The page it is booked through describes a different meeting.
+// The page a poll is booked through describes a different meeting, so its place never counts for the poll.
 export function meetingLocation(meeting: Meeting) {
-  return meeting.pollTitle === null ? meeting.oneOffLocation ?? meeting.eventLocation : null;
+  if (typeof meeting.ownLocation === "string") return meeting.ownLocation || null;
+  return meeting.pollTitle === null ? meeting.oneOffLocation ?? meeting.eventLocation : meeting.pollLocation;
+}
+
+/** Grows with every move, change of the place and cancellation. */
+export function bookingRevision({ history, placeChanges, cancelled = false }: { history: unknown[]; placeChanges: number; cancelled?: boolean }) {
+  return history.length + placeChanges + (cancelled ? 1 : 0);
 }

@@ -248,7 +248,7 @@ export async function POST(request: Request) {
           }
           const [lease] = await transaction.select({ expiresAt: sessions.expiresAt }).from(sessions)
             .where(and(forUser, eq(sessions.id, recoveredId)));
-          if (lease) return { kind: "session" as const, cookie, expiresAt: lease.expiresAt };
+          if (lease) return { kind: "session" as const, cookie, expiresAt: lease.expiresAt, unnamed: false };
           // A consumed device ID remains bound to its original lease, including
           // when the browser missed the cookie and the original lease rotated.
           if (deviceId) return { kind: "stale-exchange" as const };
@@ -389,7 +389,7 @@ export async function POST(request: Request) {
         id, identifier, value: authenticatedAt.toISOString(), expiresAt: new Date(now.getTime() + issuanceWindow),
         createdAt: now, updatedAt: now,
       });
-      return { kind: "session" as const, cookie, expiresAt };
+      return { kind: "session" as const, cookie, expiresAt, unnamed: !profile && !normalizeWorkspaceName(input.workspace) };
     }, { isolationLevel: "read committed" }));
     if (session === exchangeBusy) return Response.json({ error: "Sign-in is busy. Try again shortly." }, { status: 503 });
     if (!session) return Response.json({ error: "Too many recent sign-ins. Try again shortly." }, { status: 429 });
@@ -409,7 +409,7 @@ export async function POST(request: Request) {
           : `Sign out on another device or replace the ${oldest}.`,
       }, { status: 429 });
     }
-    const response = NextResponse.json({ ok: true });
+    const response = NextResponse.json({ ok: true, unnamed: session.unnamed });
     response.cookies.set(sessionCookieName(), session.cookie, {
       httpOnly: true, sameSite: "lax", secure: new URL(process.env.DAYMARK_APP_URL!).protocol === "https:",
       path: "/", maxAge: Math.max(0, Math.ceil((session.expiresAt.getTime() - Date.now()) / 1000)),

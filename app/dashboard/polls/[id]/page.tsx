@@ -12,11 +12,11 @@ export default async function PollDetailPage({ params }: { params: Promise<{ id:
   const host = await requireHost(), { id } = await params;
   const [poll, answers] = await Promise.all([getHostPoll(host.id, id), getPollResults(host.id, id)]);
   if (!poll || !answers) redirect("/dashboard/polls");
-  const { title, description, durationMinutes, token, showVotes, status, createdAt, booking } = poll;
+  const { title, description, location, durationMinutes, token, showVotes, status, createdAt, booking } = poll;
   return <>
     <WorkspaceHeader user={host} record={title} />
     <PollDetail timezone={host.timezone} origin={new URL(process.env.DAYMARK_APP_URL!).origin} votesTruncated={answers.votesTruncated}
-      poll={{ id, title, description, durationMinutes, token, showVotes, status, createdAt: createdAt.toISOString(), booking: booking && { id: booking.id, startUtc: booking.startUtc.toISOString(), status: booking.status } }}
+      poll={{ id, title, description, location, durationMinutes, token, showVotes, status, createdAt: createdAt.toISOString(), booking: booking && { id: booking.id, startUtc: booking.startUtc.toISOString(), status: booking.status } }}
       results={answers.results.map(result => ({ ...result, startUtc: result.startUtc.toISOString() }))} />
   </>;
 }

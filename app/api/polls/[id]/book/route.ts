@@ -14,7 +14,7 @@ import {
   PollNotFoundError,
   pollNotFoundMessage,
 } from "../../../../../server/polls";
-import { hasOnlyKeys, readJsonBody } from "../../../../../server/scheduling";
+import { hasOnlyKeys, normalizePlace, readJsonBody } from "../../../../../server/scheduling";
 import { parseUtcStart } from "../../../bookings/action-utils";
 
 type RouteContext = { params: Promise<{ id: string }> };
@@ -25,11 +25,14 @@ export async function POST(request: Request, context: RouteContext) {
 
   const { id } = await context.params;
   const body = await readJsonBody(request);
-  if (!body || !hasOnlyKeys(body, ["startUtc", "extraAttendees"]) || !("startUtc" in body)) {
+  if (!body || !hasOnlyKeys(body, ["startUtc", "extraAttendees", "location"]) || !("startUtc" in body)) {
     return Response.json({ error: invalidPollDetailsMessage }, { status: 400 });
   }
   const startUtc = parseUtcStart(body.startUtc);
   if (!startUtc) return Response.json({ error: "Choose a time." }, { status: 400 });
+
+  const location = normalizePlace(body.location);
+  if (location === undefined) return Response.json({ error: "Keep the place under 500 characters." }, { status: 400 });
 
   let extraAttendees: { name: string; email: string }[] | undefined;
   if (body.extraAttendees !== undefined) {
@@ -51,6 +54,7 @@ export async function POST(request: Request, context: RouteContext) {
       pollId: id,
       startUtc,
       extraAttendees,
+      ...("location" in body ? { location: location ?? "" } : {}),
     });
     return Response.json(created, { status: 201 });
   } catch (error) {

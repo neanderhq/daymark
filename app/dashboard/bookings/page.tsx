@@ -1,4 +1,4 @@
-import { asc, desc, eq } from "drizzle-orm";
+import { and, asc, desc, eq, isNull } from "drizzle-orm";
 import { redirect } from "next/navigation";
 
 import { PageHeading } from "../../components/app-shell";
@@ -21,7 +21,7 @@ export default async function BookingsPage({ searchParams }: { searchParams: Pro
   const text = (name: string) => { const value = params[name]; return (Array.isArray(value) ? value[0] : value) ?? ""; };
   const view: BookingView = text("view") === "past" || text("view") === "cancelled" ? text("view") as BookingView : "upcoming";
   const page = /^[1-9]\d{0,5}$/.test(text("page")) ? Number(text("page")) : 1;
-  const events = await getDb().select({ value: eventType.id, label: eventType.name }).from(eventType).where(eq(eventType.userId, host.id)).orderBy(desc(eventType.isDefault), asc(eventType.name));
+  const events = await getDb().select({ value: eventType.id, label: eventType.name }).from(eventType).where(and(eq(eventType.userId, host.id), isNull(eventType.deletedAt))).orderBy(desc(eventType.isDefault), asc(eventType.name));
   const options = [...events, { value: "links", label: "Links with fixed times" }, { value: "polls", label: "Polls" }];
   const meetings = text("meeting").split(",").filter(value => options.some(option => option.value === value));
   const search = text("q").slice(0, 100), filter = { view, search, meetings };
