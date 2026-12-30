@@ -14,12 +14,13 @@ export type BookingMode = "idle" | "cancel" | "move";
 type Authorization = { kind: "invitee"; token: string } | { kind: "host"; bookingId: string };
 
 /** Move or cancel a meeting, for the host and for the guest. */
-export function BookingActions({ authorization, username, eventSlug, durationMinutes, timezone, horizonDays, initial = "idle" }: {
+export function BookingActions({ authorization, username, eventSlug, durationMinutes, timezone, horizonDays, initial = "idle", onMove }: {
   authorization: Authorization;
   /** Empty when the times of this meeting are fixed. */
   username: string | null;
   eventSlug: string; durationMinutes: number; timezone: string; horizonDays: number | null;
   initial?: BookingMode;
+  /** Opens the new times somewhere else instead of here. */ onMove?: () => void;
 }) {
   const router = useRouter();
   const host = authorization.kind === "host";
@@ -41,14 +42,14 @@ export function BookingActions({ authorization, username, eventSlug, durationMin
 
   return <div data-booking-actions="">
     {mode !== "move" && <div>
-      {username && <Button type="button" variant="secondary" onClick={() => setMode("move")}><CalendarClock aria-hidden />Move to another time</Button>}
+      {username && <Button type="button" variant="secondary" onClick={() => onMove ? onMove() : setMode("move")}><CalendarClock aria-hidden />Move to another time</Button>}
       <Button type="button" variant="secondary" onClick={() => setMode("cancel")}><CalendarX aria-hidden />Cancel meeting</Button>
     </div>}
     {!username && <p>{host ? "The times of this meeting are fixed. To change the time, cancel it and send a new link." : "This meeting can’t be moved. To change the time, cancel it and ask the host for a new link."}</p>}
     {mode === "move" && username && <section aria-label="Choose a new time" data-move="">
       <BookingWidget username={username} eventSlug={eventSlug} durationMinutes={durationMinutes} questions={[]} horizonDays={horizonDays} idPrefix={id}
-        reschedule={{ ...(host ? { bookingId: authorization.bookingId } : { token: authorization.token }), timezone, onRescheduled: () => { setMode("idle"); if (host) notify("Meeting moved."); router.refresh(); } }} />
-      <Button type="button" variant="secondary" onClick={() => setMode("idle")}>Keep the current time</Button>
+        reschedule={{ ...(host ? { bookingId: authorization.bookingId } : { token: authorization.token }), timezone, onRescheduled: () => { setMode("idle"); if (host) notify("Meeting moved."); router.refresh(); } }}
+        aside={<div><Button type="button" variant="secondary" onClick={() => setMode("idle")}>Keep the current time</Button></div>} />
     </section>}
     <AlertDialog open={mode === "cancel"} onOpenChange={open => { if (!open && !pending) { setMode("idle"); setError(""); } }}>
       <AlertDialogContent data-motion="dialog">
@@ -65,8 +66,4 @@ export function BookingActions({ authorization, username, eventSlug, durationMin
       </AlertDialogContent>
     </AlertDialog>
   </div>;
-}
-
-export function BookingConfirmationActions({ token, ...details }: Omit<Parameters<typeof BookingActions>[0], "authorization"> & { token: string }) {
-  return <BookingActions {...details} authorization={{ kind: "invitee", token }} />;
 }

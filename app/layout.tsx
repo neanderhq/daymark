@@ -8,6 +8,7 @@ import "./style.css";
 import "./motion.css";
 import "./actions-and-data.css";
 import "./standard.css";
+import "./loader.css";
 import { themeScript } from "./components/theme";
 import type { ReactNode } from "react";
 export const metadata = {

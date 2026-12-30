@@ -10,6 +10,7 @@ import {
 } from "./bookings";
 import { getDb } from "./db";
 import { normalizeUserName } from "./profile-validation";
+import { publicPictures } from "./public-pictures";
 import { booking, bookingLink, eventType, user } from "./schema";
 
 export const invalidBookingLinkDetailsMessage = "Enter valid booking link details.";
@@ -35,6 +36,7 @@ type PublicLinkBase = {
   hostName: string;
   hostTimezone: string;
   username: string | null;
+  pictures: ReturnType<typeof publicPictures>;
   name: string;
   durationMinutes: number;
   description: string | null;
@@ -220,6 +222,8 @@ export async function getPublicBookingLink(token: string): Promise<PublicBooking
       hostName: user.name,
       hostTimezone: user.timezone,
       username: user.username,
+      image: user.image,
+      workspaceLogo: user.workspaceLogo,
       eventTypeOwnerId: eventType.userId,
       eventTypeName: eventType.name,
       eventTypeDescription: eventType.description,
@@ -262,6 +266,7 @@ export async function getPublicBookingLink(token: string): Promise<PublicBooking
       hostName: record.hostName,
       hostTimezone: record.hostTimezone,
       username: record.username,
+      pictures: publicPictures(record),
       name: record.eventTypeName,
       durationMinutes: record.eventTypeDurationMinutes,
       description: record.eventTypeDescription,
@@ -283,6 +288,7 @@ export async function getPublicBookingLink(token: string): Promise<PublicBooking
     hostName: record.hostName,
     hostTimezone: record.hostTimezone,
     username: record.username,
+    pictures: publicPictures(record),
     name: record.meetingName,
     durationMinutes: record.durationMinutes,
     description: record.description,

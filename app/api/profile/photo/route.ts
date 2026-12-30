@@ -3,6 +3,7 @@ import { getAuth } from "../../../../server/auth";
 import { getDb } from "../../../../server/db";
 import { user } from "../../../../server/schema";
 import { profilePhoto, receivePicture, sendPicture } from "../../../../server/profile-photo";
+import { guestPhotoMark } from "../../../../server/public-pictures";
 
 const signIn = () => Response.json({ error: "Sign in required." }, { status: 401 });
 
@@ -20,7 +21,7 @@ export async function POST(request: Request) {
   if (picture instanceof Response) return picture;
   try {
     await profilePhoto(session.user.id).save(picture.bytes, { resumable: false, contentType: picture.type, metadata: { cacheControl: "private, no-store" } });
-    const url = "/api/profile/photo?v=" + Date.now();
+    const url = "/api/profile/photo?v=" + Date.now() + guestPhotoMark;
     await getDb().update(user).set({ image: url }).where(eq(user.id, session.user.id));
     return Response.json({ url, size: picture.bytes.length }, { status: 201 });
   } catch { return Response.json({ error: "The photo could not be saved. Try again shortly." }, { status: 503 }); }

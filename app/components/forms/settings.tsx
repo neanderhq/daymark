@@ -18,6 +18,7 @@ import { SettingRow, SettingRows } from "../setting-row";
 import { themeKey } from "../theme";
 import { Button, SearchSelect, Status } from "../ui";
 import { zonesWith } from "../zones";
+import { guestsSeePhoto } from "../../../server/public-pictures";
 
 type Host = { id: string; name: string; email: string; timezone: string; username: string | null; image?: string };
 
@@ -39,7 +40,7 @@ export function GeneralSettings({ workspace, storage }: { workspace: { name: str
     <LeaveGuard unsaved={unsaved} />
     <InlineText id="workspace-name" label="Workspace name" help="Your company or team." value={workspace.name} maxLength={80} autoComplete="organization" onDirty={setUnsaved}
       onSave={async name => { await send("/api/workspace", "PATCH", { name }); router.refresh(); }} />
-    <Picture id="logo" label="Logo" help="Without one, the first letter of the name stands in." storage={storage} picture={workspace.logo} address="/api/workspace/logo"
+    <Picture id="logo" label="Logo" help="Guests see it while a booking page opens. Without one, the first letter of the name stands in for you." storage={storage} picture={workspace.logo} address="/api/workspace/logo"
       empty={<span aria-hidden="true">{[...workspace.name][0]?.toUpperCase()}</span>} />
   </SettingRows>;
 }
@@ -59,7 +60,7 @@ export function ProfileSettings({ host, storage, origin }: { host: Host; storage
   }
   return <SettingRows>
     <LeaveGuard unsaved={Object.values(unsaved).some(Boolean)} />
-    <Picture id="photo" label="Photo" help="Only you see it, in this app." photo storage={storage} picture={host.image} address="/api/profile/photo" empty={<InitialsAvatar id={host.id} name={host.name} />} />
+    <Picture id="photo" label="Photo" help={host.image && !guestsSeePhoto(host.image) ? "Only you see this one. Choose a photo again to show it on your booking pages." : "Guests see it on your booking pages."} photo storage={storage} picture={host.image} address="/api/profile/photo" empty={<InitialsAvatar id={host.id} name={host.name} />} />
     <InlineText id="name" label="Name" help="Guests see it when they book." value={host.name} maxLength={80} autoComplete="name" onDirty={dirty("name")} onSave={name => save({ name })} />
     <InlineText id="link-name" label="Name in your links" help={host.username ? `Your pages start with ${origin}/${host.username}. Links you already shared stop working when you change it.` : `Not chosen yet. Your pages will start with ${origin}/ and this name.`} value={host.username ?? ""} maxLength={64} onDirty={dirty("link")}
       onSave={async username => { await send("/api/profile/link-name", "PUT", { username }); router.refresh(); }} />

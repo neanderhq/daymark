@@ -25,8 +25,8 @@
 - Scope host booking actions and contact create/read/update/delete to the current session user. Authorize invitee actions only with the booking's unguessable confirmation token.
 - Require a session for host link management at `/dashboard/links` and its APIs, and scope every operation to the session user's host ID. `/link/[token]` is public and authorizes link access with its unguessable token.
 - Poll pages at `/polls/[token]` use an unguessable token and allow public voting. Expose only the poll data needed by voters and include voter identities/selections only when `showVotes` is enabled. Validate votes against options belonging to that poll; the database enforces one final vote per normalized email per poll. Keep poll-management pages and host poll management, results, and booking APIs private and scope every host operation to the current session user.
-- Anybody can sign up, so hosts of one installation may be strangers. The workspace name and logo belong to one host's account, and only that host sees them.
-- A profile photo and a logo go through `receivePicture` in `server/profile-photo.ts`, which checks every upload, and into the managed storage. Send them only to their owner.
+- Anybody can sign up, so hosts of one installation may be strangers. The workspace name and logo belong to one host's account. Other hosts never see them; guests see the logo while that host's booking pages open.
+- A profile photo and a logo go through `receivePicture` in `server/profile-photo.ts`, which checks every upload, and into the managed storage. `/api/profile/photo` and `/api/workspace/logo` answer only their owner. Guests get them through `/api/public/hosts/[username]/[picture]`, a photo only when its address carries the mark in `server/public-pictures.ts`: photos chosen before guests could see them were promised to stay private.
 - Keep `/api/health` public for app readiness checks. It does not expose account or scheduling data.
 - Use relative `/api` requests in the browser. Keep auth secrets and database URLs server-side; production builds and app startup do not apply migrations or need credentials embedded in the image.
 
@@ -53,3 +53,9 @@
 - Keep screens responsive, keyboard accessible, and visually consistent with the quiet neutral palette. Label inputs and connect validation messages to their fields.
 - Keep each change focused on the requested step. Do not add later scheduling workflows until they are requested.
 - Preserve the deployment contract, the public health route, and existing data. Scope all local Docker Compose commands with an explicit unique `-p` and `-f`; never remove the database volume during routine shutdown.
+
+## Public booking pages
+
+- Every guest step stands in one `BookingCard`: the details on the left stay, the rest changes. The card's own width decides its layout (container queries), since hosts put it into other websites.
+- The month and the week view read the same free times from `BookingWidget`. Neither works out availability itself, and the week shows only that a time is not available, never why.
+- Page loading uses `LogoLoader` and `app/loader.css`. Keep that file as it is, show one loader at a time, and end a failure in an error with "Try again".

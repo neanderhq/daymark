@@ -69,7 +69,7 @@ export async function claimAvailableUsername(transaction: DbTransaction, ownerId
 export async function getPublicEvent(username: string, eventSlug: string, executor: Pick<DbTransaction, "select"> = getDb()) {
   const [result] = await executor.select({
     claimedBy: verification.value,
-    host: { id: user.id, name: user.name, timezone: user.timezone },
+    host: { id: user.id, name: user.name, timezone: user.timezone, image: user.image, workspaceLogo: user.workspaceLogo },
     event: {
       id: eventType.id,
       name: eventType.name,

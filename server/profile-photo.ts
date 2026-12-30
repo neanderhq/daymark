@@ -78,13 +78,13 @@ export async function receivePicture(request: Request, noun: "photo" | "logo"): 
   return { bytes, type };
 }
 
-/** Sends a stored picture to its owner only. */
-export async function sendPicture(file: ReturnType<typeof storedPicture>): Promise<Response> {
+/** Sends a stored picture. Without `cache` it is meant for its owner only. */
+export async function sendPicture(file: ReturnType<typeof storedPicture>, cache = "private, no-store"): Promise<Response> {
   try {
     const [bytes] = await file.download();
     const type = photoContentType(bytes);
     if (!type) return new Response(null, { status: 404 });
-    return new Response(new Uint8Array(bytes), { headers: { "Content-Type": type, "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" } });
+    return new Response(new Uint8Array(bytes), { headers: { "Content-Type": type, "Cache-Control": cache, "X-Content-Type-Options": "nosniff" } });
   } catch (error) {
     return Response.json({ error: "Picture unavailable." }, { status: Number((error as { code?: number }).code) === 404 ? 404 : 503 });
   }
