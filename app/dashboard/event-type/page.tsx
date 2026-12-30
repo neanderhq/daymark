@@ -27,6 +27,6 @@ export default async function EventTypesPage({ searchParams }: { searchParams: P
   return <>
     <WorkspaceHeader user={host} />
     <EventTypes team={team} together={others.length > 0} canSendEmail={bookingEmailConfigured()} username={host.username} origin={new URL(process.env.DAYMARK_APP_URL!).origin}
-      events={events.map(({ id, name, description, durationMinutes, location, slug, active, requireEmailCode, team, isDefault, updatedAt }) => ({ id, name, description, durationMinutes, location, slug, active, requireEmailCode, team, isDefault, updatedAt: updatedAt.toISOString(), meetings: coming.find(row => row.id === id)?.meetings ?? 0 }))} />
+      events={events.map(({ id, name, description, durationMinutes, location, slug, active, requireEmailCode, bringsOthers, team, isDefault, updatedAt }) => ({ id, name, description, durationMinutes, location, slug, active, requireEmailCode, bringsOthers, team, isDefault, updatedAt: updatedAt.toISOString(), meetings: coming.find(row => row.id === id)?.meetings ?? 0 }))} />
   </>;
 }

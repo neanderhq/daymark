@@ -46,6 +46,8 @@ export const eventType = pgTable(
     slug: text("slug").notNull(),
     active: boolean("active").default(true).notNull(),
     requireEmailCode: boolean("require_email_code").default(false).notNull(),
+    /** Guests can add up to five people. They confirm their own email first. */
+    bringsOthers: boolean("brings_others").default(false).notNull(),
     isDefault: boolean("is_default").default(false).notNull(),
     /** Colleagues find it under "Team". They can send its link and copy it, and don't see who booked. */
     team: boolean("team").default(false).notNull(),
@@ -233,6 +235,10 @@ export const booking = pgTable(
     reminders: jsonb("reminders").$type<ReminderTime[]>(),
     /** The guest turned them off on the booking page. */
     remindersOff: boolean("reminders_off").default(false).notNull(),
+    /** How many people the guest added so far, also when they were taken off again. */
+    broughtEver: integer("brought_ever").default(0).notNull(),
+    /** Addresses that took themselves off. The guest can't add them again. */
+    broughtLeft: jsonb("brought_left").$type<string[]>().default([]).notNull(),
     confirmationToken: text("confirmation_token").notNull(),
     pollId: text("poll_id").references(() => poll.id, { onDelete: "set null" }),
     bookingLinkId: text("booking_link_id").references(() => bookingLink.id, { onDelete: "set null" }),
@@ -404,18 +410,21 @@ export const bookingAttendee = pgTable(
     name: text("name").notNull(),
     email: text("email").notNull(),
     timezone: text("timezone"),
+    /** Only for somebody the guest brought: opens their own page, where they can take themselves off. */
+    token: text("token"),
     position: integer("position").notNull(),
     createdAt: timestamp("created_at").defaultNow().notNull(),
   },
   (table) => [
     uniqueIndex("booking_attendee_bookingId_email_unique").on(table.bookingId, table.email),
+    uniqueIndex("booking_attendee_token_unique").on(table.token),
     check("booking_attendee_email_lowercase_check", sql`${table.email} = lower(${table.email})`),
     index("booking_attendee_bookingId_idx").on(table.bookingId),
   ],
 );
 
 export type BookingEmailKind = "confirmed" | "rescheduled" | "place" | "handed" | "cancelled" | "left";
-export type BookingEmailAudience = "guest" | "host" | "voter" | "added";
+export type BookingEmailAudience = "guest" | "host" | "voter" | "added" | "brought";
 export type BookingEmailStatus = "pending" | "accepted" | "failed" | "unknown" | "unconfigured" | "superseded" | "limited";
 
 export const bookingEmail = pgTable(

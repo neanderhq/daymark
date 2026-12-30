@@ -17,6 +17,7 @@ import {
   getPublicBookingLink,
 } from "../../../../../server/booking-links";
 import { publicJsonLimits, readPublicJsonBody } from "../../../../../server/public-json-body";
+import { BroughtError, readBrought } from "../../../../../server/brought";
 import { getQuestions, hasOnlyKeys } from "../../../../../server/scheduling";
 import { getAvailableProposedStarts, getAvailableSlots, getSchedule } from "../../../../../server/slots";
 import { getDateInTimezone } from "../../../../../server/timezone";
@@ -48,6 +49,7 @@ export async function GET(_request: Request, context: RouteContext) {
     const { rules } = await getSchedule(link.hostId, link.eventTypeId);
     return Response.json({
       requiresCode: link.kind === "event_type" && link.requireEmailCode,
+      bringsOthers: link.kind === "event_type" && link.bringsOthers,
       canSendEmail: bookingEmailConfigured(),
       kind: link.kind,
       bookingHorizonDays: rules.bookingHorizonDays,
@@ -74,7 +76,7 @@ export async function POST(request: Request, context: RouteContext) {
 
   const body = await readPublicJsonBody(request, publicJsonLimits.booking);
   if (body instanceof Response) return body;
-  const allowedKeys = ["name", "email", "timezone", "startUtc", "answers", "verificationCode", "resendCode"];
+  const allowedKeys = ["name", "email", "timezone", "startUtc", "answers", "verificationCode", "resendCode", "people"];
   if (!body || !hasOnlyKeys(body, allowedKeys)) {
     return Response.json({ error: invalidBookingDetailsMessage }, { status: 400 });
   }
@@ -108,8 +110,10 @@ export async function POST(request: Request, context: RouteContext) {
       inviteeEmail: validated.value.inviteeEmail,
       inviteeTimezone,
       answers: validated.value.answers,
+      brought: readBrought(body.people, validated.value.inviteeEmail),
     }, { verificationCode: body.verificationCode, resendCode: body.resendCode === true, sender: trustedClientSource(request.headers) });
   } catch (error) {
+    if (error instanceof BroughtError) return Response.json({ error: error.message }, { status: error.status });
     const calendarUnavailable = calendarErrorResponse(error);
     if (calendarUnavailable) return calendarUnavailable;
     const unavailable = unavailableResponse(error);

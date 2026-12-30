@@ -1,9 +1,10 @@
 import { createHash, createHmac } from "node:crypto";
 import { CreateScheduleCommand, DeleteScheduleCommand, SchedulerClient, UpdateScheduleCommand } from "@aws-sdk/client-scheduler";
-import { and, eq, gt, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, gt, isNotNull, isNull, sql } from "drizzle-orm";
 import { getDb, type DbTransaction } from "./db";
 import { bookingRevision, meetingFields, meetingLocation, meetingTitle, plainWords } from "./meeting-details";
-import { booking, bookingEmail, bookingLink, bookingNotificationReservation, eventType, meetingReminder, poll, user, type BookingReminderStatus, type ReminderTime } from "./schema";
+import { toldAbout } from "./brought";
+import { booking, bookingAttendee, bookingEmail, bookingLink, bookingNotificationReservation, eventType, meetingReminder, poll, user, type BookingReminderStatus, type ReminderTime } from "./schema";
 import { retireReminderReservations, retireSupersededReminderReservations } from "./booking-notification-budget";
 import { providerEndpoint } from "./provider-endpoints";
 
@@ -200,6 +201,15 @@ export function claimReminder({ bookingId, minutes, claimKey }: { bookingId: str
       ...about, recipient: hostEmail, timezone: host.timezone, with: plainWords(current.guestName), path: "/dashboard/bookings/" + bookingId,
       action: "Open the booking", note: "You can turn these off in Settings, under Notifications.",
     });
+    // The people the guest brought, as long as an email about the meeting reached them. Their own reminders stay on when the guest's are off.
+    const told = await toldAbout(transaction, bookingId);
+    for (const person of told.size ? await transaction.select({ email: bookingAttendee.email, timezone: bookingAttendee.timezone, token: bookingAttendee.token })
+      .from(bookingAttendee).where(and(eq(bookingAttendee.bookingId, bookingId), isNotNull(bookingAttendee.token))).orderBy(asc(bookingAttendee.position)) : []) {
+      if (told.has(person.email) && person.email !== hostEmail) messages.push({
+        ...about, recipient: person.email, timezone: person.timezone ?? current.guestTimezone, with: host.name, path: "/booking/with/" + person.token,
+        action: "Open the meeting", note: `${plainWords(current.guestName)} added you. You can take yourself off on that page.`,
+      });
+    }
     if (!messages.length) return [];
     const [claimed] = await transaction.update(meetingReminder).set({ claimedAt: now }).where(and(
       eq(meetingReminder.bookingId, bookingId), eq(meetingReminder.minutes, minutes), eq(meetingReminder.claimKey, claimKey),

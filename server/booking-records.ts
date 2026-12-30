@@ -61,7 +61,7 @@ export async function listBookings(hostId: string, filter: Filter, limit: number
   const [answers, attendees, emails, reminders] = await Promise.all([
     getDb().select({ bookingId: bookingAnswer.bookingId, question: bookingAnswer.questionLabel, answer: bookingAnswer.answer })
       .from(bookingAnswer).where(inArray(bookingAnswer.bookingId, ids)).orderBy(asc(bookingAnswer.position)),
-    getDb().select({ bookingId: bookingAttendee.bookingId, name: bookingAttendee.name, email: bookingAttendee.email })
+    getDb().select({ bookingId: bookingAttendee.bookingId, name: bookingAttendee.name, email: bookingAttendee.email, token: bookingAttendee.token })
       .from(bookingAttendee).where(inArray(bookingAttendee.bookingId, ids)).orderBy(asc(bookingAttendee.position)),
     getDb().select({ bookingId: bookingEmail.bookingId, audience: bookingEmail.audience, recipient: bookingEmail.recipient, status: bookingEmail.status, revision: bookingEmail.revision })
       .from(bookingEmail).where(inArray(bookingEmail.bookingId, ids)).orderBy(desc(bookingEmail.revision), asc(bookingEmail.recipient)),
@@ -80,8 +80,10 @@ export async function listBookings(hostId: string, filter: Filter, limit: number
       earlier: rescheduleHistory.map(item => item.startUtc),
       guest: { name: row.inviteeName, email: row.inviteeEmail, timezone: row.inviteeTimezone },
       attendees: attendees.filter(item => item.bookingId === row.id && item.email !== row.inviteeEmail).map(({ name, email }) => ({ name, email })),
+      /** Whether the guest added them. The addresses are all the app knows. */
+      brought: attendees.some(item => item.bookingId === row.id && item.token),
       answers: answers.filter(item => item.bookingId === row.id).map(({ question, answer }) => ({ question, answer })),
-      emails: sent.filter(item => item.revision === sent[0].revision).map(({ audience, recipient, status }) => ({ audience, recipient, status })),
+      emails: sent.filter(item => item.revision === sent[0].revision && (item.audience !== "brought" || attendees.some(person => person.bookingId === row.id && person.email === item.recipient))).map(({ audience, recipient, status }) => ({ audience, recipient, status })),
       remindersOff: row.remindersOff,
       reminders: reminders.filter(item => item.bookingId === row.id).map(({ minutes, status, scheduledFor, claimedAt }) => ({
         minutes, status, at: scheduledFor.toISOString(), sent: !!claimedAt, host: reminderTimes(row.reminders).some(time => time.minutes === minutes && time.host),

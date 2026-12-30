@@ -1,19 +1,21 @@
-import { asc, desc, eq } from "drizzle-orm";
+import { and, asc, desc, eq, isNotNull } from "drizzle-orm";
 
 import { CalendarPlus } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { CopyButton } from "../../components/copy-button";
 import { Facts, Place } from "../../components/booking-detail";
+import { BroughtPeople } from "../../components/forms/brought";
 import { GuestReminders } from "../../components/forms/guest-reminders";
 import { GuestSpan } from "../../components/guest-clock";
 import { PublicPage } from "../../components/public-page";
 import { PublicReceipt } from "../../components/public-receipt";
 import { listed, span } from "../../components/reminder-words";
 import { Status } from "../../components/ui";
-import { bookingEmailStatus } from "../../../server/booking-email";
+import { maxBrought } from "../../../server/brought";
+import { bookingEmailConfigured, bookingEmailStatus } from "../../../server/booking-email";
 import { getDb } from "../../../server/db";
-import { booking, bookingAnswer, bookingLink, meetingReminder, eventType, poll, user, workspace } from "../../../server/schema";
+import { booking, bookingAnswer, bookingAttendee, bookingLink, meetingReminder, eventType, poll, user, workspace } from "../../../server/schema";
 import { meetingFields, meetingLocation } from "../../../server/meeting-details";
 import { publicPictures } from "../../../server/public-pictures";
 import { getSchedule } from "../../../server/slots";
@@ -61,6 +63,7 @@ export default async function BookingConfirmationPage({ params }: { params: Prom
       meetingDurationMinutes: bookingLink.durationMinutes,
       eventName: eventType.name,
       eventSlug: eventType.slug,
+      bringsOthers: eventType.bringsOthers,
       durationMinutes: eventType.durationMinutes,
       hostName: user.name,
       username: user.username,
@@ -90,6 +93,8 @@ export default async function BookingConfirmationPage({ params }: { params: Prom
     .orderBy(asc(bookingAnswer.position));
   const [{ rules }, delivery] = await Promise.all([getSchedule(confirmedBooking.hostId, confirmedBooking.pollId ? null : confirmedBooking.eventTypeId), bookingEmailStatus(confirmedBooking.id)]);
   const reminders = await getDb().select().from(meetingReminder).where(eq(meetingReminder.bookingId, confirmedBooking.id)).orderBy(desc(meetingReminder.minutes));
+  const brought = await getDb().select({ email: bookingAttendee.email }).from(bookingAttendee)
+    .where(and(eq(bookingAttendee.bookingId, confirmedBooking.id), isNotNull(bookingAttendee.token))).orderBy(asc(bookingAttendee.position));
   const hasStarted = confirmedBooking.startUtc.getTime() <= Date.now();
   const location = meetingLocation(confirmedBooking);
   const waiting = confirmedBooking.status === "active" && !hasStarted ? reminders.filter(({ claimedAt }) => !claimedAt) : [];
@@ -127,6 +132,8 @@ export default async function BookingConfirmationPage({ params }: { params: Prom
           ["Earlier times", confirmedBooking.rescheduleHistory.length > 0 && <ul>{confirmedBooking.rescheduleHistory.map((previous, index) => <li key={index}>{formatInstant(new Date(previous.startUtc), zone)}</li>)}</ul>],
           ...answers.map(({ questionLabel, answer }): [string, string] => [questionLabel, answer]),
         ]} />
+        <BroughtPeople token={token} people={brought.map(({ email }) => email)} max={maxBrought} guestEmail={confirmedBooking.inviteeEmail} canRemove={!cancelled && !hasStarted}
+          canAdd={!cancelled && !hasStarted && !confirmedBooking.pollId && !!confirmedBooking.bringsOthers && bookingEmailConfigured()} />
         <div data-note=""><span>{deliveryNote}{reminderLabel && ` ${reminderLabel}`} </span>{!trouble && planned.length > 0 && <GuestReminders token={token} off={confirmedBooking.remindersOff} text={`You’ll get a reminder ${listed(planned.map(({ minutes }) => span(minutes)))} before the meeting.`} />}</div>
         {!cancelled && <div data-receipt-actions="">{!over && <Button asChild data-action="secondary"><a href={`/api/public/bookings/${token}/calendar`} download><CalendarPlus aria-hidden />Add to your calendar</a></Button>}<CopyButton value={new URL(`/booking/${token}`, process.env.DAYMARK_APP_URL).href} label="Copy link to this page" /></div>}
     </PublicReceipt>

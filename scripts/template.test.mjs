@@ -713,6 +713,7 @@ test('reminder handler uses bound origin and sender, not event-supplied URLs', a
   const forHost = { ...event, token: undefined, path: '/dashboard/bookings/' + 'a'.repeat(36), with: 'Casey', action: 'Open the booking', note: 'You can turn these off.' };
   const hostText = reminderEmail(forHost, env).Content.Simple.Body.Text.Data;
   assert.ok(hostText.includes('With: Casey') && hostText.includes('You can turn these off.') && hostText.includes('https://app.example.invalid' + forHost.path));
+  assert.match(reminderEmail({ ...forHost, path: '/booking/with/' + 'a'.repeat(32) }, env).Content.Simple.Body.Text.Data, /\/booking\/with\/a{32}$/);
   assert.throws(() => reminderEmail({ ...forHost, path: '//untrusted.example.invalid' }, env), /Invalid booking/);
 });
 

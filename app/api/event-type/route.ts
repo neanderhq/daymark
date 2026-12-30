@@ -8,7 +8,7 @@ import { ensureSchedulingDefaults, hasOnlyKeys, invalidEventDetailsMessage, isUn
 import { teamEventTypes } from "../../../server/sharing";
 import { bookingLink, eventType, handedPage, user } from "../../../server/schema";
 
-const fields = ["name", "description", "durationMinutes", "location", "slug", "active", "requireEmailCode", "team"];
+const fields = ["name", "description", "durationMinutes", "location", "slug", "active", "requireEmailCode", "bringsOthers", "team"];
 const onlyEventMessage = "This is your only event type. Add another one first, or pause this one.";
 const retiredEventResponse = () => Response.json({ error: "This link can’t be used any more. Choose another ending.", field: "slug" }, { status: 409 });
 

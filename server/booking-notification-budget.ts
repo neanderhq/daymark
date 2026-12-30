@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import { and, eq, gt, inArray, like, lt, lte, notInArray, notLike, or, sql } from "drizzle-orm";
 import type { DbTransaction } from "./db";
 import { booking, bookingEmail, bookingNotificationReservation } from "./schema";
@@ -13,6 +14,11 @@ function configuredLimit(value: string | undefined, fallback: number) {
 
 export function reminderReservationId(emailId: string) {
   return `reminder:${emailId}`;
+}
+
+/** Says who brought somebody, without their address. */
+export function broughtReservationId(guest: string, id: string) {
+  return `brought:${createHmac("sha256", process.env.DAYMARK_APP_SECRET ?? "").update("daymark.brought:" + guest).digest("hex").slice(0, 24)}:${id}`;
 }
 
 export async function retireReminderReservations(transaction: Pick<DbTransaction, "update">, ids: string[]) {
@@ -43,7 +49,7 @@ export async function retireSupersededReminderReservations(
 
 export async function reserveBookingNotifications(
   transaction: DbTransaction,
-  { hostId, recipient, pool }: { hostId: string; recipient: string; pool: "added" | "guest" },
+  { hostId, recipient, pool }: { hostId: string; recipient: string; pool: "added" | "guest" | "brought" },
   reservations: { id: string; scheduledFor?: Date }[],
 ) {
   if (!reservations.length) return true;
@@ -57,23 +63,26 @@ export async function reserveBookingNotifications(
   await transaction.delete(table).where(lte(table.expiresAt, now));
   // Guests who booked for themselves have their own, wider allowance. Reminders are left out of it: each follows an email
   // that was counted, and a host with many meetings ahead would otherwise run out.
-  const guests = pool === "guest", guestMail = like(table.id, "guest:%");
+  const guests = pool === "guest", brought = pool === "brought", guestMail = like(table.id, "guest:%");
   const guestReminder = sql`exists (select 1 from ${bookingEmail} join ${booking} on ${booking.id} = ${bookingEmail.bookingId}
     where 'reminder:' || ${bookingEmail.id} = ${table.id} and ${booking.pollId} is null)`;
-  const host = and(eq(table.hostId, hostId), guests ? guestMail : sql`not (${guestMail} or ${guestReminder})`);
-  const mailbox = and(eq(table.recipient, recipient), guests ? notLike(table.id, "reminder:%") : undefined);
+  // People a guest brought never use up what others need, and one guest can't write to many.
+  const broughtMail = like(table.id, "brought:%"), sameGuest = brought ? like(table.id, reservations[0].id.split(":").slice(0, 2).join(":") + ":%") : sql`false`;
+  const host = and(eq(table.hostId, hostId), brought ? broughtMail : guests ? guestMail : sql`not (${guestMail} or ${guestReminder} or ${broughtMail})`);
+  const mailbox = and(eq(table.recipient, recipient), brought ? broughtMail : and(notLike(table.id, "brought:%"), guests ? notLike(table.id, "reminder:%") : undefined));
   const [usage] = await transaction.select({
     host: sql<number>`count(*) filter (where ${host})`.mapWith(Number),
     recipient: sql<number>`count(*) filter (where ${mailbox})`.mapWith(Number),
+    guest: sql<number>`count(*) filter (where ${sameGuest})`.mapWith(Number),
   }).from(table).where(and(
     gt(table.expiresAt, now),
-    or(host, mailbox),
+    or(host, mailbox, sameGuest),
     notInArray(table.id, reservations.map(({ id }) => id)),
   ));
-  const hostLimit = guests ? 300 : configuredLimit(process.env.DAYMARK_UNVERIFIED_BOOKING_HOST_LIMIT, 20);
+  const hostLimit = brought ? 100 : guests ? 300 : configuredLimit(process.env.DAYMARK_UNVERIFIED_BOOKING_HOST_LIMIT, 20);
   const recipientLimit = guests ? 10 : configuredLimit(process.env.DAYMARK_UNVERIFIED_BOOKING_RECIPIENT_LIMIT, 4);
   const wanted = guests ? reservations.filter(({ scheduledFor }) => !scheduledFor).length : reservations.length;
-  if (usage.host + wanted > hostLimit || usage.recipient + wanted > recipientLimit) return false;
+  if (usage.host + wanted > hostLimit || usage.recipient + wanted > recipientLimit || (brought && usage.guest + wanted > 40)) return false;
 
   // Keep outstanding reminders charged until a full window after their planned delivery.
   await transaction.insert(table).values(reservations.map(({ id, scheduledFor }) => ({
