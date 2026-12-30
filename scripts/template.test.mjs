@@ -262,6 +262,7 @@ test('availability and booking writes honor elapsed meeting time across a clock 
       export const deliverBookingEmails = () => {};
       export const bookingEmailConfigured = () => false;
       export const sendBookingVerificationEmail = () => { throw new Error("Email is unconfigured"); };
+      export const sendSecurityEmail = () => { throw new Error("Email is unconfigured"); };
     `)],
     ['./booking-reminders', moduleUrl('export const reconcileSavedBookingReminder = () => {};')],
     ['./contacts', moduleUrl('export const upsertBookingContact = () => {};')],

@@ -26,7 +26,7 @@ function ChangePlace({ record, canSendEmail, close }: { record: BookingRecord; c
     <Input id={id} label="Where" optional maxLength={500} autoComplete="off" hint="A video link, a phone number or an address." value={place} onChange={({ target }) => { save.clear(); setPlace(target.value); }} />
   </FormWindow>;
 }
-export type BookingRules = { username: string | null; horizonDays: number; canSendEmail: boolean };
+export type BookingRules = { username: string | null; horizonDays: number; canSendEmail: boolean; /** Only when these are a colleague’s bookings. */ colleague?: { name: string; manage: boolean } };
 
 const states: Record<BookingRecord["state"], { tone: Tone; label: string }> = {
   upcoming: { tone: "success", label: "Confirmed" }, now: { tone: "info", label: "Happening now" },
@@ -53,24 +53,26 @@ export function Facts({ items }: { items: [string, ReactNode][] }) {
 export function BookingDetail({ record, timezone, rules, mode }: { record: BookingRecord; timezone: string; rules: BookingRules; mode?: BookingMode }) {
   const start = new Date(record.start), end = new Date(record.end), { guest } = record;
   const [placing, setPlacing] = useState(mode === "place");
+  const change = record.state === "upcoming" && (!rules.colleague || rules.colleague.manage), host = rules.colleague?.name ?? "You";
   const elsewhere = zoneName(guest.timezone, start) !== zoneName(timezone, start);
   return <div data-booking-detail="">
     <Person name={guest.name} email={guest.email} note={<BookingStatus state={record.state} />} />
     <Facts items={[
       ["When", <>{formatSpan(start, end, timezone)}<small>{zoneName(timezone, start)}</small></>],
       ["For the guest", elsewhere && <>{formatSpan(start, end, guest.timezone)}<small>{zoneName(guest.timezone, start)}</small></>],
-      ["Where", <>{record.place ? <Place place={record.place} /> : "No place set. Tell the guest where to meet."}
-        {record.state === "upcoming" && <div><button type="button" data-link="" onClick={() => setPlacing(true)}>{record.place ? "Change place" : "Add a place"}</button></div>}</>],
+      ["Where", <>{record.place ? <Place place={record.place} /> : change ? "No place set. Tell the guest where to meet." : "No place set."}
+        {change && <div><button type="button" data-link="" onClick={() => setPlacing(true)}>{record.place ? "Change place" : "Add a place"}</button></div>}</>],
       ["About", record.description],
-      ["Cancelled by", record.cancelledBy && (record.cancelledBy === "host" ? "You" : guest.name)],
+      ["Cancelled by", record.cancelledBy && (record.cancelledBy === "host" ? host : guest.name)],
       ["Reason", record.reason],
       ["Earlier times", record.earlier.length > 0 && <ul>{record.earlier.map((time, index) => <li key={index}>{formatInstant(new Date(time), timezone)}</li>)}</ul>],
     ]} />
-    {record.state === "upcoming" && <BookingActions key={mode} initial={mode} authorization={{ kind: "host", bookingId: record.id }} username={record.source === "one-off" ? null : rules.username}
+    {change && <BookingActions key={mode} initial={mode} authorization={{ kind: "host", bookingId: record.id }} username={record.source === "one-off" ? null : rules.username}
       eventSlug={record.eventSlug ?? ""} durationMinutes={Math.round((end.getTime() - start.getTime()) / 60_000)} timezone={timezone} horizonDays={record.source === "poll" ? null : rules.horizonDays} />}
-    {placing && record.state === "upcoming" && <ChangePlace record={record} canSendEmail={rules.canSendEmail} close={() => setPlacing(false)} />}
+    {placing && change && <ChangePlace record={record} canSendEmail={rules.canSendEmail} close={() => setPlacing(false)} />}
+    {rules.colleague && !change && record.state === "upcoming" && <p data-field-note="">Only {rules.colleague.name} can move or cancel this meeting.</p>}
     {record.answers.length > 0 && <section><h3>Answers</h3><Facts items={record.answers.map(({ question, answer }) => [question, answer])} /></section>}
     {record.attendees.length > 0 && <section><h3>Also attending</h3>{record.attendees.map(person => <Person key={person.email} {...person} />)}</section>}
-    {record.emails.length > 0 && <section><h3>Emails about this meeting</h3><Facts items={record.emails.map(({ audience, recipient, status }) => [audience === "host" ? "You" : recipient, sent[status]])} /></section>}
+    {record.emails.length > 0 && <section><h3>Emails about this meeting</h3><Facts items={record.emails.map(({ audience, recipient, status }) => [audience === "host" ? host : recipient, sent[status]])} /></section>}
   </div>;
 }

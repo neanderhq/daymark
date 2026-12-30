@@ -8,6 +8,7 @@ import { invalidSlugMessage, invalidTimezoneMessage, normalizeSlug } from "../..
 import { getPublicEvent, retiredUsernameMessage } from "../../../../server/public-usernames";
 import { publicAvailability } from "../../../../server/public-availability";
 import { booking, user } from "../../../../server/schema";
+import { bookingAccess } from "../../../../server/sharing";
 import { isIanaTimezone } from "../../../../server/timezone";
 
 export async function GET(request: Request) {
@@ -39,8 +40,9 @@ export async function GET(request: Request) {
     }
     const unavailable = () => Response.json({ error: "This booking is no longer available to change." }, { status: 404 });
     const session = rescheduleBookingId ? await getAuth().api.getSession({ headers: request.headers }) : null;
-    const selector = session && rescheduleBookingId
-      ? and(eq(booking.id, rescheduleBookingId), eq(booking.hostId, session.user.id))
+    const access = session && rescheduleBookingId ? await bookingAccess(session.user.id, rescheduleBookingId) : null;
+    const selector = access && access.level !== "read"
+      ? and(eq(booking.id, rescheduleBookingId!), eq(booking.hostId, access.hostId))
       : rescheduleToken ? eq(booking.confirmationToken, rescheduleToken) : null;
     if (!selector) return unavailable();
     // A booking remains tied to its original host even after the public URL is retired.

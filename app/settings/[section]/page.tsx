@@ -6,9 +6,11 @@ import { WorkspaceHeader } from "../../components/workspace-header";
 import { bookingEmailConfigured, pendingBookingEmails } from "../../../server/booking-email";
 import { googleCalendarStatus } from "../../../server/google-calendar";
 import { requireHost } from "../../../server/host-page";
+import { Sharing } from "../../components/forms/sharing";
 import { People } from "../../components/forms/people";
 import { listPeople } from "../../../server/handover";
 import { invitationLink, openInvitations } from "../../../server/invitations";
+import { colleagues, sharedBy, sharedWith } from "../../../server/sharing";
 import { forAdmins, sections, type SectionId } from "../../components/settings-sections";
 
 export const dynamic = "force-dynamic";
@@ -27,6 +29,11 @@ async function people(workspaceId: string) {
   };
 }
 
+async function sharing(workspaceId: string, me: string) {
+  const [everybody, mine, theirs] = await Promise.all([colleagues(workspaceId, me), sharedBy(me), sharedWith(me)]);
+  return { colleagues: everybody, mine, theirs: theirs.map(({ id, name, email, level }) => ({ id, name, email, level })) };
+}
+
 export default async function SectionPage({ params, searchParams }: Props) {
   const { section } = await params;
   if (!Object.hasOwn(sections, section)) notFound();
@@ -39,6 +46,7 @@ export default async function SectionPage({ params, searchParams }: Props) {
       {id === "password" && <PasswordSettings email={host.email} />}
       {id === "appearance" && <AppearanceSettings />}
       {id === "notifications" && <NotificationSettings enabled={host.bookingEmails} team={host.teamEmails} ready={ready} unconfirmed={host.emailUnconfirmed} />}
+      {id === "sharing" && <Sharing admin={admin} {...await sharing(host.workspace.id, host.id)} />}
       {id === "people" && <People me={host.id} timezone={host.timezone} canEmail={ready} {...await people(host.workspace.id)} />}
       {id === "general" && <GeneralSettings workspace={host.workspace} storage={storage} />}
       {id === "email" && <EmailSettings ready={ready} waiting={ready ? await pendingBookingEmails(host.workspace.id) : 0} />}

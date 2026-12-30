@@ -1,12 +1,13 @@
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
-import { and, asc, count, eq, inArray, isNull, like, lte, sql } from "drizzle-orm";
+import { and, asc, count, eq, inArray, isNotNull, isNull, like, lte, ne, or, sql } from "drizzle-orm";
 
 import { emailHtml, emailText } from "../lambda/email-layout.mjs";
 import { bookingEmailConfigured, sendSecurityEmail } from "./booking-email";
 import { getDb, type DbTransaction } from "./db";
+import { workspaceLogo } from "./profile-photo";
 import { normalizeEmail } from "./profile-validation";
 import { claimNamedUsername } from "./public-usernames";
-import { invitation, user, verification, workspace, type Role } from "./schema";
+import { bookingShare, eventType, invitation, user, verification, workspace, type Role } from "./schema";
 
 const lifetimeMs = 7 * 24 * 60 * 60_000;
 const dayMs = 24 * 60 * 60_000;
@@ -18,7 +19,7 @@ export const roleLabels: Record<Role, string> = { admin: "Admin", member: "Membe
 export const isRole = (value: unknown): value is Role => value === "admin" || value === "member";
 
 export class InvitationError extends Error {
-  readonly code: "INVITATION_ENDED" | "OTHER_EMAIL";
+  readonly code: "INVITATION_ENDED" | "OTHER_EMAIL" | "LAST_ADMIN";
   constructor(message: string, code: InvitationError["code"] = "INVITATION_ENDED") { super(message); this.code = code; }
 }
 
@@ -114,8 +115,10 @@ export async function invite(admin: Admin, emails: unknown, role: unknown): Prom
 
   const made = await getDb().transaction(async (transaction) => {
     await transaction.select({ id: workspace.id }).from(workspace).where(eq(workspace.id, admin.workspaceId)).for("update");
-    const [here] = await transaction.select({ email: user.email, workspaceId: user.workspaceId, left: user.deactivatedAt }).from(user).where(inArray(user.email, wanted)).orderBy(asc(user.email)).limit(1);
-    if (here) return { error: here.workspaceId !== admin.workspaceId ? `${here.email} already has an account in this app and can’t be invited yet.`
+    // Somebody with an account in another workspace can move here. Somebody who was deactivated there can't sign in to say yes.
+    const [here] = await transaction.select({ email: user.email, workspaceId: user.workspaceId, left: user.deactivatedAt }).from(user)
+      .where(and(inArray(user.email, wanted), or(eq(user.workspaceId, admin.workspaceId), isNotNull(user.deactivatedAt)))).orderBy(asc(user.email)).limit(1);
+    if (here) return { error: here.workspaceId !== admin.workspaceId ? `${here.email} can’t join. The account was deactivated in another workspace.`
       : here.left ? `${here.email} was here before. Reactivate them in the list instead.` : `${here.email} is already here.`, field: "emails" };
     const mine = and(eq(invitation.workspaceId, admin.workspaceId), isNull(invitation.acceptedAt));
     const [open] = await transaction.select({ email: invitation.email }).from(invitation).where(and(mine, inArray(invitation.email, wanted))).limit(1);
@@ -155,4 +158,46 @@ export async function provenInvitation(token: unknown) {
   if (found?.state !== "open" || !found.proven) return null;
   const [known] = await getDb().select({ id: user.id }).from(user).where(eq(user.email, found.email)).limit(1);
   return known ? null : found;
+}
+
+/** The account that an open invitation is for, when the address has one already. */
+export async function accountFor(email: string) {
+  const [known] = await getDb().select({ id: user.id }).from(user).where(and(eq(user.email, email), isNull(user.deactivatedAt))).limit(1);
+  return known;
+}
+
+/** Somebody with an account moves to the workspace that invited them. Their work comes along and nobody there sees it. */
+export async function moveTo(token: unknown, personId: string) {
+  const emptied = await getDb().transaction(async (transaction) => {
+    const read = readToken(token);
+    if (read) await transaction.select({ id: invitation.id }).from(invitation).where(eq(invitation.id, read.id)).for("update");
+    const found = await readInvitation(token, transaction);
+    if (found?.state !== "open") throw new InvitationError(found?.state === "used" ? "This invitation was already used." : "This invitation has ended. Ask for a new one.");
+    const [at] = await transaction.select({ workspaceId: user.workspaceId }).from(user).where(eq(user.id, personId)).limit(1);
+    // One change of the people at a time, in both workspaces.
+    const places = [found.workspaceId, ...(at?.workspaceId ? [at.workspaceId] : [])];
+    await transaction.select({ id: workspace.id }).from(workspace).where(inArray(workspace.id, places)).orderBy(workspace.id).for("update");
+    const [person] = await transaction.select().from(user).where(eq(user.id, personId)).for("no key update");
+    if (!person || person.deactivatedAt || person.workspaceId !== at?.workspaceId) throw new InvitationError("This did not work. Reload the page and try again.");
+    if (person.email.toLowerCase() !== found.email) throw new InvitationError("This invitation is for another email address.", "OTHER_EMAIL");
+    if (person.workspaceId === found.workspaceId) throw new InvitationError(`You are already in ${found.workspace}.`);
+    const old = person.workspaceId;
+    const others = old ? await transaction.select({ role: user.role, left: user.deactivatedAt }).from(user).where(and(eq(user.workspaceId, old), ne(user.id, person.id))) : [];
+    const active = others.filter(({ left }) => !left);
+    if (person.role === "admin" && active.length && !active.some(({ role }) => role === "admin")) throw new InvitationError("You are the only admin of your workspace, and others are in it. Make one of them an admin first, under Settings, then People.", "LAST_ADMIN");
+    await transaction.update(user).set({
+      workspaceId: found.workspaceId, role: found.role, ...(found.proven ? { emailVerified: true, emailUnconfirmed: false } : {}),
+    }).where(eq(user.id, person.id));
+    // Private in the new place too. What was shown to the old team is not shown to the new one.
+    await transaction.update(eventType).set({ team: false, updatedAt: sql`${eventType.updatedAt}` }).where(and(eq(eventType.userId, person.id), eq(eventType.team, true)));
+    await transaction.delete(bookingShare).where(or(eq(bookingShare.ownerId, person.id), eq(bookingShare.viewerId, person.id)));
+    await transaction.update(invitation).set({ acceptedAt: new Date() }).where(eq(invitation.id, found.id));
+    if (!old || active.length) return null;
+    // Nobody can open the old workspace any more. People who left it keep their row, because it keeps shared links working.
+    await transaction.delete(invitation).where(and(eq(invitation.workspaceId, old), isNull(invitation.acceptedAt)));
+    if (others.length) return null;
+    const [gone] = await transaction.delete(workspace).where(eq(workspace.id, old)).returning({ id: workspace.id, logo: workspace.logo });
+    return gone.logo ? gone.id : null;
+  });
+  if (emptied) await workspaceLogo(emptied).delete({ ignoreNotFound: true }).catch(() => console.error("The logo of a removed workspace could not be deleted"));
 }
