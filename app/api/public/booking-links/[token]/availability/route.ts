@@ -36,6 +36,7 @@ export async function GET(request: Request, context: RouteContext) {
     const link = await getPublicBookingLink(token);
     const payload = await publicAvailability({
       hostId: link.hostId,
+      eventTypeId: link.eventTypeId,
       hostTimezone: link.hostTimezone,
       durationMinutes: link.durationMinutes,
       dates,

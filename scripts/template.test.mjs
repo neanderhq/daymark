@@ -634,7 +634,8 @@ test('availability and booking writes honor elapsed meeting time across a clock 
     const [{ sql, params }] = overlapQueries;
     assert.match(sql, /"booking"\."start_utc" < /);
     assert.match(sql, /"booking"\."end_utc" > /);
-    assert.deepEqual(params, [hostId, 'active', '2030-12-05T19:00:00.000Z', '2030-12-03T18:00:00.000Z']);
+    // Two hours more on both sides: a meeting of another event type may have the longest break.
+    assert.deepEqual(params, [hostId, 'active', '2030-12-05T21:00:00.000Z', '2030-12-03T16:00:00.000Z']);
   });
 });
 

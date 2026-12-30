@@ -169,6 +169,13 @@
       "when": 1798639708458,
       "tag": "0023_sharing",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1798640983898,
+      "tag": "0024_event_hours_limits_questions",
+      "breakpoints": true
     }
   ]
 }

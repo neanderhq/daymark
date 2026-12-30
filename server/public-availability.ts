@@ -5,6 +5,7 @@ import { getDateInTimezone } from "./timezone";
 
 export async function publicAvailability(query: {
   hostId: string;
+  eventTypeId?: string | null;
   hostTimezone: string;
   durationMinutes: number;
   dates: string[];

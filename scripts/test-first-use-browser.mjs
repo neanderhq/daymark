@@ -217,7 +217,7 @@ export async function firstUseJourney({ browser, origin, database, auth, project
     await goTo('Home');
     await activate(page, links.getByRole('link', { name: 'Open event types', exact: true }));
     await activate(page, page.getByRole('region', { name: 'Event types', exact: true }).locator('[data-row-open]'));
-    const form = page.getByRole('dialog', { name: 'Edit event type', exact: true });
+    const form = page.getByRole('form', { name: 'Details', exact: true });
     await form.getByLabel('Name', { exact: true }).fill('Studio introduction');
     const active = form.getByRole('switch', { name: /^Open for booking/ });
     await expect(active).not.toBeChecked();
@@ -226,7 +226,7 @@ export async function firstUseJourney({ browser, origin, database, auth, project
     await expect(form.getByRole('switch', { name: /^Ask for an email code/ })).not.toBeChecked();
     await activate(page, form.getByRole('button', { name: 'Save', exact: true }));
     await expect(page.getByText('Event type saved.', { exact: true })).toBeVisible();
-    await expect(form).toHaveCount(0);
+    await expect(page.getByRole('heading', { name: 'Studio introduction', exact: true })).toBeVisible();
     await goTo('Home');
     const publicPage = links.getByRole('link');
     await expect(publicPage).toBeVisible();

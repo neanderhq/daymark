@@ -30,6 +30,7 @@ export async function GET(request: Request) {
   const rescheduleBookingId = query.get("rescheduleBookingId");
   const rescheduleToken = query.get("rescheduleToken");
   let hostId: string;
+  let eventTypeId: string | null;
   let hostTimezone: string;
   let durationMinutes: number;
   let isPollReschedule = false;
@@ -52,6 +53,7 @@ export async function GET(request: Request) {
         hostId: booking.hostId,
         hostTimezone: user.timezone,
         pollId: booking.pollId,
+        eventTypeId: booking.eventTypeId,
         startUtc: booking.startUtc,
         endUtc: booking.endUtc,
       })
@@ -65,6 +67,7 @@ export async function GET(request: Request) {
     durationMinutes = (reschedulingBooking.endUtc.getTime() - reschedulingBooking.startUtc.getTime()) / 60_000;
     excludeBookingId = reschedulingBooking.id;
     isPollReschedule = reschedulingBooking.pollId !== null;
+    eventTypeId = isPollReschedule ? null : reschedulingBooking.eventTypeId;
   } else {
     const result = await getPublicEvent(username, eventSlug);
     if (result.kind === "retired") return Response.json({ error: retiredUsernameMessage }, { status: 410 });
@@ -72,6 +75,7 @@ export async function GET(request: Request) {
       return Response.json({ error: "This booking page isn’t available." }, { status: 404 });
     }
     hostId = result.host.id;
+    eventTypeId = result.event.id;
     hostTimezone = result.host.timezone;
     durationMinutes = result.event.durationMinutes;
   }
@@ -79,6 +83,7 @@ export async function GET(request: Request) {
   try {
     const payload = await publicAvailability({
       hostId,
+      eventTypeId,
       hostTimezone,
       durationMinutes,
       dates,

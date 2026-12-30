@@ -68,7 +68,7 @@ export function BookingDetail({ record, timezone, rules, mode }: { record: Booki
       ["Earlier times", record.earlier.length > 0 && <ul>{record.earlier.map((time, index) => <li key={index}>{formatInstant(new Date(time), timezone)}</li>)}</ul>],
     ]} />
     {change && <BookingActions key={mode} initial={mode} authorization={{ kind: "host", bookingId: record.id }} username={record.source === "one-off" ? null : rules.username}
-      eventSlug={record.eventSlug ?? ""} durationMinutes={Math.round((end.getTime() - start.getTime()) / 60_000)} timezone={timezone} horizonDays={record.source === "poll" ? null : rules.horizonDays} />}
+      eventSlug={record.eventSlug ?? ""} durationMinutes={Math.round((end.getTime() - start.getTime()) / 60_000)} timezone={timezone} horizonDays={record.source === "poll" ? null : record.horizonDays ?? rules.horizonDays} />}
     {placing && change && <ChangePlace record={record} canSendEmail={rules.canSendEmail} close={() => setPlacing(false)} />}
     {rules.colleague && !change && record.state === "upcoming" && <p data-field-note="">Only {rules.colleague.name} can move or cancel this meeting.</p>}
     {record.answers.length > 0 && <section><h3>Answers</h3><Facts items={record.answers.map(({ question, answer }) => [question, answer])} /></section>}

@@ -107,7 +107,7 @@ over to a colleague and cancelling it when somebody leaves.
 
 The same built-image suite also runs `scripts/test-scorecard-browser.mjs` against
 its local server and disposable PostgreSQL database. It creates a fictional host,
-then checks event editing; hours, overrides, buffers, notice, horizon and meeting
+then checks event editing; own hours, limits and questions of one event type; hours, overrides, buffers, notice, horizon and meeting
 limits; UTC/Kolkata/New York displays; booking conflicts; host/invitee rescheduling
 and cancellation; poll voting/finalization; one-off link consumption; and truthful
 meeting and contact counts. These bookings use event types that do not ask for an

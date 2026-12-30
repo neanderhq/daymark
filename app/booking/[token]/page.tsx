@@ -14,7 +14,7 @@ import { getDb } from "../../../server/db";
 import { booking, bookingAnswer, bookingLink, bookingReminder, eventType, poll, user, workspace } from "../../../server/schema";
 import { meetingFields, meetingLocation } from "../../../server/meeting-details";
 import { publicPictures } from "../../../server/public-pictures";
-import { getAvailabilityRules } from "../../../server/slots";
+import { getSchedule } from "../../../server/slots";
 import { formatInstant, zoneName } from "../../../server/timezone";
 
 export const dynamic = "force-dynamic";
@@ -44,6 +44,7 @@ export default async function BookingConfirmationPage({ params }: { params: Prom
     .select({
       id: booking.id,
       hostId: booking.hostId,
+      eventTypeId: booking.eventTypeId,
       pollId: booking.pollId,
       startUtc: booking.startUtc,
       endUtc: booking.endUtc,
@@ -88,7 +89,7 @@ export default async function BookingConfirmationPage({ params }: { params: Prom
     .from(bookingAnswer)
     .where(eq(bookingAnswer.bookingId, confirmedBooking.id))
     .orderBy(asc(bookingAnswer.position));
-  const [rules, delivery] = await Promise.all([getAvailabilityRules(confirmedBooking.hostId), bookingEmailStatus(confirmedBooking.id)]);
+  const [{ rules }, delivery] = await Promise.all([getSchedule(confirmedBooking.hostId, confirmedBooking.pollId ? null : confirmedBooking.eventTypeId), bookingEmailStatus(confirmedBooking.id)]);
   const [reminder] = await getDb().select().from(bookingReminder).where(eq(bookingReminder.bookingId, confirmedBooking.id)).limit(1);
   const hasStarted = confirmedBooking.startUtc.getTime() <= Date.now();
   const location = meetingLocation(confirmedBooking);

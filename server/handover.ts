@@ -7,7 +7,7 @@ import { reconcileSavedBookingReminder } from "./booking-reminders";
 import { getDb, type DbTransaction } from "./db";
 import { endSharing } from "./sharing";
 import { meetingFields, meetingTitle } from "./meeting-details";
-import { availabilityOverride, availabilityRange, availabilityRule, blockedTime, booking, bookingLink, bookingQuestion, contact, eventType,
+import { availabilityOverride, availabilityRange, availabilityRule, blockedTime, booking, bookingLink, contact, eventType,
   googleCalendarConnection, googleCalendarRequest, handedPage, poll, session, user, workspace, type Role } from "./schema";
 
 export class PeopleError extends Error {
@@ -78,7 +78,7 @@ export async function leaving(workspaceId: string, id: string, to?: string) {
   return { ...work, hours: !!hours, clashes: rows.map(row => ({ id: row.id, title: meetingTitle(row), start: row.start.toISOString(), end: row.end.toISOString() })) };
 }
 
-/** Moves everything that belongs to somebody's meetings. The hours and the questions stay: the colleague has their own. */
+/** Moves everything that belongs to somebody's meetings. An event type keeps its limits and questions, and from now on uses the colleague's usual hours. */
 async function moveWork(transaction: DbTransaction, from: string, to: string) {
   const taken = new Set((await transaction.select({ slug: eventType.slug }).from(eventType).where(and(eq(eventType.userId, to), isNull(eventType.deletedAt))))
     .concat(await transaction.select({ slug: handedPage.slug }).from(handedPage).where(eq(handedPage.userId, to))).map(({ slug }) => slug));
@@ -94,7 +94,7 @@ async function moveWork(transaction: DbTransaction, from: string, to: string) {
       await transaction.insert(handedPage).values({ userId: from, slug: page.slug, eventTypeId: page.id })
         .onConflictDoUpdate({ target: [handedPage.userId, handedPage.slug], set: { eventTypeId: page.id } });
     }
-    await transaction.update(eventType).set({ userId: to, slug, isDefault: page.isDefault && !first }).where(eq(eventType.id, page.id));
+    await transaction.update(eventType).set({ userId: to, slug, hoursSetId: null, isDefault: page.isDefault && !first }).where(eq(eventType.id, page.id));
   }
   await transaction.update(bookingLink).set({ hostId: to }).where(eq(bookingLink.hostId, from));
   await transaction.update(poll).set({ hostId: to }).where(eq(poll.hostId, from));
@@ -166,7 +166,7 @@ export async function reactivate(workspaceId: string, id: string) {
 export async function takeSamples(transaction: DbTransaction, sampleHost: string, to: string) {
   const [sample] = await transaction.select({ id: user.id }).from(user).where(and(eq(user.id, sampleHost), isNull(user.workspaceId))).for("update");
   if (!sample) return;
-  for (const table of [bookingQuestion, availabilityRange, availabilityRule, availabilityOverride, blockedTime]) {
+  for (const table of [availabilityRange, availabilityRule, availabilityOverride, blockedTime]) {
     await transaction.update(table).set({ userId: to }).where(eq(table.userId, sampleHost));
   }
   await moveWork(transaction, sampleHost, to);

@@ -1,4 +1,4 @@
-import { and, asc, count, desc, eq, inArray, isNull, ne, or } from "drizzle-orm";
+import { and, asc, count, desc, eq, inArray } from "drizzle-orm";
 import { randomBytes } from "node:crypto";
 
 import { createBooking } from "./bookings";
@@ -15,7 +15,6 @@ import {
 import { getPollBallots, maxPollBallots } from "./poll-ballots";
 import { invalidEmailMessage, normalizeEmail, normalizeUserName } from "./profile-validation";
 import {
-  availabilityRule,
   booking,
   eventType,
   poll,
@@ -25,7 +24,7 @@ import {
   user,
 } from "./schema";
 import { normalizePlace } from "./scheduling";
-import { bufferedInterval, intervalsOverlap, normalizeAvailabilityRules } from "./slots";
+import { bufferedInterval, getAvailabilityRules, intervalsOverlap, takenTimes } from "./slots";
 import { isIanaTimezone } from "./timezone";
 
 export const pollNotFoundMessage = "Poll not found.";
@@ -427,26 +426,10 @@ export async function getPollResults(hostId: string, pollId: string) {
     .from(pollOption)
     .where(eq(pollOption.pollId, record.id))
     .orderBy(asc(pollOption.startUtc));
-  const [ruleRow] = await getDb()
-    .select({
-      bufferBeforeMinutes: availabilityRule.bufferBeforeMinutes,
-      bufferAfterMinutes: availabilityRule.bufferAfterMinutes,
-      minimumNoticeHours: availabilityRule.minimumNoticeHours,
-      bookingHorizonDays: availabilityRule.bookingHorizonDays,
-      startTimeIncrementMinutes: availabilityRule.startTimeIncrementMinutes,
-      dailyMeetingLimit: availabilityRule.dailyMeetingLimit,
-      weeklyMeetingLimit: availabilityRule.weeklyMeetingLimit,
-      monthlyMeetingLimit: availabilityRule.monthlyMeetingLimit,
-    })
-    .from(availabilityRule)
-    .where(eq(availabilityRule.userId, hostId))
-    .limit(1);
-  const rules = normalizeAvailabilityRules(ruleRow ?? null);
-  const activeBookings = await getDb()
-    .select({ startUtc: booking.startUtc, endUtc: booking.endUtc })
-    .from(booking)
-    // The meeting this poll became is not in the way of itself.
-    .where(and(eq(booking.hostId, hostId), eq(booking.status, "active"), or(isNull(booking.pollId), ne(booking.pollId, record.id))));
+  const rules = await getAvailabilityRules(hostId), length = record.durationMinutes * 60_000;
+  // The meeting this poll became is not in the way of itself.
+  const meetings = options.length ? (await takenTimes(hostId, bufferedInterval(options[0].startUtc, options[0].startUtc, rules).start,
+    bufferedInterval(options[0].startUtc, new Date(options.at(-1)!.startUtc.getTime() + length), rules).end, rules)).filter(({ pollId }) => pollId !== record.id) : [];
   const { ballots, votesTruncated } = await getPollBallots(record.id);
   const optionIdsByVote = await getOptionIdsByVote(ballots.map((vote) => vote.id));
   const votersByOption = new Map<string, { name: string; email: string }[]>(
@@ -461,7 +444,7 @@ export async function getPollResults(hostId: string, pollId: string) {
   const results = options.map((option) => {
     const optionInterval = bufferedInterval(
       option.startUtc,
-      new Date(option.startUtc.getTime() + record.durationMinutes * 60_000),
+      new Date(option.startUtc.getTime() + length),
       rules,
     );
     const voters = votersByOption.get(option.id) ?? [];
@@ -469,9 +452,7 @@ export async function getPollResults(hostId: string, pollId: string) {
       ...option,
       voteCount: voters.length,
       voters,
-      conflictsWithBooking: activeBookings.some((existingBooking) =>
-        intervalsOverlap(optionInterval, bufferedInterval(existingBooking.startUtc, existingBooking.endUtc, rules)),
-      ),
+      conflictsWithBooking: meetings.some((meeting) => intervalsOverlap(optionInterval, meeting)),
     };
   });
   return { results, votesTruncated };
