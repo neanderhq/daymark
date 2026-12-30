@@ -25,6 +25,7 @@ type PublicPollData = {
   options: PublicPollOption[];
   votes: PublicPollVote[];
   votesTruncated: boolean;
+  canSendCode: boolean;
   booking: { startUtc: string; status: "active" | "cancelled" } | null;
 };
 
@@ -65,6 +66,7 @@ export function PublicPoll({ token }: { token: string }) {
   const [voteError, setVoteError] = useState("");
   const [votePending, setVotePending] = useState(false);
   const [submitted, setSubmitted] = useState(false);
+  const [changed, setChanged] = useState(false);
 
   useEffect(() => {
     const detectedTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -147,6 +149,10 @@ export function PublicPoll({ token }: { token: string }) {
   async function submitVote(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!poll || poll.status !== "open" || votePending) return;
+    if (selectedOptionIds.length === 0) {
+      setVoteError("Choose at least one time that works for you.");
+      return;
+    }
     if (!codeRequested) {
       await requestCode();
       return;
@@ -164,7 +170,10 @@ export function PublicPoll({ token }: { token: string }) {
         setVoteError(await readError(response, "Your vote couldn’t be submitted. Please try again."));
         return;
       }
+      setChanged(response.status === 200);
       setSubmitted(true);
+      setCode("");
+      setCodeRequested(false);
       setRetryKey((current) => current + 1);
     } catch {
       setVoteError("Your vote couldn’t be submitted. Check your connection and try again.");
@@ -185,7 +194,10 @@ export function PublicPoll({ token }: { token: string }) {
             <div className="poll-detail-main">
               {submitted && (
                 <Card className="poll-summary-card">
-                  <p className="poll-success-message" role="status">Your vote has been submitted. Thanks for helping find a time.</p>
+                  <p className="poll-success-message" role="status">{changed ? "Your vote is changed." : "Your vote is in. Thanks for helping find a time."}</p>
+                  <p className="field-label">You can make it to</p>
+                  <ul>{poll.options.filter((option) => selectedOptionIds.includes(option.id)).map((option) => <li key={option.id}>{formatInTimezone(option.startUtc, timezone)}</li>)}</ul>
+                  {isOpen && <Button type="button" variant="secondary" onClick={() => setSubmitted(false)}>Change my vote</Button>}
                 </Card>
               )}
 
@@ -211,6 +223,7 @@ export function PublicPoll({ token }: { token: string }) {
                 {isOpen && !submitted ? (
                   <fieldset className="poll-time-picker">
                     <legend>Select every time that works for you</legend>
+                    <p className="field-hint">Voted before? Vote again with the same email and it replaces your earlier vote.</p>
                     <ul className="poll-chosen-times">
                       {poll.options.map((option) => {
                     const voters = poll.showVotes
@@ -296,13 +309,14 @@ export function PublicPoll({ token }: { token: string }) {
                   onChange={(event) => updateTimezone(event.target.value)}
                   onBlur={restoreTimezoneOnBlur}
                   autoComplete="off"
-                  hint="Choose an IANA time zone; all poll times use this zone."
+                  hint="All times on this page use it."
                 />
                 <datalist id="poll-timezone-options">
                   {timezoneOptions.map((item) => <option key={item} value={item} />)}
                 </datalist>
 
-                {isOpen && !submitted && (
+                {isOpen && !submitted && !poll.canSendCode && <p>Voting is paused because we can’t send emails right now. Try again later, or tell the person who sent you this poll.</p>}
+                {isOpen && !submitted && poll.canSendCode && (
                   <form className="form-stack" onSubmit={submitVote} aria-busy={votePending}>
                     <Input
                       id="poll-invitee-name"
@@ -335,22 +349,22 @@ export function PublicPoll({ token }: { token: string }) {
                         required
                         value={code}
                         onChange={(event) => setCode(event.target.value)}
-                        hint="Check your email. If you recently requested a code, use that one."
+                        hint={`We sent a code to ${email}. Use the newest one. If nothing arrives, check your spam folder and ask again in 15 minutes.`}
                       />
                     )}
                     {voteError && <ErrorField>{voteError}</ErrorField>}
-                    <Button type="submit" disabled={votePending || selectedOptionIds.length === 0}>
+                    <Button type="submit" disabled={votePending}>
                       {codeRequested ? "Submit vote" : "Email me a code"}
                     </Button>
                     {codeRequested && (
                       <Button type="button" variant="secondary" onClick={requestCode} disabled={votePending}>
-                        Request another code
+                        Send again
                       </Button>
                     )}
                   </form>
                 )}
                 {isClosed && <p className="field-hint">Voting is closed. You can no longer submit a vote.</p>}
-                {isOpen && submitted && <p className="field-hint">Your vote is recorded; voting controls are hidden.</p>}
+                
               </Card>
             </div>
           </>

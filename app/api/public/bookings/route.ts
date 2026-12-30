@@ -16,7 +16,7 @@ import { getQuestions, hasOnlyKeys } from "../../../../server/scheduling";
 import { getAvailableSlots } from "../../../../server/slots";
 import { getDateInTimezone } from "../../../../server/timezone";
 
-const allowedKeys = ["username", "eventSlug", "startUtc", "timezone", "name", "email", "answers", "verificationCode"];
+const allowedKeys = ["username", "eventSlug", "startUtc", "timezone", "name", "email", "answers", "verificationCode", "resendCode"];
 
 export async function POST(request: Request) {
   const body = await readPublicJsonBody(request, publicJsonLimits.booking);
@@ -66,7 +66,7 @@ export async function POST(request: Request) {
       inviteeEmail: value.inviteeEmail,
       inviteeTimezone: value.inviteeTimezone,
       answers: value.answers,
-    }, body.verificationCode);
+    }, body.verificationCode, body.resendCode === true);
   } catch (error) {
     if (error instanceof RetiredPublicBookingLinkError) {
       return Response.json({ error: retiredUsernameMessage }, { status: 410 });

@@ -10,6 +10,7 @@ import { Card, EmptyState, PageHeader } from "../components/ui";
 import { Button as FoundationButton } from "../../components/ui/button";
 import { ArrowUpRight, CalendarDays, Link2 } from "lucide-react";
 import { getAuth } from "../../server/auth";
+import { bookingEmailConfigured } from "../../server/booking-email";
 import { getDb } from "../../server/db";
 import { ensureSchedulingDefaults } from "../../server/scheduling";
 import { availabilityRange, booking, bookingLink, contact, eventType, poll, user } from "../../server/schema";
@@ -83,6 +84,9 @@ export default async function DashboardPage() {
       <WorkspaceHeader user={{ id: session.user.id, image: session.user.image ?? undefined, name: session.user.name, email: session.user.email }} />
       <div className="dashboard-content">
         <PageHeader eyebrow="Your workspace" title={`Hello, ${session.user.name.split(" ")[0]}.`} description="Everything you need for the conversations ahead, all in one place." />
+        {!bookingEmailConfigured() && (
+          <Card className="scheduling-card"><h2>Guests can’t book yet</h2><p>This app can’t send emails, and guests need one to confirm a meeting. Ask the person who runs this app to set up email.</p></Card>
+        )}
         {!anyBooking && (
           <section aria-labelledby="first-booking-title">
             <Card className="first-booking-card">

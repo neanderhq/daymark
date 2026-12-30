@@ -2,6 +2,7 @@
 
 import { useState, type FormEvent } from "react";
 
+import { LeaveGuard } from "../leave-guard";
 import { Button, ErrorField } from "../ui";
 
 type Range = { weekday: number; startMinute: number; endMinute: number };
@@ -28,6 +29,7 @@ export function AvailabilityForm({ ranges }: { ranges: Range[] }) {
       ranges: ranges.filter((range) => range.weekday === weekday),
     })),
   );
+  const [savedDays, setSavedDays] = useState(() => JSON.stringify(days));
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
   const [pending, setPending] = useState(false);
@@ -60,6 +62,7 @@ export function AvailabilityForm({ ranges }: { ranges: Range[] }) {
         return;
       }
       setSaved(true);
+      setSavedDays(JSON.stringify(days));
     } catch {
       setError("Your availability couldn’t be saved. Check your connection and try again.");
     } finally {
@@ -69,6 +72,7 @@ export function AvailabilityForm({ ranges }: { ranges: Range[] }) {
 
   return (
     <form className="form-stack availability-form" onSubmit={save}>
+      <LeaveGuard unsaved={!pending && JSON.stringify(days) !== savedDays} />
       {days.map((day) => (
         <fieldset className="availability-day" key={day.weekday}>
           <legend>

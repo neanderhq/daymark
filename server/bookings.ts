@@ -40,7 +40,7 @@ import {
 import { getDateInTimezone, isIanaTimezone } from "./timezone";
 
 export const invalidBookingDetailsMessage = "Enter valid booking details.";
-export const slotTakenMessage = "This time was just booked, please choose another";
+export const slotTakenMessage = "This time was just booked. Choose another.";
 export const invalidCancellationReasonMessage = "Keep the cancellation reason under 500 characters.";
 export const bookingNotAvailableMessage = "This booking is no longer available to change.";
 export const pollNotOpenMessage = "This poll is no longer open.";
@@ -96,7 +96,7 @@ export class BookingLinkNotActiveError extends Error {
 
 export class OneOffBookingCannotRescheduleError extends Error {
   constructor() {
-    super("This one-off meeting cannot be rescheduled.");
+    super("The times of a one-off link are fixed. Cancel this booking and send a new link.");
   }
 }
 
@@ -235,10 +235,10 @@ type PublicBooking = Omit<NewBooking, "pollId" | "attendees" | "durationMinutes"
   | { bookingLinkId: string; publicLink?: never }
 );
 
-export async function createPublicBooking(input: PublicBooking, verificationCode: unknown) {
+export async function createPublicBooking(input: PublicBooking, verificationCode: unknown, resendCode = false) {
   const email = normalizeEmail(input.inviteeEmail);
   if (email === null) throw new Error(invalidBookingDetailsMessage);
-  const recipient = await prepareBookingRecipient(input.hostId, email, verificationCode);
+  const recipient = await prepareBookingRecipient(input.hostId, email, verificationCode, resendCode);
   if (recipient.kind !== "verified") return bookingVerificationResponse(recipient);
 
   const rules = await getAvailabilityRules(input.hostId);

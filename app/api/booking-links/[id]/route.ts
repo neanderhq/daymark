@@ -7,7 +7,7 @@ import { deleteBookingLink } from "../../../../server/booking-links";
 
 type RouteContext = { params: Promise<{ id: string }> };
 
-const bookingLinkIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const bookingLinkIdPattern = /^[\w-]{1,128}$/;
 
 export async function DELETE(request: Request, context: RouteContext) {
   const session = await getAuth().api.getSession({ headers: request.headers });

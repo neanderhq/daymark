@@ -1,3 +1,4 @@
+import { bookingEmailConfigured } from "../../../../../server/booking-email";
 import { calendarErrorResponse } from "../../../../../server/google-calendar";
 import {
   BookingLinkAlreadyUsedError,
@@ -45,6 +46,7 @@ export async function GET(_request: Request, context: RouteContext) {
     const questions = link.kind === "event_type" ? await getQuestions(link.hostId) : [];
     const rules = await getAvailabilityRules(link.hostId);
     return Response.json({
+      canSendCode: bookingEmailConfigured(),
       kind: link.kind,
       bookingHorizonDays: rules.bookingHorizonDays,
       host: { name: link.hostName, timezone: link.hostTimezone, username: link.username },
@@ -76,7 +78,7 @@ export async function POST(request: Request, context: RouteContext) {
 
   const body = await readPublicJsonBody(request, publicJsonLimits.booking);
   if (body instanceof Response) return body;
-  const allowedKeys = ["name", "email", "timezone", "startUtc", "answers", "verificationCode"];
+  const allowedKeys = ["name", "email", "timezone", "startUtc", "answers", "verificationCode", "resendCode"];
   if (!body || !hasOnlyKeys(body, allowedKeys)) {
     return Response.json({ error: invalidBookingDetailsMessage }, { status: 400 });
   }
@@ -110,7 +112,7 @@ export async function POST(request: Request, context: RouteContext) {
       inviteeEmail: validated.value.inviteeEmail,
       inviteeTimezone,
       answers: validated.value.answers,
-    }, body.verificationCode);
+    }, body.verificationCode, body.resendCode === true);
   } catch (error) {
     const calendarUnavailable = calendarErrorResponse(error);
     if (calendarUnavailable) return calendarUnavailable;

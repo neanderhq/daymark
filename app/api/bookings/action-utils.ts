@@ -37,5 +37,5 @@ export function bookingActionErrorResponse(error: unknown) {
   if (error instanceof StaleBookingDetailsError) {
     return Response.json({ error: "Choose an available time in the future." }, { status: 409 });
   }
-  return Response.json({ error: "Unable to update this booking." }, { status: 500 });
+  return Response.json({ error: "We couldn’t change this booking. Try again." }, { status: 500 });
 }

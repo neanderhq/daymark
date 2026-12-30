@@ -71,7 +71,7 @@ export function BookingActions({
       {mode === "idle" && <>
         <Button type="button" variant="secondary" onClick={() => setMode("cancel")}>Cancel booking</Button>
         {username && <Button type="button" variant="secondary" onClick={() => setMode("reschedule")}>Reschedule</Button>}
-        {!username && <p className="field-hint">Rescheduling is unavailable because this event has no public booking page.</p>}
+        {!username && <p className="field-hint">{authorization.kind === "host" ? "The times of a one-off link are fixed. To change the time, cancel this booking and send a new link." : "This meeting can’t be moved. To change the time, cancel it and ask the host for a new link."}</p>}
       </>}
       {mode === "cancel" && <div className="booking-form">
         <p>Are you sure you want to cancel this booking?</p>

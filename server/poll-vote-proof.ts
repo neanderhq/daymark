@@ -9,7 +9,7 @@ import { normalizeEmail, invalidEmailMessage } from "./profile-validation";
 import { providerEndpoint } from "./provider-endpoints";
 import { poll } from "./schema";
 
-export const invalidVoteCodeMessage = "Enter a valid confirmation code from your email.";
+export const invalidVoteCodeMessage = "That code is wrong or no longer works. Use the code from the newest email.";
 export const pollVoteCodePattern = /^[A-Za-z0-9_-]{22}$/;
 const namespace = "daymark.poll-vote:";
 const codeLifetime = 15 * 60_000;
@@ -95,7 +95,7 @@ export async function requestPollVoteCode(token: string, body: Record<string, un
   if (email === null) return { status: 400, error: invalidEmailMessage };
   const secret = process.env.DAYMARK_APP_SECRET;
   if (!bookingEmailConfigured() || !secret) {
-    return { status: 503, error: "Voting email is currently unavailable. Try again later." };
+    return { status: 503, error: "We can’t send you a code right now, so you can’t vote yet. Try again later." };
   }
 
   const code = randomBytes(16).toString("base64url");
@@ -112,6 +112,8 @@ export async function requestPollVoteCode(token: string, body: Record<string, un
     const identifiers = recipientIdentifiers(record, pollScope, email, secret);
     const [recent] = await transaction.select({ id: verification.id }).from(verification)
       .where(and(inArray(verification.identifier, [identifiers.current, identifiers.legacy]),
+        // A used code cannot be entered again, so somebody changing their vote needs a new one.
+        eq(verification.value, "pending"),
         gte(verification.createdAt, new Date(now.getTime() - recipientCooldown)))).limit(1);
     if (recent) return { status: 202, send: false };
 

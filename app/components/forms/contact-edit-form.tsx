@@ -3,6 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 
+import { LeaveGuard } from "../leave-guard";
 import { Button, ErrorField, Input } from "../ui";
 
 async function readError(response: Response) {
@@ -44,6 +45,7 @@ export function ContactEditForm({ contact }: { contact: { id: string; name: stri
 
   return (
     <form className="form-stack contact-edit-form" onSubmit={submit}>
+      <LeaveGuard unsaved={!pending && (name !== contact.name || email !== contact.email)} />
       <Input name="name" label="Name" autoComplete="name" maxLength={80} value={name} onChange={(event) => setName(event.target.value)} required />
       <Input name="email" label="Email address" type="email" autoComplete="email" maxLength={254} value={email} onChange={(event) => setEmail(event.target.value)} required />
       {error && <ErrorField>{error}</ErrorField>}

@@ -3,6 +3,8 @@
 import { useEffect, useState, type FormEvent } from "react";
 
 import { formatInstant, getDateInTimezone, zonedWallTimeToUtc } from "../../../server/timezone";
+import { ConfirmAction } from "../confirm-action";
+import { LeaveGuard } from "../leave-guard";
 import { CopyButton } from "../copy-button";
 import { Button, Card, EmptyState, ErrorField, Input } from "../ui";
 
@@ -145,11 +147,11 @@ export function BookingLinkManager({ initialLinks, timezone }: { initialLinks: B
         setError(errorFromResponse(result, "This booking link couldn’t be deleted."));
         return;
       }
-      setLinks((current) => current.map((item) => item.id === link.id ? { ...item, status: "deleted" } : item));
+      setLinks((current) => current.filter((item) => item.id !== link.id));
       try {
         await refreshLinks();
       } catch {
-        setError("The link was deleted, but the list couldn’t be refreshed. Reload the page to confirm its status.");
+        setError("The link was deleted, but the list couldn’t be refreshed. Reload the page.");
       }
     } catch {
       setError("This booking link couldn’t be deleted. Check your connection and try again.");
@@ -160,6 +162,7 @@ export function BookingLinkManager({ initialLinks, timezone }: { initialLinks: B
 
   return (
     <div className="question-editor">
+      <LeaveGuard unsaved={!pendingAction && Boolean(name || description || location || starts.some((start) => start.date || start.time))} />
       <Card className="scheduling-card">
         <h2>Create a one-off meeting</h2>
         <p className="empty-note">Offer specific times in your timezone ({timezone}). Invitees can choose only times that remain free.</p>
@@ -218,9 +221,7 @@ export function BookingLinkManager({ initialLinks, timezone }: { initialLinks: B
                   {link.status === "active" && (
                     <div className="question-actions">
                       <CopyButton value={origin ? `${origin}/link/${encodeURIComponent(link.token)}` : ""} disabled={!origin} />
-                      <Button type="button" variant="secondary" disabled={Boolean(pendingAction)} onClick={() => void deleteLink(link)} aria-label={`Delete ${linkTitle(link)} link`}>
-                        {pendingAction === link.id ? "Deleting…" : "Delete"}
-                      </Button>
+                      <ConfirmAction label="Delete link" description="Anybody who has this link can no longer book with it." accessibleLabel={`Delete ${linkTitle(link)} link`} pending={Boolean(pendingAction)} onConfirm={() => void deleteLink(link)} />
                     </div>
                   )}
                 </div>

@@ -3,6 +3,7 @@ import { Card, PageHeader } from "../../components/ui";
 import { normalizeSlug } from "../../../server/profile-validation";
 import { getPublicEvent } from "../../../server/public-usernames";
 import { getAvailabilityRules } from "../../../server/slots";
+import { bookingEmailConfigured } from "../../../server/booking-email";
 import { getQuestions } from "../../../server/scheduling";
 
 export const dynamic = "force-dynamic";
@@ -56,6 +57,8 @@ export default async function PublicEventPage({ params }: { params: Promise<{ us
               questions={questions}
               timezones={Intl.supportedValuesOf("timeZone")}
               horizonDays={rules.bookingHorizonDays}
+              canSendCode={bookingEmailConfigured()}
+              hostName={host.name}
             />
           </Card>
         </div>

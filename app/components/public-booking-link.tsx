@@ -16,6 +16,7 @@ type LinkQuestion = {
 type PublicLink = {
   kind: "event_type" | "one_off";
   bookingHorizonDays: number;
+  canSendCode: boolean;
   host: { name: string; timezone: string; username: string | null };
   meeting: { name: string; durationMinutes: number; description: string | null; location: string | null };
   questions: LinkQuestion[];
@@ -121,7 +122,7 @@ export function PublicBookingLink({ token }: { token: string }) {
             {link.meeting.description && <p><span className="field-label">About</span> {link.meeting.description}</p>}
             {link.meeting.location && <p><span className="field-label">Location</span> {link.meeting.location}</p>}
             {link.kind === "one_off" && (
-              <p className="notice-banner">This one-off meeting can be cancelled, but it can’t be rescheduled.</p>
+              <p className="notice-banner">You can cancel this meeting later, but not move it to another time.</p>
             )}
           </Card>
           <Card className="scheduling-card">
@@ -130,6 +131,8 @@ export function PublicBookingLink({ token }: { token: string }) {
               questions={link.questions}
               timezones={Intl.supportedValuesOf("timeZone")}
               horizonDays={link.bookingHorizonDays}
+              canSendCode={link.canSendCode}
+              hostName={link.host.name}
               idPrefix="booking-link"
               bookingLink={{ token, kind: link.kind }}
               offeredStarts={link.kind === "one_off" ? link.proposedStarts : undefined}

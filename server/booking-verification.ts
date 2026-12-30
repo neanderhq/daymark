@@ -10,13 +10,16 @@ const windowMs = 10 * 60_000;
 const retryBackoffMs = 30_000;
 const deploymentSendLimit = 100;
 const hostSendLimit = 25;
-const recipientSendLimit = 2;
+// Two bookings in a row, each with one "send again". Host and total limits stay the ceiling.
+const recipientSendLimit = 4;
+export const codeResendMs = 30_000;
 const codePattern = /^[A-Za-z0-9_-]{16}$/;
 const retryPrefix = "retry:";
 
 type VerificationResult =
   | { kind: "pending" }
   | { kind: "limited" }
+  | { kind: "wait" }
   | { kind: "unavailable" }
   | { kind: "invalid" }
   | { kind: "send"; id: string; email: string; code: string; claim: string; retry: boolean };
@@ -40,6 +43,7 @@ export async function prepareBookingRecipient(
   hostId: string,
   email: string,
   submittedCode: unknown,
+  resend = false,
 ): Promise<VerificationResult | { kind: "verified"; proof: BookingRecipientProof }> {
   const secret = process.env.DAYMARK_APP_SECRET;
   if (!secret) return { kind: "unavailable" };
@@ -56,7 +60,7 @@ export async function prepareBookingRecipient(
   }
 
   if (!bookingEmailConfigured()) return { kind: "unavailable" };
-  return getDb().transaction(transaction => reserveBookingProof(transaction, { id, identifier, recipientScope, email }));
+  return getDb().transaction(transaction => reserveBookingProof(transaction, { id, identifier, recipientScope, email, resend }));
 }
 
 export async function consumeBookingRecipient(transaction: DbTransaction, proof: BookingRecipientProof) {
@@ -68,7 +72,7 @@ export async function consumeBookingRecipient(transaction: DbTransaction, proof:
 
 async function reserveBookingProof(
   transaction: DbTransaction,
-  { id, identifier, recipientScope, email }: { id: string; identifier: string; recipientScope: string; email: string },
+  { id, identifier, recipientScope, email, resend }: { id: string; identifier: string; recipientScope: string; email: string; resend: boolean },
 ): Promise<VerificationResult> {
   // All issuers reserve budget before calling SES, including across app instances.
   await transaction.execute(sql`select pg_advisory_xact_lock(hashtextextended(${namespace}, 0))`);
@@ -77,10 +81,15 @@ async function reserveBookingProof(
   await transaction.delete(verification).where(and(scope, lte(verification.expiresAt, now)));
   const [existing] = await transaction.select().from(verification).where(eq(verification.id, id)).for("update");
   if (existing) {
-    if (existing.value === "used") return { kind: "limited" };
-    if (existing.value.startsWith("accepted:") || existing.value.startsWith("unknown:")) return { kind: "pending" };
-    if (!existing.value.startsWith(retryPrefix) ||
-        now.getTime() < Number(existing.value.slice(retryPrefix.length))) return { kind: "unavailable" };
+    const open = existing.value.startsWith("accepted:") || existing.value.startsWith("unknown:");
+    const throttled = existing.value.startsWith(retryPrefix);
+    const sentAt = existing.expiresAt.getTime() - windowMs;
+    // A used code belongs to a finished booking, so the next booking starts with a new one.
+    if (open && !resend) return { kind: "pending" };
+    if (throttled && now.getTime() < Number(existing.value.slice(retryPrefix.length))) return { kind: "unavailable" };
+    if (existing.value !== "used" && !throttled && now.getTime() < sentAt + codeResendMs) {
+      return { kind: open ? "wait" : "unavailable" };
+    }
   }
 
   const [budget] = await transaction.select({
@@ -92,7 +101,7 @@ async function reserveBookingProof(
       budget.recipientTotal >= recipientSendLimit) return { kind: "limited" };
 
   // Unknown includes in-flight requests, lost replies, and interrupted workers.
-  // SES has no idempotency key, so only an explicit throttle permits a retry.
+  // SES has no idempotency key, so nothing is repeated until the guest asks again.
   const code = randomBytes(12).toString("base64url");
   const claim = "unknown:" + digest(code);
   const expiresAt = new Date(now.getTime() + windowMs);
@@ -104,15 +113,18 @@ async function reserveBookingProof(
   } else {
     await transaction.insert(verification).values({ id, identifier, value: claim, expiresAt });
   }
-  return { kind: "send", id, email, code, claim, retry: Boolean(existing) };
+  return { kind: "send", id, email, code, claim, retry: Boolean(existing?.value.startsWith(retryPrefix)) };
 }
 
 export async function bookingVerificationResponse(result: VerificationResult) {
   if (result.kind === "invalid") {
-    return Response.json({ error: "That email code is incorrect, expired, or already used." }, { status: 422 });
+    return Response.json({ error: "That code is wrong or no longer works. Use the code from the newest email." }, { status: 422 });
   }
   if (result.kind === "limited") {
-    return Response.json({ error: "Too many email code requests. Try again in a few minutes." }, { status: 429 });
+    return Response.json({ error: "We sent several codes to this address already. Check your inbox and spam folder, or try again in 10 minutes." }, { status: 429 });
+  }
+  if (result.kind === "wait") {
+    return Response.json({ error: "We just sent you a code. Wait a moment before asking for another." }, { status: 429 });
   }
   if (result.kind === "send") {
     const outcome = await sendBookingVerificationEmail(result.email, result.code);
@@ -129,5 +141,5 @@ export async function bookingVerificationResponse(result: VerificationResult) {
     }
   }
   if (result.kind === "pending") return Response.json({ verificationRequired: true }, { status: 202 });
-  return Response.json({ error: "Email verification is temporarily unavailable. Try again later." }, { status: 503 });
+  return Response.json({ error: "We can’t send you a code right now, so this can’t be booked yet. Try again later or contact the host." }, { status: 503 });
 }

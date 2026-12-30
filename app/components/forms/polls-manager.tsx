@@ -6,6 +6,7 @@ import { useState, type FormEvent } from "react";
 
 import { formatInstant } from "../../../server/timezone";
 import { Badge } from "../../../components/ui/badge";
+import { LeaveGuard } from "../leave-guard";
 import { Button, Card, EmptyState, ErrorField, Input } from "../ui";
 
 type PollRecord = {
@@ -102,12 +103,11 @@ function getChosenTimes(values: string[], timezone: string) {
 function getTimePickerError(values: string[], timezone: string) {
   const entered = values.filter(Boolean);
   const chosen = getChosenTimes(values, timezone);
-  if (chosen.length !== entered.length) return "Enter a valid proposed time in the host time zone.";
+  if (chosen.length !== entered.length) return "One of the times is incomplete.";
   if (chosen.some((time) => time.instant.getTime() <= Date.now())) return "Proposed times must be in the future.";
   if (new Set(chosen.map((time) => time.instant.toISOString())).size !== chosen.length) {
     return "Each proposed time must be different.";
   }
-  if (chosen.length > 0 && chosen.length < 2) return "Choose at least two proposed times.";
   return "";
 }
 
@@ -118,7 +118,7 @@ export function PollsManager({ initialPolls, timezone }: { initialPolls: PollRec
   const [description, setDescription] = useState("");
   const [durationMinutes, setDurationMinutes] = useState(30);
   const [showVotes, setShowVotes] = useState(false);
-  const [timeValues, setTimeValues] = useState([""]);
+  const [timeValues, setTimeValues] = useState(["", ""]);
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
 
@@ -142,7 +142,7 @@ export function PollsManager({ initialPolls, timezone }: { initialPolls: PollRec
     event.preventDefault();
     setError("");
     if (chosenTimes.length < 2 || pickerError) {
-      setError(pickerError || "Choose at least two proposed times.");
+      setError(pickerError || "Offer at least two times, so people have something to choose from.");
       return;
     }
 
@@ -178,6 +178,7 @@ export function PollsManager({ initialPolls, timezone }: { initialPolls: PollRec
 
   return (
     <div className="polls-layout">
+      <LeaveGuard unsaved={!pending && Boolean(title || description || timeValues.some(Boolean))} />
       <Card className="poll-create-card">
         <div className="poll-section-heading">
           <h2>Create a poll</h2>
@@ -219,7 +220,7 @@ export function PollsManager({ initialPolls, timezone }: { initialPolls: PollRec
 
           <fieldset className="poll-time-picker">
             <legend>Proposed times</legend>
-            <p className="field-hint">Enter wall-clock times in {timezone}.</p>
+            <p className="field-hint">Offer at least two times. They are in your time zone ({timezone}).</p>
             <div className="poll-time-inputs">
               {timeValues.map((value, index) => (
                 <div className="poll-time-input-row" key={`poll-time-${index}`}>
@@ -258,7 +259,7 @@ export function PollsManager({ initialPolls, timezone }: { initialPolls: PollRec
           </fieldset>
 
           {error && <ErrorField>{error}</ErrorField>}
-          <Button type="submit" disabled={pending || chosenTimes.length < 2 || Boolean(pickerError)}>
+          <Button type="submit" disabled={pending}>
             {pending ? "Creating…" : "Create poll"}
           </Button>
         </form>

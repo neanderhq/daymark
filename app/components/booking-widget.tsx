@@ -28,6 +28,8 @@ type BookingWidgetProps = {
     kind: "event_type" | "one_off";
   };
   offeredStarts?: string[];
+  canSendCode?: boolean;
+  hostName?: string;
   onBookingLinkUnavailable?: (message: "This link has already been used" | "This link is no longer available") => void;
   reschedule?: ({
     token: string;
@@ -110,6 +112,8 @@ export function BookingWidget({
   idPrefix = "booking",
   bookingLink,
   offeredStarts,
+  canSendCode = true,
+  hostName = "the host",
   onBookingLinkUnavailable,
   reschedule,
 }: BookingWidgetProps) {
@@ -134,6 +138,8 @@ export function BookingWidget({
   const [email, setEmail] = useState("");
   const [verifyingEmail, setVerifyingEmail] = useState(false);
   const [verificationCode, setVerificationCode] = useState("");
+  const [codeNote, setCodeNote] = useState("");
+  const [resendWait, setResendWait] = useState(0);
   const [answers, setAnswers] = useState<Record<string, string>>({});
 
   useEffect(() => {
@@ -204,6 +210,12 @@ export function BookingWidget({
     return () => controller.abort();
   }, [bookingLink?.token, month, eventSlug, mounted, onBookingLinkUnavailable, refreshKey, reschedule?.bookingId, reschedule?.token, timezone, username]);
 
+  useEffect(() => {
+    if (resendWait <= 0) return;
+    const timer = setTimeout(() => setResendWait(resendWait - 1), 1000);
+    return () => clearTimeout(timer);
+  }, [resendWait]);
+
   function chooseTimezone(nextTimezone: string) {
     if (reschedule) return;
     setTimezoneText(nextTimezone);
@@ -238,9 +250,10 @@ export function BookingWidget({
     setSubmitError("");
   }
 
-  async function submitBooking(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  async function submitBooking(event?: FormEvent<HTMLFormElement>, resend = false) {
+    event?.preventDefault();
     if (!selected || submitPending) return;
+    setCodeNote("");
     setSubmitPending(true);
     setSubmitError("");
     try {
@@ -260,7 +273,7 @@ export function BookingWidget({
           timezone,
           name,
           email,
-          ...(verifyingEmail ? { verificationCode: verificationCode.trim() } : {}),
+          ...(resend ? { resendCode: true } : verifyingEmail ? { verificationCode: verificationCode.trim() } : {}),
           answers: questions.map((question) => ({
             questionId: question.id,
             answer: (answers[question.id] ?? "").trim(),
@@ -270,13 +283,18 @@ export function BookingWidget({
       const result = (await response.json().catch(() => ({}))) as { error?: string; confirmationToken?: string; verificationRequired?: boolean };
       if (!reschedule && response.status === 202 && result.verificationRequired) {
         setVerifyingEmail(true);
+        setResendWait(30);
+        if (resend) {
+          setVerificationCode("");
+          setCodeNote("We sent a new code. Older codes no longer work.");
+        }
         return;
       }
       if (
         response.status === 409 ||
         (response.status === 400 && result.error === "Choose an available time.")
       ) {
-        setSubmitError(result.error || "This time was just booked, please choose another");
+        setSubmitError(result.error || "This time was just booked. Choose another.");
         setSelected(null);
         setRefreshKey((current) => current + 1);
         return;
@@ -327,6 +345,15 @@ export function BookingWidget({
     : verifyingEmail
       ? { progress: "Step 3 of 3", heading: "Check your email", submit: "Book meeting", pending: "Booking…" }
       : { progress: "Step 2 of 3", heading: "Your details", submit: "Send email code", pending: "Sending code…" };
+
+  if (!reschedule && !canSendCode) {
+    return (
+      <div className="booking-widget">
+        <h2>Online booking is paused</h2>
+        <p>We can’t send emails right now, so no meeting can be confirmed here. Contact {hostName} to agree on a time, or try again later.</p>
+      </div>
+    );
+  }
 
   return (
     <div className={`booking-widget${selected ? "" : " booking-picker"}`}>
@@ -481,7 +508,7 @@ export function BookingWidget({
             );
           })}
           {verifyingEmail && <>
-            <p className="field-hint">Check {email} for a code. It expires after 10 minutes. Your time is reserved when you finish booking.</p>
+            <p className="field-hint">We sent a code to {email}. It works for 10 minutes. Your time is booked when you enter it.</p>
             <Input
               id={`${idPrefix}-verification-code`}
               label="Email code"
@@ -492,6 +519,12 @@ export function BookingWidget({
               onChange={(event) => setVerificationCode(event.target.value)}
               required
             />
+            <p className="field-hint">No email? Check your spam folder.{" "}
+              <button type="button" className="text-link" disabled={submitPending || resendWait > 0} onClick={() => void submitBooking(undefined, true)}>
+                {resendWait > 0 ? `Send again in ${resendWait} s` : "Send again"}
+              </button>
+            </p>
+            <p className="field-hint" role="status">{codeNote}</p>
           </>}
           <div className="booking-form-actions">
             <Button type="submit" disabled={submitPending} aria-busy={submitPending}>{submitPending && <LoaderCircle aria-hidden className="motion-safe:animate-spin" />}{submitPending
@@ -499,6 +532,7 @@ export function BookingWidget({
             {verifyingEmail && <Button type="button" variant="secondary" disabled={submitPending} onClick={() => {
               setVerifyingEmail(false);
               setVerificationCode("");
+              setCodeNote("");
               setSubmitError("");
             }}>Edit details</Button>}
             <Button type="button" variant="secondary" disabled={submitPending} onClick={() => setSelected(null)}>Choose another time</Button>

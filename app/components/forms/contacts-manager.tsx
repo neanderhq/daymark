@@ -1,6 +1,7 @@
 "use client";
 import { Dialog, DialogContent, DialogTitle, DialogDescription, DialogTrigger } from "@/components/ui/dialog";
 
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import Link from "next/link";
 import { useState, type FormEvent } from "react";
 
@@ -38,6 +39,8 @@ export function ContactsManager({ initialContacts, timezone }: { initialContacts
   const [open, setOpen] = useState(false);
   const [created, setCreated] = useState(false);
   const [searchPending, setSearchPending] = useState(false);
+  const [typed, setTyped] = useState(false);
+  const [asking, setAsking] = useState(false);
   const [createPending, setCreatePending] = useState(false);
 
   async function loadContacts(searchTerm: string) {
@@ -61,6 +64,14 @@ export function ContactsManager({ initialContacts, timezone }: { initialContacts
     }
   }
 
+  function closeForm(next: boolean) {
+    if (createPending) return;
+    if (!next && typed) return setAsking(true);
+    setOpen(next);
+    setCreateError("");
+    setCreated(false);
+  }
+
   async function addContact(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setCreatePending(true);
@@ -79,6 +90,7 @@ export function ContactsManager({ initialContacts, timezone }: { initialContacts
         return;
       }
       form.reset();
+      setTyped(false);
       setCreated(true);
       setOpen(false);
       try {
@@ -101,17 +113,29 @@ export function ContactsManager({ initialContacts, timezone }: { initialContacts
             <h1 id="contacts-list-title">Contacts</h1>
             <p className="timezone-note">Last booking dates use {timezone}.</p>
           </div>
-          <Dialog open={open} onOpenChange={next => { if (!createPending) { setOpen(next); setCreateError(""); setCreated(false); } }}>
+          <Dialog open={open} onOpenChange={closeForm}>
             <DialogTrigger asChild><Button type="button">Add contact</Button></DialogTrigger>
             <DialogContent>
               <DialogTitle>Add a contact</DialogTitle>
               <DialogDescription>Save someone you work with. Removing a contact keeps their booking history.</DialogDescription>
-              <form className="form-stack" onSubmit={addContact}>
+              <form className="form-stack" onSubmit={addContact} onChange={event => setTyped([...new FormData(event.currentTarget).values()].some(value => String(value).trim()))}>
                 <Input name="name" label="Name" autoComplete="name" maxLength={80} required />
                 <Input name="email" label="Email address" type="email" autoComplete="email" maxLength={254} required />
                 {createError && <ErrorField>{createError}</ErrorField>}
                 <Button type="submit" disabled={createPending}>{createPending ? "Adding…" : "Add contact"}</Button>
               </form>
+              <AlertDialog open={asking} onOpenChange={setAsking}>
+                <AlertDialogContent>
+                  <AlertDialogHeader>
+                    <AlertDialogTitle>Discard what you typed?</AlertDialogTitle>
+                    <AlertDialogDescription>It has not been saved.</AlertDialogDescription>
+                  </AlertDialogHeader>
+                  <AlertDialogFooter>
+                    <AlertDialogCancel autoFocus>Keep editing</AlertDialogCancel>
+                    <AlertDialogAction onClick={() => { setTyped(false); setOpen(false); setCreateError(""); }}>Discard</AlertDialogAction>
+                  </AlertDialogFooter>
+                </AlertDialogContent>
+              </AlertDialog>
             </DialogContent>
           </Dialog>
           {created && <p className="success-message" role="status">Contact added.</p>}

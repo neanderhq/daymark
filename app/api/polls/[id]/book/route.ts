@@ -29,7 +29,7 @@ export async function POST(request: Request, context: RouteContext) {
     return Response.json({ error: invalidPollDetailsMessage }, { status: 400 });
   }
   const startUtc = parseUtcStart(body.startUtc);
-  if (!startUtc) return Response.json({ error: "Enter a valid UTC start time." }, { status: 400 });
+  if (!startUtc) return Response.json({ error: "Choose a time." }, { status: 400 });
 
   let extraAttendees: { name: string; email: string }[] | undefined;
   if (body.extraAttendees !== undefined) {

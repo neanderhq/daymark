@@ -1,3 +1,4 @@
+import { bookingEmailConfigured } from "../../../../../server/booking-email";
 import { getPublicPoll, pollNotFoundMessage } from "../../../../../server/polls";
 
 type RouteContext = { params: Promise<{ token: string }> };
@@ -16,6 +17,7 @@ export async function GET(_request: Request, context: RouteContext) {
     durationMinutes: publicPoll.durationMinutes,
     showVotes: publicPoll.showVotes,
     status: publicPoll.status,
+    canSendCode: bookingEmailConfigured(),
     options: publicPoll.options.map((option: { id: string; startUtc: Date }) => ({
       id: option.id,
       startUtc: option.startUtc.toISOString(),

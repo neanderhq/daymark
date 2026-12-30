@@ -14,10 +14,10 @@ export async function POST(request: Request, context: RouteContext) {
 
   const body = await readJsonBody(request);
   if (!body || !hasOnlyKeys(body, ["startUtc"])) {
-    return Response.json({ error: "Enter a valid UTC start time." }, { status: 400 });
+    return Response.json({ error: "Choose a time." }, { status: 400 });
   }
   const startUtc = parseUtcStart(body.startUtc);
-  if (!startUtc) return Response.json({ error: "Enter a valid UTC start time." }, { status: 400 });
+  if (!startUtc) return Response.json({ error: "Choose a time." }, { status: 400 });
 
   try {
     const updated = await rescheduleBookingAsHost({ hostId: session.user.id, bookingId: id, startUtc });

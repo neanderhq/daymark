@@ -218,4 +218,68 @@ test('bookings, polls and password links reach the right mailbox once', { skip: 
     await db.query("UPDATE verification SET expires_at = now() - interval '1 second' WHERE id LIKE 'daymark.password-reset:token:%'");
     assert.equal(await resetPassword(late, 'Fictional-4'), null);
   });
+
+  await t.test('a guest can ask for the code again and book a second time straight away', async () => {
+    const { createPublicBooking } = bookings;
+    const ask = async (days, code, resend) => {
+      const response = await createPublicBooking({
+        hostId: 'host', eventTypeId: 'event', publicLink: { username: 'maya', eventSlug: 'intro' },
+        startUtc: start(days), endUtc: new Date(start(days).getTime() + 1_800_000),
+        inviteeName: 'Noor', inviteeEmail: 'noor@example.invalid', inviteeTimezone: 'Europe/Berlin', answers: [],
+      }, code, resend);
+      return { status: response.status, body: await response.json() };
+    };
+    const code = () => take().find(({ to, subject }) => to.startsWith('noor') && /^Verify/.test(subject))?.text.match(/([\w-]{16})$/m)[1];
+    const later = () => db.query("UPDATE verification SET expires_at = expires_at - interval '31 seconds' WHERE id LIKE 'daymark.booking-recipient:%' AND value <> 'attempt'");
+    assert.equal((await ask(30)).status, 202);
+    const first = code();
+    assert.equal((await ask(30, undefined, true)).status, 429, 'Only after a short wait');
+    await later();
+    assert.equal((await ask(30, undefined, true)).status, 202);
+    const second = code();
+    assert.notEqual(first, second);
+    assert.equal((await ask(30, first)).status, 422, 'An older code no longer works');
+    assert.equal((await ask(30, second)).status, 201);
+    take();
+    assert.equal((await ask(31, second)).status, 422, 'A used code no longer works');
+    assert.equal((await ask(31)).status, 202);
+    assert.equal((await ask(31, code())).status, 201);
+    take();
+    assert.equal((await ask(32)).status, 202);
+    await later();
+    assert.equal((await ask(32, undefined, true)).status, 429, 'One address still gets a limited number of codes');
+  });
+
+  await t.test('a voter can change a vote, and a booked poll is not in its own way', async () => {
+    const { requestPollVoteCode } = await import('../server/poll-vote-proof.ts');
+    const { getPollResults } = await import('../server/polls.ts');
+    await createPoll('host', { title: 'Retro', durationMinutes: 30, showVotes: true, options: [start(40).toISOString(), start(41).toISOString()] });
+    const { rows: [poll] } = await db.query("SELECT id, token FROM poll WHERE title = 'Retro'");
+    const { rows: options } = await db.query('SELECT id FROM poll_option WHERE poll_id = $1 ORDER BY start_utc', [poll.id]);
+    const vote = async (option) => {
+      assert.deepEqual(await requestPollVoteCode(poll.token, { email: 'ivo@example.invalid' }), { status: 202, send: true });
+      const code = take()[0].text.match(/^([\w-]{22})$/m)[1];
+      return (await submitPollVote(poll.token, { name: 'Ivo', email: 'ivo@example.invalid', optionIds: [option], code })).status;
+    };
+    assert.equal(await vote(options[0].id), 201);
+    assert.equal(await vote(options[1].id), 200);
+    const counts = async () => (await getPollResults('host', poll.id)).results.map(({ voteCount, conflictsWithBooking }) => [voteCount, conflictsWithBooking]);
+    assert.deepEqual(await counts(), [[0, false], [1, false]]);
+    await bookPollOption({ hostId: 'host', pollId: poll.id, startUtc: start(41), extraAttendees: [] });
+    assert.deepEqual(await counts(), [[0, false], [1, false]]);
+    take();
+  });
+
+  await t.test('a known contact and a deleted link are handled', async () => {
+    const { createContact } = await import('../server/contacts.ts');
+    const { isUniqueViolation, validateAvailabilityInput } = await import('../server/scheduling.ts');
+    const { deleteBookingLink, listBookingLinks } = await import('../server/booking-links.ts');
+    await createContact('host', { name: 'Twin', email: 'twin@example.invalid' });
+    await assert.rejects(createContact('host', { name: 'Twin', email: 'twin@example.invalid' }), error => isUniqueViolation(error));
+    await db.query("INSERT INTO booking_link (id, host_id, token, kind, status, event_type_id) VALUES ('sample-link', 'host', $1, 'event_type', 'active', 'event')", ['s'.repeat(32)]);
+    assert.equal((await listBookingLinks('host')).length, 1);
+    await deleteBookingLink('host', 'sample-link');
+    assert.equal((await listBookingLinks('host')).length, 0);
+    assert.match(validateAvailabilityInput({ ranges: [{ weekday: 2, startMinute: 600, endMinute: 540 }] }).error, /^Tuesday/);
+  });
 });

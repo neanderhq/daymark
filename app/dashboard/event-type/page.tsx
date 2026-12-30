@@ -58,7 +58,7 @@ export default async function EventTypePage({ searchParams }: { searchParams: Pr
         </Card>
         <Card className="scheduling-card">
           <h2>{mode === "new" ? "New booking page" : "Edit booking page"}</h2>
-          <EventTypeForm key={event.id || "new"} event={event} username={profile?.username ?? null} questions={questions} mode={mode} />
+          <EventTypeForm key={event.id || "new"} event={{ ...event, updatedAt: "updatedAt" in event ? event.updatedAt.toISOString() : undefined }} username={profile?.username ?? null} questions={questions} mode={mode} />
         </Card>
         {event.isDefault && <EventBookingLinkButton />}
       </div>

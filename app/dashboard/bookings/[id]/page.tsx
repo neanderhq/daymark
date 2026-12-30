@@ -10,7 +10,7 @@ import { getAuth } from "../../../../server/auth";
 import { getDb } from "../../../../server/db";
 import { booking, bookingAnswer, bookingAttendee, bookingLink, eventType, poll, user } from "../../../../server/schema";
 import { bookingEmailDelivery } from "../../../../server/booking-email";
-import { meetingFields, meetingLocation } from "../../../../server/meeting-details";
+import { meetingFields, meetingTitle, meetingLocation } from "../../../../server/meeting-details";
 import { getAvailabilityRules } from "../../../../server/slots";
 import { formatInstant } from "../../../../server/timezone";
 
@@ -113,7 +113,7 @@ export default async function BookingDetailsPage({
       <div className="dashboard-content scheduling-content">
         {bookingDetails ? (
           <>
-            <PageHeader eyebrow="Bookings" title={bookingDetails.inviteeName} description={isOneOffBooking ? bookingDetails.meetingName ?? "One-off meeting" : bookingDetails.eventName ?? undefined} />
+            <PageHeader eyebrow="Bookings" title={bookingDetails.inviteeName} description={meetingTitle(bookingDetails)} />
             <Card className="scheduling-card">
               <p><span className="field-label">Status</span>{" "}{statusLabel}</p>
               <div className="booking-details">

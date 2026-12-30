@@ -4,6 +4,8 @@ import { useEffect, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 
 import { CopyButton } from "../copy-button";
+import { ConfirmAction } from "../confirm-action";
+import { LeaveGuard } from "../leave-guard";
 import { Button, EmptyState, ErrorField, Input } from "../ui";
 
 type EventRecord = {
@@ -14,6 +16,7 @@ type EventRecord = {
   location: string | null;
   slug: string;
   active: boolean;
+  updatedAt?: string;
 };
 
 type QuestionRecord = {
@@ -66,9 +69,20 @@ export function EventTypeForm({ event, username, questions, mode = "default" }: 
   const [questionPendingAction, setQuestionPendingAction] = useState<"add" | "save" | "delete" | "reorder" | null>(null);
   const [questionPendingId, setQuestionPendingId] = useState<string | null>(null);
   const [questionSaved, setQuestionSaved] = useState("");
+  const [savedQuestions, setSavedQuestions] = useState(questions);
+  const [savedDraft, setSavedDraft] = useState(() => JSON.stringify([event, username, standardDurations.includes(event.durationMinutes) ? String(event.durationMinutes) : "custom", String(standardDurations.includes(event.durationMinutes) ? 20 : event.durationMinutes)]));
   const [origin, setOrigin] = useState("");
 
   useEffect(() => setOrigin(window.location.origin), []);
+
+  const eventDraft = JSON.stringify([currentEvent, currentUsername, durationChoice, customDuration]);
+  const unsaved = eventDraft !== savedDraft || draft.label.trim() !== "" || draft.optionsText.trim() !== ""
+    || JSON.stringify(currentQuestions) !== JSON.stringify(savedQuestions);
+
+  function storeQuestions(update: (current: QuestionRecord[]) => QuestionRecord[]) {
+    setCurrentQuestions(update);
+    setSavedQuestions(update);
+  }
 
   async function saveEvent(event_: FormEvent<HTMLFormElement>) {
     event_.preventDefault();
@@ -88,6 +102,7 @@ export function EventTypeForm({ event, username, questions, mode = "default" }: 
           slug: currentEvent.slug,
           active: currentEvent.active,
           ...(mode === "default" ? { username: currentUsername } : mode === "secondary" ? { id: event.id } : {}),
+          ...(mode !== "new" && currentEvent.updatedAt ? { savedAt: currentEvent.updatedAt } : {}),
         }),
       });
       if (!response.ok) {
@@ -101,6 +116,7 @@ export function EventTypeForm({ event, username, questions, mode = "default" }: 
       }
       const saved = (await response.json()) as EventRecord & { username?: string | null };
       if (mode === "new") {
+        setSavedDraft(eventDraft);
         router.replace(`/dashboard/event-type?page=${saved.id}`);
         router.refresh();
         return;
@@ -110,6 +126,7 @@ export function EventTypeForm({ event, username, questions, mode = "default" }: 
       setSavedActive(saved.active);
       setCurrentEvent(saved);
       setCurrentUsername(savedUsername);
+      setSavedDraft(JSON.stringify([saved, savedUsername, durationChoice, customDuration]));
       setEventSaved(true);
       router.refresh();
     } catch {
@@ -142,7 +159,7 @@ export function EventTypeForm({ event, username, questions, mode = "default" }: 
         return;
       }
       const question = (await response.json()) as QuestionRecord;
-      setCurrentQuestions((current) => [...current, question]);
+      storeQuestions((current) => [...current, question]);
       setDraft(emptyDraft);
       setQuestionSaved("Question added.");
     } catch {
@@ -176,7 +193,7 @@ export function EventTypeForm({ event, username, questions, mode = "default" }: 
         return;
       }
       const saved = (await response.json()) as QuestionRecord;
-      setCurrentQuestions((current) => current.map((item) => (item.id === saved.id ? saved : item)));
+      storeQuestions((current) => current.map((item) => (item.id === saved.id ? saved : item)));
       setQuestionSaved("Question saved.");
     } catch {
       setQuestionError("Your question couldn’t be saved. Check your connection and try again.");
@@ -199,7 +216,7 @@ export function EventTypeForm({ event, username, questions, mode = "default" }: 
         setQuestionError(await readResult(response));
         return;
       }
-      setCurrentQuestions((current) => current.filter((question) => question.id !== id));
+      storeQuestions((current) => current.filter((question) => question.id !== id));
       setQuestionSaved("Question deleted.");
     } catch {
       setQuestionError("Your question couldn’t be deleted. Check your connection and try again.");
@@ -232,6 +249,7 @@ export function EventTypeForm({ event, username, questions, mode = "default" }: 
         return;
       }
       setCurrentQuestions(reordered.map((question, position) => ({ ...question, position: position + 1 })));
+      setSavedQuestions((current) => reordered.map((question, position) => ({ ...current.find((item) => item.id === question.id)!, position: position + 1 })));
       setQuestionSaved("Question order updated.");
     } catch {
       setQuestionError("Your question order couldn’t be saved. Check your connection and try again.");
@@ -246,6 +264,7 @@ export function EventTypeForm({ event, username, questions, mode = "default" }: 
 
   return (
     <div className="scheduling-form">
+      <LeaveGuard unsaved={unsaved && !eventPending} />
       <form className="form-stack scheduling-section" onSubmit={saveEvent}>
         <div className="form-grid">
           <Input name="event-name" label="Event name" maxLength={80} value={currentEvent.name} onChange={(change) => setCurrentEvent({ ...currentEvent, name: change.target.value })} required />
@@ -325,7 +344,7 @@ export function EventTypeForm({ event, username, questions, mode = "default" }: 
                 </label>
                 <div className="question-actions">
                   <Button type="button" variant="secondary" onClick={() => updateQuestion(question)} disabled={questionPending}>{questionPendingAction === "save" && questionPendingId === question.id ? "Saving…" : "Save question"}</Button>
-                  <Button type="button" variant="secondary" onClick={() => deleteQuestion(question.id)} disabled={questionPending}>{questionPendingAction === "delete" && questionPendingId === question.id ? "Deleting…" : "Delete"}</Button>
+                  <ConfirmAction label="Delete question" description={`Guests will no longer be asked “${question.label}”. Answers you already have are kept.`} accessibleLabel={`Delete question ${question.label}`} pending={questionPending} onConfirm={() => void deleteQuestion(question.id)} />
                 </div>
               </div>
             ))

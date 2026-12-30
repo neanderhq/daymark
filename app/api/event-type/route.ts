@@ -15,7 +15,7 @@ async function save(request: Request, create: boolean) {
   if (!session) return Response.json({ error: "Sign in to manage your booking pages." }, { status: 401 });
 
   const body = await readJsonBody(request);
-  if (!body || !hasOnlyKeys(body, create ? fields : [...fields, "username", "id"])) {
+  if (!body || !hasOnlyKeys(body, create ? fields : [...fields, "username", "id", "savedAt"])) {
     return Response.json({ error: invalidEventDetailsMessage }, { status: 400 });
   }
   const validated = validateEventInput(body);
@@ -53,8 +53,12 @@ async function save(request: Request, create: boolean) {
       }
 
       const condition = and(eq(eventType.userId, hostId), id ? eq(eventType.id, id) : eq(eventType.isDefault, true));
-      const [existing] = await transaction.select().from(eventType).where(condition);
+      const [existing] = await transaction.select().from(eventType).where(condition).for("update");
       if (!existing) return Response.json({ error: "Booking page not found." }, { status: 404 });
+      // Pages opened before an update do not send when they were loaded.
+      if (body.savedAt !== undefined && body.savedAt !== existing.updatedAt.toISOString()) {
+        return Response.json({ error: "This page was changed somewhere else after you opened it. Reload to see the newest version, then make your change again.", field: "savedAt" }, { status: 409 });
+      }
       if (!existing.isDefault && validated.value.slug !== existing.slug) {
         return Response.json({ error: "The published URL ending stays fixed.", field: "slug" }, { status: 400 });
       }
