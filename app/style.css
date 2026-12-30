@@ -186,7 +186,7 @@
 [data-person] > div > span { color: var(--muted-foreground); }
 
 /* The person in the side panel is known a moment later than the page. */
-[data-person-waiting] ~ * [data-side-account] { visibility: hidden; }
+[data-person-waiting] ~ * :is([data-side-account], [data-ui="home-mark"]) { visibility: hidden; }
 
 [data-leaving] ~ [data-page-enter] { display: none; }
 
@@ -283,7 +283,24 @@ body [data-votes] > li:has(> label) { padding: 0; }
 [data-notices] svg { flex: none; width: 16px; height: 16px; }
 @media (prefers-reduced-motion: no-preference) { [data-notices] > p { animation: ui-pop-in var(--motion-quick) var(--motion-out); } }
 
+/* Beside the side panel there is no room for a second menu, so it stands above the page as one row. */
+@media (max-width: 1100px) {
+  [data-settings] { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  [data-settings] > nav, [data-settings] > nav > div { display: flex; gap: 4px; }
+  [data-settings] > nav p { display: none; }
+  [data-settings] > nav a { white-space: nowrap; }
+  @media (max-width: 767px), (pointer: coarse) { [data-settings] > nav a { height: 44px; } }
+  body [data-settings] > nav { position: relative; top: 0; overflow-x: auto; scrollbar-width: none; }
+}
+
+@media (min-width: 768px) { [data-heading-actions] > [data-list-search] { width: 256px; } }
+@media (min-width: 768px) and (max-width: 960px) { [data-heading-actions] > [data-list-search] { width: 160px; } }
+
 @media (max-width: 767px) {
+  body [data-settings] > nav { margin-inline: -16px; padding-inline: 16px; }
+  [data-heading-actions] > [data-list-search] { flex: 1 0 100%; }
+  [data-heading-actions]:has(> [data-list-search]) { flex: 1 0 100%; }
+  [data-list-search] input { height: 44px; }
   /* One left edge for everything on a phone, and room for a finger. */
   body :is([data-panel-head], [data-panel-list] > *, [data-panel-foot], [data-panel-error], [data-side-body]) { padding-inline: 16px; }
   [data-widget], [data-receipt], [data-record-page] { padding-inline: 16px; }
@@ -317,11 +334,6 @@ body [data-votes] > li:has(> label) { padding: 0; }
   [data-attendee] > input:first-child { flex-basis: 100%; }
   [data-attendee] > input + input { flex: 1; }
   [data-facts] > div { grid-template-columns: minmax(0, 1fr); }
-  [data-settings] { grid-template-columns: minmax(0, 1fr); gap: 16px; }
-  [data-settings] > nav, [data-settings] > nav > div { display: flex; gap: 4px; }
-  body [data-settings] > nav { position: relative; top: 0; margin-inline: -16px; padding-inline: 16px; overflow-x: auto; scrollbar-width: none; }
-  [data-settings] > nav p { display: none; }
-  [data-settings] > nav a { height: 44px; white-space: nowrap; }
   [data-public] { padding: 24px 16px 40px; }
   [data-form-actions] > button { flex: 1 1 auto; }
   [data-calendar-days] > button, [data-calendar-nav] > button { height: 44px; }

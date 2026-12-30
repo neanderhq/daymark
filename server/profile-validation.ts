@@ -12,6 +12,12 @@ export function normalizeUserName(value: unknown): string | null {
   return name.length >= 1 && name.length <= 80 ? name : null;
 }
 
+export function normalizeWorkspaceName(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const name = value.trim().replace(/\s+/g, " ");
+  return name.length >= 1 && name.length <= 80 && !/\p{Cc}/u.test(name) ? name : null;
+}
+
 export function isReservedUsername(value: string): boolean {
   return reservedUsernames.has(value);
 }

@@ -14,8 +14,10 @@ function availableAddressSpaceKiB() {
 }
 
 function runDecoder(bytes, command, args, addressSpaceKiB) {
+  // macOS has no such limit. It only runs local copies of the app; the released image is Linux.
+  const limit = process.platform === "darwin" ? "" : 'ulimit -v "$1" || exit 125; ';
   const result = spawnSync("/bin/sh", [
-    "-c", 'ulimit -v "$1" || exit 125; shift; exec "$@"',
+    "-c", limit + 'shift; exec "$@"',
     "photo-decoder", String(addressSpaceKiB), command, ...args,
   ], {
     input: bytes,

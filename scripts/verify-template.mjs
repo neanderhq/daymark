@@ -463,7 +463,14 @@ try {
     assert.equal((await db.query('SELECT 1 FROM session WHERE user_id=$1', [signupHost])).rowCount, 0);
     await authFixture.auth.updateUser(signupHost, { emailVerified: true });
     await nativeLogin(signup.request, origin.origin, { email: signupEmail, password, name: 'Signup fixture' });
-    const [created] = (await db.query('SELECT username, email_verified FROM "user" WHERE id=$1', [signupHost])).rows;
+    const [created] = (await db.query('SELECT username, email_verified, workspace_name, workspace_logo FROM "user" WHERE id=$1', [signupHost])).rows;
+    assert.deepEqual([created.workspace_name, created.workspace_logo], ['My workspace', null]);
+    const workspace = data => signup.request.patch(origin.origin + '/api/workspace', { data });
+    assert.equal((await workspace({ name: '  Oak   & Finch ' })).status(), 200);
+    for (const name of ['', '   ', 'x'.repeat(81), 5, null]) assert.equal((await workspace({ name })).status(), 400);
+    // Hosts may be strangers: one name never reaches another host.
+    assert.deepEqual((await db.query('SELECT workspace_name FROM "user" WHERE id=ANY($1) ORDER BY id=$2', [[signupHost, 'template-calendly-maya'], signupHost])).rows
+      .map(row => row.workspace_name), ['Fernbank Studio', 'Oak & Finch']);
     assert.equal(created.email_verified, true);
     assert.equal((await signup.request.get(origin.origin + '/api/me')).status(), 200);
     assert.match(created.username, /^host-[a-f0-9]{12}$/);

@@ -41,7 +41,7 @@ export async function seed({ databaseUrl, initialize = false }) {
       await client.query('COMMIT');
       return { created: false };
     }
-    await client.query('INSERT INTO "user" (id,name,email,email_verified,timezone,username) VALUES ($1,$2,$3,true,$4,$5)', [DEMO_HOST_ID, 'Maya Chen', DEMO_EMAIL, 'Europe/Berlin', 'maya-chen']);
+    await client.query('INSERT INTO "user" (id,name,email,email_verified,timezone,username,workspace_name) VALUES ($1,$2,$3,true,$4,$5,$6)', [DEMO_HOST_ID, 'Maya Chen', DEMO_EMAIL, 'Europe/Berlin', 'maya-chen', 'Fernbank Studio']);
     await client.query('INSERT INTO event_type (id,user_id,name,description,duration_minutes,location,slug,is_default) VALUES ($1,$2,$3,$4,30,$5,$6,true)', ['template-calendly-event', DEMO_HOST_ID, 'Discovery call', 'A friendly introduction to your project and what we can build together.', 'https://meet.example.com/maya-chen', 'discovery-call']);
     await client.query('INSERT INTO booking_question (id,user_id,label,question_type,required,position) VALUES ($1,$2,$3,$4,false,0)', ['template-calendly-question', DEMO_HOST_ID, 'What would you like to discuss?', 'long_text']);
     for (let weekday = 1; weekday <= 5; weekday++) {

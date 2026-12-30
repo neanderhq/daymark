@@ -81,6 +81,8 @@ async function encode(command, args, raster) {
 }
 
 function assertNeedsMoreDecoderMemory(command, args, bytes) {
+  // macOS cannot limit the memory of a program, so there is nothing to run out of.
+  if (process.platform === 'darwin') return;
   const result = spawnSync('/bin/sh', [
     '-c', 'ulimit -v 393216 || exit 125; exec "$@"', 'photo-fixture', command, ...args,
   ], { input: bytes, encoding: 'utf8', stdio: ['pipe', 'ignore', 'pipe'] });

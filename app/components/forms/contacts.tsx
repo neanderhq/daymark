@@ -50,10 +50,10 @@ export function Contacts({ contacts, timezone }: { contacts: ContactRecord[]; ti
   const at = Math.min(page, Math.max(1, Math.ceil(found.length / pageSize)));
   return <>
     <PageHeading title="Contacts" description={`Everybody who met you or will. Times are in ${zoneName(timezone)}.`}>
+      {contacts.length > 0 && <label data-list-search=""><span className="sr-only">Search contacts</span>
+        <SearchField type="search" placeholder="Search contacts" maxLength={100} value={query} onChange={({ target }) => { setQuery(target.value); setPage(1); }} /></label>}
       <Button type="button" onClick={() => window.history.pushState(null, "", "/dashboard/contacts?new")}><Plus aria-hidden />Add contact</Button>
     </PageHeading>
-    {contacts.length > 0 && <div data-list-tools=""><label data-list-search=""><span className="sr-only">Search contacts</span>
-      <SearchField type="search" placeholder="Search by name or email" maxLength={100} value={query} onChange={({ target }) => { setQuery(target.value); setPage(1); }} /></label></div>}
     <div data-table-frame="" data-list="" role="region" aria-label="Contacts">
       <table>
         <thead><tr>

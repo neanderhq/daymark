@@ -60,7 +60,7 @@ export async function firstUseJourney({ browser, origin, database, auth, provide
 
   async function signUpFields() {
     for (const [label, value] of [
-      ['Your name', fixture.host.name], ['Email address', fixture.host.email], ['Password', fixture.host.password],
+      ['Your name', fixture.host.name], ['Workspace name', 'Rowan Studio'], ['Email address', fixture.host.email], ['Password', fixture.host.password],
     ]) {
       const target = page.getByLabel(label, { exact: true });
       await tabTo(page, target);
@@ -156,6 +156,7 @@ export async function firstUseJourney({ browser, origin, database, auth, provide
       await expect(wide.getByText('Nothing is open for booking', { exact: true })).toBeVisible();
       await capture(wide, 'first-use-owner-desktop');
       const sidebar = wide.getByRole('complementary', { name: 'Workspace sidebar' });
+      await expect(sidebar.getByRole('link', { name: 'Rowan Studio', exact: true })).toBeVisible();
       const header = wide.locator('[data-ui="shell-header"]');
       await expect(header).toHaveCount(1);
       await expect(header).toHaveCSS('height', '56px');
@@ -163,7 +164,7 @@ export async function firstUseJourney({ browser, origin, database, auth, provide
       await expect(sidebar.locator('[data-ui="brand-name"]')).toHaveCSS('font-size', '14px');
       await sidebar.getByRole('button', { name: 'Collapse sidebar' }).click();
       await expect(sidebar).toHaveCSS('width', '76px');
-      await expect(sidebar.getByRole('button', {name: 'Expand sidebar'}).locator('[data-ui="brand-mark"]')).toHaveCSS('width', '28px');
+      await expect(sidebar.getByRole('button', {name: 'Expand sidebar'}).locator('[data-ui="home-mark"]')).toHaveCSS('width', '28px');
       await sidebar.getByRole('link', { name: 'Availability' }).click();
       await expect(wide.getByRole('navigation', { name: 'Breadcrumb' })).toContainText('Availability');
       await expect(header).toHaveCount(1);

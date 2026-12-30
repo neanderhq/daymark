@@ -13,7 +13,9 @@ export async function requireHost() {
   if (!session) redirect("/login");
   const [host] = await getDb().select({
     id: user.id, name: user.name, email: user.email, image: user.image, timezone: user.timezone, username: user.username, bookingEmails: user.bookingEmails,
+    workspaceName: user.workspaceName, workspaceLogo: user.workspaceLogo,
   }).from(user).where(eq(user.id, session.user.id)).limit(1);
   if (!host) redirect("/login");
-  return { ...host, image: host.image ?? undefined, timezone: isIanaTimezone(host.timezone) ? host.timezone : "UTC" };
+  const { workspaceName, workspaceLogo, ...person } = host;
+  return { ...person, workspace: { name: workspaceName, logo: workspaceLogo }, image: host.image ?? undefined, timezone: isIanaTimezone(host.timezone) ? host.timezone : "UTC" };
 }

@@ -2,7 +2,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { authClient } from "../auth-client";
+import { authClient, rememberWorkspace } from "../auth-client";
 import { AuthFrame, AuthMessage, PasswordField } from "../auth-frame";
 
 function useClientReady() {
@@ -37,6 +37,7 @@ export function SignupForm() {
         setError(result.error.message?.toLowerCase().includes("already exists") ? "An account already uses that email address." : result.error.message || "We couldn’t create your account. Please try again.");
         return;
       }
+      rememberWorkspace(String(values.get("email")).trim().toLowerCase(), String(values.get("workspace")).trim());
       setNotice(result.notice ?? "");
     } catch {
       setError("We couldn’t create your account. Check your connection and try again.");
@@ -51,6 +52,7 @@ export function SignupForm() {
       <form data-auth-form="" method="post" onSubmit={submit}>
         {notice ? <AuthMessage kind="notice">{notice}</AuthMessage> : <>
           <div data-auth-field=""><label htmlFor="name">Your name</label><input id="name" name="name" autoComplete="name" maxLength={80} required /></div>
+          <div data-auth-field=""><label htmlFor="workspace">Workspace name</label><input id="workspace" name="workspace" autoComplete="organization" maxLength={80} required aria-describedby="workspace-hint" /><p data-auth-hint="" id="workspace-hint">Your company or team. You can change it later.</p></div>
           <div data-auth-field=""><label htmlFor="email">Email address</label><input id="email" name="email" type="email" autoComplete="username" maxLength={254} required /></div>
           <PasswordField autoComplete="new-password" minLength={8} maxLength={128} aria-describedby="password-hint"><p data-auth-hint="" id="password-hint">Use at least 8 characters.</p></PasswordField>
           {error && <AuthMessage>{error}</AuthMessage>}

@@ -5,7 +5,7 @@ import { and, count, desc, eq, gt, gte, inArray, like, lt, lte, ne, notInArray, 
 import { authConfiguration, sessionCookie, sessionCookieName, sessionId, tenantAuth } from "../../../../server/auth";
 import { getDb, type DbTransaction } from "../../../../server/db";
 import { session as sessions, user, verification } from "../../../../server/auth-schema";
-import { normalizeUserName } from "../../../../server/profile-validation";
+import { normalizeUserName, normalizeWorkspaceName } from "../../../../server/profile-validation";
 import { claimAvailableUsername, claimUsername, UsernameTakenError } from "../../../../server/public-usernames";
 import { isIanaTimezone } from "../../../../server/timezone";
 
@@ -330,6 +330,7 @@ export async function POST(request: Request) {
         await transaction.insert(user).values({
           id: identity.uid, name, email: email.toLowerCase(),
           emailVerified: true, timezone: input.timezone, username,
+          workspaceName: normalizeWorkspaceName(input.workspace) ?? undefined,
         }).onConflictDoNothing({ target: user.id });
       }
       const nonce = randomBytes(32).toString("base64url");

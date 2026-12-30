@@ -71,6 +71,7 @@ async function json(response, status, step) {
 async function prepareWorkspace(owner, visitor, origin, provider) {
   const write = { headers: { origin: origin.origin } };
   await nativeLogin(owner, origin.origin, host, true);
+  await json(await owner.patch('/api/workspace', { ...write, data: { name: 'Fernbank Studio' } }), 200, 'Name the workspace');
   await json(await owner.patch('/api/event-type', { ...write, data: { ...discussion, username } }), 200, 'Set up the default booking page');
   await json(await owner.post('/api/event-type', { ...write, data: {
     ...discussion, name: 'Project introduction', slug: 'project-intro', durationMinutes: 15, location: 'Studio 1',

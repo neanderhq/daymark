@@ -58,8 +58,43 @@ export async function checkPhotoUpload(bytes: Buffer, type: string): Promise<boo
   }
 }
 
-export function profilePhoto(userId: string) {
-  if (!process.env.NEANDER_STORAGE_BUCKET) throw new Error("Profile storage is still being provisioned.");
-  const key = "profile-photos/" + createHash("sha256").update(userId).digest("hex");
+/** The picture of an upload, checked, or the answer that says what is wrong with it. */
+export async function receivePicture(request: Request, noun: "photo" | "logo"): Promise<{ bytes: Buffer; type: string } | Response> {
+  const reader = request.body?.getReader();
+  if (!reader) return Response.json({ error: `Choose a ${noun}.` }, { status: 400 });
+  const chunks: Uint8Array[] = []; let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read(); if (done) break;
+    size += value.byteLength;
+    if (size > maximumPhotoBytes) { await reader.cancel(); return Response.json({ error: `Choose a ${noun} smaller than 2 MB.` }, { status: 413 }); }
+    chunks.push(value);
+  }
+  const bytes = Buffer.concat(chunks);
+  const type = photoContentType(bytes);
+  if (!type) return Response.json({ error: `Choose a PNG, JPEG or WebP ${noun}.` }, { status: 400 });
+  const complete = await checkPhotoUpload(bytes, type).catch(() => null);
+  if (complete === null) return Response.json({ error: `The ${noun} could not be checked. Try again shortly.` }, { status: 503 });
+  if (!complete) return Response.json({ error: `Choose a complete PNG, JPEG or WebP ${noun}.` }, { status: 400 });
+  return { bytes, type };
+}
+
+/** Sends a stored picture to its owner only. */
+export async function sendPicture(file: ReturnType<typeof storedPicture>): Promise<Response> {
+  try {
+    const [bytes] = await file.download();
+    const type = photoContentType(bytes);
+    if (!type) return new Response(null, { status: 404 });
+    return new Response(new Uint8Array(bytes), { headers: { "Content-Type": type, "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" } });
+  } catch (error) {
+    return Response.json({ error: "Picture unavailable." }, { status: Number((error as { code?: number }).code) === 404 ? 404 : 503 });
+  }
+}
+
+export const profilePhoto = (userId: string) => storedPicture("profile-photos", userId);
+export const workspaceLogo = (userId: string) => storedPicture("workspace-logos", userId);
+
+function storedPicture(folder: string, userId: string) {
+  if (!process.env.NEANDER_STORAGE_BUCKET) throw new Error("Picture storage is still being provisioned.");
+  const key = folder + "/" + createHash("sha256").update(userId).digest("hex");
   return new Storage({ projectId: process.env.GOOGLE_CLOUD_PROJECT }).bucket(process.env.NEANDER_STORAGE_BUCKET).file(key);
 }

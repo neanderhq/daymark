@@ -35,6 +35,21 @@ function confirmedReplacement(uid: string, replacement?: string | null) {
   }
 }
 
+const workspaceKey = "daymark.new-workspace";
+
+/** The account only exists here after the first sign-in, so this browser keeps the name until then.
+ *  Someone who signs in elsewhere starts with "My workspace" and can rename it. */
+export function rememberWorkspace(email: string, name: string) {
+  try { window.localStorage.setItem(workspaceKey, JSON.stringify({ email, name })); } catch { /* The name can be set later. */ }
+}
+
+function newWorkspace(email: string): string | undefined {
+  try {
+    const saved = JSON.parse(window.localStorage.getItem(workspaceKey) ?? "null") as { email: string; name: string } | null;
+    return saved?.email === email ? saved.name : undefined;
+  } catch { return undefined; }
+}
+
 async function openAuth(): Promise<Auth | null> {
   const response = await fetch("/api/auth/managed", { cache: "no-store" });
   if (!response.ok) return null;
@@ -95,11 +110,12 @@ async function authenticate(input: Credentials, action: "signup" | "login" | "re
       const recoveryId = input.deviceRecoveryId ?? confirmedReplacement(uid);
       const result = await fetch("/api/auth/managed", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ idToken: await signed.user.getIdToken(), name: input.name, deviceRecoveryId: recoveryId, browserId,
+        body: JSON.stringify({ idToken: await signed.user.getIdToken(), name: input.name, workspace: newWorkspace(input.email), deviceRecoveryId: recoveryId, browserId,
           timezone: input.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? "UTC" }),
       });
       if (result.ok) {
         confirmedReplacement(uid, null);
+        if (newWorkspace(input.email)) window.localStorage.removeItem(workspaceKey);
         return { error: null };
       }
       const { error: message, code, replacementCount, deviceRecoveryId } = await result.json();

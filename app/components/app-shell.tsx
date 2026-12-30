@@ -14,7 +14,7 @@ type Icon = ComponentType<{ "aria-hidden"?: boolean | "true" }>
 export type Destination = { href: string; label: string; icon: Icon; count?: number }
 export type ShellProps = {
   /** The product, at the foot of the panel. `mark` is its icon, or an image that already has its circle.
-   *  An app without workspaces shows it at the top instead. */
+   *  Every app names a workspace. Without one the product would stand in its place. */
   brand: { name: string; href: string; mark: ReactNode }
   /** Whose place this is, at the top of the panel. `logo` is the address of their picture; without one the first letter stands in.
    *  `menu` is the app's own DropdownMenuContent, for apps where people switch workspace. */
@@ -177,7 +177,7 @@ function Sidebar({ rail = false, drawer = false, toggle, close, ...shell }: Shel
                 </button>
               </DropdownMenu.Trigger></Hint>
               <DropdownMenu.Portal>
-                <DropdownMenu.Content data-side-menu="" data-motion="popup" side={rail ? "right" : "top"} align={rail ? "end" : "start"} sideOffset={rail ? 20 : 8} collisionPadding={8}>
+                <DropdownMenu.Content data-side-menu="" data-motion="popup" side={rail ? "right" : "top"} align={rail ? "end" : "start"} sideOffset={rail ? 20 : 8} collisionPadding={8} onCloseAutoFocus={backToRow}>
                   <DropdownMenu.Label data-account-email="" title={account.email}>{account.email}</DropdownMenu.Label>
                   <DropdownMenu.Separator />
                   {account.page && <DropdownMenu.Item asChild><Link href={account.page.href} data-ui="account-page" onClick={follow(account.page.href, go)}><CircleUserRound aria-hidden="true" /><span>{account.page.label}</span></Link></DropdownMenu.Item>}
@@ -194,6 +194,14 @@ function Sidebar({ rail = false, drawer = false, toggle, close, ...shell }: Shel
       </div>
     </aside>
   )
+}
+
+/** Back to the row without a scroll. It is always in view, but a browser would move a long panel to its end. */
+function backToRow(event: Event) {
+  const row = document.getElementById((event.currentTarget as HTMLElement).getAttribute("aria-labelledby") ?? "")
+  if (!row || document.activeElement !== document.body) return
+  event.preventDefault()
+  row.focus({ preventScroll: true })
 }
 
 export function AppShell(props: ShellProps) {

@@ -21,7 +21,30 @@ import { zonesWith } from "../zones";
 
 type Host = { id: string; name: string; email: string; timezone: string; username: string | null; image?: string };
 
-export function ProfileSettings({ host, photos, origin }: { host: Host; photos: boolean; origin: string }) {
+/** The photo or the logo. Without storage it says who can help instead of offering a button that fails. */
+function Picture({ address, storage, help, ...setting }: Omit<ComponentProps<typeof PictureSetting>, "onSave"> & { address: string; storage: boolean }) {
+  const router = useRouter(), what = setting.label.toLowerCase();
+  if (!storage) return <SettingRow id={setting.id} label={setting.label} help={`This app has no storage for pictures, so you can’t add a ${what} yet. Ask the person who runs this app in Neander to set it up.`}>
+    <span data-picture={setting.photo ? "photo" : "logo"}>{setting.empty}</span></SettingRow>;
+  return <PictureSetting {...setting} help={`${help} PNG, JPEG or WebP, up to 20 MB.`} onSave={async file => {
+    const response = await fetch(address, file ? { method: "POST", body: file } : { method: "DELETE" }).catch(() => null);
+    if (!response?.ok) throw new Error((await response?.json().catch(() => null))?.error ?? `The ${what} could not be saved. Try again.`);
+    router.refresh();
+  }} />;
+}
+
+export function GeneralSettings({ workspace, storage }: { workspace: { name: string; logo: string | null }; storage: boolean }) {
+  const router = useRouter(), [unsaved, setUnsaved] = useState(false);
+  return <SettingRows>
+    <LeaveGuard unsaved={unsaved} />
+    <InlineText id="workspace-name" label="Workspace name" help="Your company or team." value={workspace.name} maxLength={80} autoComplete="organization" onDirty={setUnsaved}
+      onSave={async name => { await send("/api/workspace", "PATCH", { name }); router.refresh(); }} />
+    <Picture id="logo" label="Logo" help="Without one, the first letter of the name stands in." storage={storage} picture={workspace.logo} address="/api/workspace/logo"
+      empty={<span aria-hidden="true">{[...workspace.name][0]?.toUpperCase()}</span>} />
+  </SettingRows>;
+}
+
+export function ProfileSettings({ host, storage, origin }: { host: Host; storage: boolean; origin: string }) {
   const router = useRouter();
   const [unsaved, setUnsaved] = useState<Record<string, boolean>>({}), [zone, setZone] = useState(host.timezone), [problem, setProblem] = useState("");
   const dirty = (key: string) => (value: boolean) => setUnsaved(now => ({ ...now, [key]: value }));
@@ -36,13 +59,7 @@ export function ProfileSettings({ host, photos, origin }: { host: Host; photos: 
   }
   return <SettingRows>
     <LeaveGuard unsaved={Object.values(unsaved).some(Boolean)} />
-    {photos ? <PictureSetting id="photo" label="Photo" help="Only you see it, in this app." photo picture={host.image} empty={<InitialsAvatar id={host.id} name={host.name} />}
-      onSave={async file => {
-        const response = await fetch("/api/profile/photo", file ? { method: "POST", body: file } : { method: "DELETE" }).catch(() => null);
-        if (!response?.ok) throw new Error((await response?.json().catch(() => null))?.error ?? "The photo could not be saved. Try again.");
-        router.refresh();
-      }} />
-      : <SettingRow id="photo" label="Photo" help="This app has no place to keep photos yet."><InitialsAvatar id={host.id} name={host.name} /></SettingRow>}
+    <Picture id="photo" label="Photo" help="Only you see it, in this app." photo storage={storage} picture={host.image} address="/api/profile/photo" empty={<InitialsAvatar id={host.id} name={host.name} />} />
     <InlineText id="name" label="Name" help="Guests see it when they book." value={host.name} maxLength={80} autoComplete="name" onDirty={dirty("name")} onSave={name => save({ name })} />
     <InlineText id="link-name" label="Name in your links" help={host.username ? `Your pages start with ${origin}/${host.username}. Links you already shared stop working when you change it.` : `Not chosen yet. Your pages will start with ${origin}/ and this name.`} value={host.username ?? ""} maxLength={64} onDirty={dirty("link")}
       onSave={async username => { await send("/api/profile/link-name", "PUT", { username }); router.refresh(); }} />

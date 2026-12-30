@@ -38,13 +38,14 @@ function SignedIn({ children, path, place }: { children: ReactNode; path: string
   const crumbs: { label: string; href?: string }[] = place.label === "Home" ? [{ label: "Home" }]
     : [{ label: place.caption }, { label: place.label, href: info?.parent ?? place.href }];
   if (path !== place.href && info?.record) crumbs.push({ label: info.record });
+  const { workspace = { name: "" }, ...person } = info?.user ?? { id: "", name: "", email: "" };
   return <PageContext.Provider value={setInfo}>
     <KeepWarm path={path} />
-    {/* The place of the person is kept until the page says who it is. */}
+    {/* The places of the person and the workspace are kept until the page says who it is. */}
     {!info && <span hidden data-person-waiting="" />}
-    <AppShell link={Link} brand={{ name: "Neander Meeting Booking", href: "/dashboard", mark: <CalendarClock aria-hidden /> }}
+    <AppShell link={Link} brand={{ name: "Neander Meeting Booking", href: "/dashboard", mark: <CalendarClock aria-hidden /> }} workspace={workspace}
       groups={menu} manage={manage}
-      account={{ ...(info?.user ?? { id: "", name: "", email: "" }), page: { href: "/settings/profile", label: "My account" }, role: "Host", signOut, signingOut: pending }}
+      account={{ ...person, page: { href: "/settings/profile", label: "My account" }, role: "Host", signOut, signingOut: pending }}
       current={target?.from === path ? target.href : place.href}
       onNavigate={(_, href) => setTarget({ from: path, href: places.find(item => item.href === href.split("?")[0])?.href ?? place.href })}
       crumbs={crumbs}>

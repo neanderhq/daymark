@@ -700,3 +700,10 @@ test('a rejected booking page URL ending names the rule it breaks', async () => 
   }
   for (const value of ['intro-call', '30-min', 'a'.repeat(64)]) assert.equal(normalizeSlug(value), value);
 });
+
+test('a workspace name is trimmed, kept to one line and limited', async () => {
+  const { normalizeWorkspaceName } = await import('../server/profile-validation.ts');
+  assert.equal(normalizeWorkspaceName('  Fernbank \n Studio '), 'Fernbank Studio');
+  assert.equal(normalizeWorkspaceName('ü'.repeat(80)), 'ü'.repeat(80));
+  for (const value of ['', '  ', 'x'.repeat(81), 'a\u0000b', null, 5]) assert.equal(normalizeWorkspaceName(value), null);
+});
