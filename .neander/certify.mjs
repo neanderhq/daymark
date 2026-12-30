@@ -201,10 +201,10 @@ const fetched = await app(photoPath, 'GET', undefined, true);
 assert.equal(fetched.status, 200, 'Read the staged bucket object');
 assert.equal(fetched.headers.get('content-type'), 'image/png');
 assert.deepEqual(Buffer.from(await fetched.arrayBuffer()), photo);
-assert.match(saved.url, /^\/api\/profile\/photo\?v=\d+$/);
+assert.match(saved.url, /^\/api\/profile\/photo\?v=\d+&guests=1$/);
 const settings = await app('/settings/profile', 'GET', undefined, true);
 assert.equal(settings.status, 200, 'Read the saved profile settings');
-assert.ok((await settings.text()).includes(`src="${saved.url}"`), 'Keep the saved profile photo URL');
+assert.ok((await settings.text()).includes(`src="${saved.url.replaceAll('&', '&amp;')}"`), 'Keep the saved profile photo URL');
 assert.equal((await app(photoPath)).status, 401);
 
 const title = 'Daymark certification ' + randomUUID();
