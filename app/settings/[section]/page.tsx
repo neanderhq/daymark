@@ -45,7 +45,7 @@ export default async function SectionPage({ params, searchParams }: Props) {
       {id === "profile" && <ProfileSettings host={{ id: host.id, name: host.name, email: host.email, timezone: host.timezone, username: host.username, image: host.image, emailUnconfirmed: host.emailUnconfirmed }} canEmail={ready} storage={storage} origin={new URL(process.env.DAYMARK_APP_URL!).host} />}
       {id === "password" && <PasswordSettings email={host.email} />}
       {id === "appearance" && <AppearanceSettings />}
-      {id === "notifications" && <NotificationSettings enabled={host.bookingEmails} team={host.teamEmails} ready={ready} unconfirmed={host.emailUnconfirmed} />}
+      {id === "notifications" && <NotificationSettings enabled={host.bookingEmails} reminders={host.reminderEmails} team={host.teamEmails} ready={ready} unconfirmed={host.emailUnconfirmed} />}
       {id === "sharing" && <Sharing admin={admin} {...await sharing(host.workspace.id, host.id)} />}
       {id === "people" && <People me={host.id} timezone={host.timezone} canEmail={ready} {...await people(host.workspace.id)} />}
       {id === "general" && <GeneralSettings workspace={host.workspace} storage={storage} />}

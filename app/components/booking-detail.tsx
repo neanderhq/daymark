@@ -8,6 +8,7 @@ import { BookingActions, type BookingMode } from "./booking-confirmation-actions
 import { FormWindow, useSave } from "./form-drawer";
 import { InitialsAvatar } from "./initials-avatar";
 import { notify } from "./notices";
+import { span } from "./reminder-words";
 import { send } from "./send";
 import { Input, Status, type Tone } from "./ui";
 
@@ -38,6 +39,18 @@ const sent: Record<BookingRecord["emails"][number]["status"], string> = {
   accepted: "Sent", pending: "Waiting to be sent", failed: "Not sent. Tell them yourself.", unknown: "May not have arrived",
   unconfigured: "Not sent. This app can’t send emails yet.", limited: "Not sent. Too many emails today.", superseded: "Replaced by a newer one",
 };
+
+/** What became of one reminder, or when it goes out. */
+function reminderNow({ status, at, sent, host }: BookingRecord["reminders"][number], off: boolean, timezone: string, you: string) {
+  if (sent) return "Sent";
+  if (status === "unconfigured") return "Not sent. This app can’t send emails yet.";
+  if (status === "too-soon") return "Not sent. It was too late for this one.";
+  if (status === "failed") return "May not arrive";
+  if (new Date(at).getTime() < Date.now() - 600_000) return "Not sent";
+  const guest = off ? "The guest turned reminders off." : status === "limited" ? "Too many emails today for the guest." : "";
+  if (guest && !host) return `Not sent. ${guest}`;
+  return `${formatInstant(new Date(at), timezone)}, to ${guest ? `${you} only. ${guest}` : host ? `the guest and ${you}` : "the guest"}`;
+}
 
 export const Place = ({ place }: { place: string }) => /^https?:\/\/\S+$/i.test(place) ? <a data-link="" href={place} target="_blank" rel="noreferrer">{place}</a> : <>{place}</>;
 
@@ -74,5 +87,6 @@ export function BookingDetail({ record, timezone, rules, mode }: { record: Booki
     {record.answers.length > 0 && <section><h3>Answers</h3><Facts items={record.answers.map(({ question, answer }) => [question, answer])} /></section>}
     {record.attendees.length > 0 && <section><h3>Also attending</h3>{record.attendees.map(person => <Person key={person.email} {...person} />)}</section>}
     {record.emails.length > 0 && <section><h3>Emails about this meeting</h3><Facts items={record.emails.map(({ audience, recipient, status }) => [audience === "host" ? host : recipient, sent[status]])} /></section>}
+    {record.state !== "cancelled" && record.reminders.length > 0 && <section><h3>Reminders</h3><Facts items={record.reminders.map(reminder => [`${span(reminder.minutes)} before`, reminderNow(reminder, record.remindersOff, timezone, rules.colleague?.name ?? "you")])} /></section>}
   </div>;
 }

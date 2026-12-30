@@ -125,16 +125,13 @@ test('Scheduler failures log safe reminder diagnostics and a later attempt can s
   const { reconcileBookingReminder } = await import(reminderModule.href);
   const { setDb } = await import(databaseModule);
   const record = {
-    status: 'active', history: [], placeChanges: 0, startsAt: new Date('2030-03-02T12:00:00Z'),
-    recipient: 'casey@example.invalid', token: 'fictional-booking-token', pollTitle: null, oneOffTitle: null, eventTitle: 'Fixture meeting',
-    timezone: 'Asia/Kolkata', hostName: 'Fixture host', oneOffLocation: null, eventLocation: 'Room 2',
+    status: 'active', history: [], placeChanges: 0, startsAt: new Date('2030-03-02T12:00:00Z'), reminders: [{ minutes: 60, host: false }],
+    recipient: 'casey@example.invalid', token: 'fictional-booking-token',
   };
-  const selection = { from: () => selection, innerJoin: () => selection, leftJoin: () => selection, where: () => selection, for: () => [record] };
+  const selection = { from: () => selection, where: () => selection, for: () => [record] };
   let stored;
   const transaction = {
-    select: fields => Object.hasOwn(fields, 'installedRevision')
-      ? { from() { return this; }, leftJoin() { return this; }, where: () => stored ? [stored] : [] }
-      : selection,
+    select: fields => fields ? selection : { from() { return this; }, where: () => stored ? [stored] : [] },
     insert: () => ({ values: row => ({ onConflictDoUpdate: () => { stored = { ...stored, ...row }; } }) }),
   };
   setDb({ transaction: run => run(transaction) });
@@ -146,7 +143,7 @@ test('Scheduler failures log safe reminder diagnostics and a later attempt can s
   });
   const conflict = { name: 'ConflictException' };
   const outcomes = [providerFailure, undefined, conflict, providerFailure, providerFailure,
-    { name: 'ResourceNotFoundException' }, { name: record.recipient, $metadata: { requestId: record.token } }];
+    { name: record.recipient, $metadata: { requestId: record.token } }, { name: 'ResourceNotFoundException' }];
   const send = t.mock.method(SchedulerClient.prototype, 'send', async () => {
     assert.ok(outcomes.length, 'Unexpected Scheduler call');
     const failure = outcomes.shift();
@@ -172,10 +169,15 @@ test('Scheduler failures log safe reminder diagnostics and a later attempt can s
   await reconcile();
   assert.equal(stored.status, 'failed');
   await reconcile();
+  assert.equal(stored.status, 'failed');
+  await reconcile();
   assert.equal(stored.status, 'cancelled');
   await reconcile();
-  assert.equal(stored.status, 'failed');
+  assert.equal(outcomes.length, 0, 'Once the deletion is confirmed, the Scheduler is left alone');
 
+  for (const { arguments: [command] } of send.mock.calls) {
+    if (command.input.Target) assert.deepEqual(Object.keys(JSON.parse(command.input.Target.Input)), ['bookingId', 'minutes', 'claimKey'], 'Nobody is named in the Scheduler');
+  }
   assert.deepEqual(send.mock.calls.map(({ arguments: [command] }) => command.constructor.name), [
     'CreateScheduleCommand', 'CreateScheduleCommand', 'CreateScheduleCommand', 'UpdateScheduleCommand',
     'DeleteScheduleCommand', 'DeleteScheduleCommand', 'DeleteScheduleCommand',
@@ -185,6 +187,26 @@ test('Scheduler failures log safe reminder diagnostics and a later attempt can s
       diagnostic(operation, providerFailure.name, providerFailure.$metadata.requestId)),
     diagnostic('DeleteSchedule', undefined, undefined),
   ]);
+
+  // Whoever books too late for a reminder doesn't get it, and the Scheduler never hears of it.
+  const kept = new Map();
+  transaction.select = fields => fields ? selection : { from() { return this; }, where: () => [...kept.values()] };
+  transaction.insert = () => ({ values: row => ({ onConflictDoUpdate: () => { kept.set(row.minutes, { claimedAt: null, ...kept.get(row.minutes), ...row }); } }) });
+  Object.assign(record, { status: 'active', history: [], reminders: [{ minutes: 1440, host: false }, { minutes: 60, host: false }] });
+  const late = async (startsAt, statuses, calls) => {
+    kept.clear(); send.mock.resetCalls(); record.startsAt = new Date(startsAt);
+    outcomes.push(...Array(calls));
+    await reconcile();
+    assert.deepEqual([kept.get(1440).status, kept.get(60).status], statuses);
+    assert.equal(send.mock.callCount(), calls);
+  };
+  await late('2030-03-02T00:02:00Z', ['scheduled', 'scheduled'], 2);
+  await late('2030-03-02T00:01:00Z', ['too-soon', 'scheduled'], 1);
+  await late('2030-03-01T05:00:00Z', ['too-soon', 'scheduled'], 1);
+  await late('2030-03-01T01:01:00Z', ['too-soon', 'too-soon'], 0);
+  await late('2030-03-01T00:20:00Z', ['too-soon', 'too-soon'], 0);
+  const { lastReminderTime } = await import(reminderModule.href);
+  assert.equal(lastReminderTime(new Date('2030-03-01T00:20:00Z'), null).toISOString(), '2030-03-01T00:15:00.000Z', 'Meetings from before keep five minutes');
 });
 
 test('sample poll options stay distinct when the first option rolls past a weekend', () => {
@@ -688,6 +710,10 @@ test('reminder handler uses bound origin and sender, not event-supplied URLs', a
   assert.match(detailed.Html.Data, /Maya &lt;Chen&gt;/);
   assert.ok(detailed.Html.Data.includes('href="https://meet.example.invalid/a"'));
   assert.throws(()=>reminderEmail({...event,token:'../other-user'},env),/Invalid booking/);
+  const forHost = { ...event, token: undefined, path: '/dashboard/bookings/' + 'a'.repeat(36), with: 'Casey', action: 'Open the booking', note: 'You can turn these off.' };
+  const hostText = reminderEmail(forHost, env).Content.Simple.Body.Text.Data;
+  assert.ok(hostText.includes('With: Casey') && hostText.includes('You can turn these off.') && hostText.includes('https://app.example.invalid' + forHost.path));
+  assert.throws(() => reminderEmail({ ...forHost, path: '//untrusted.example.invalid' }, env), /Invalid booking/);
 });
 
 test('a rejected booking page URL ending names the rule it breaks', async () => {

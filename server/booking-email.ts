@@ -2,11 +2,11 @@ import { and, asc, count, desc, eq, inArray, lte } from "drizzle-orm";
 import { SESv2Client, SendEmailCommand } from "@aws-sdk/client-sesv2";
 import { emailHtml, emailText, meetingTime } from "../lambda/email-layout.mjs";
 import { reminderReservationId, reserveBookingNotifications } from "./booking-notification-budget";
-import { pendingReminderTime, reminderConfigured } from "./booking-reminders";
+import { lastReminderTime, reminderConfigured } from "./booking-reminders";
 import { getDb, type DbTransaction } from "./db";
 import { providerEndpoint } from "./provider-endpoints";
 import { calendarFile } from "./calendar-file";
-import { bookingRevision, meetingFields, meetingLocation, meetingTitle } from "./meeting-details";
+import { bookingRevision, meetingFields, meetingLocation, meetingTitle, plainWords } from "./meeting-details";
 import { booking, bookingAnswer, bookingAttendee, bookingEmail, bookingLink, eventType, poll, pollVote, user, type BookingEmailAudience } from "./schema";
 
 const sendLabels = { confirmed: "Booking confirmed", rescheduled: "Booking rescheduled", place: "New place for your meeting", handed: "Your meeting is now with", cancelled: "Booking cancelled", left: "Booking cancelled" };
@@ -64,7 +64,7 @@ export async function queueBookingEmails(transaction: DbTransaction, bookingId: 
   const [record] = await transaction.select({
     recipient: booking.inviteeEmail, guestName: booking.inviteeName, timezone: booking.inviteeTimezone,
     start: booking.startUtc, end: booking.endUtc, updatedAt: booking.updatedAt,
-    hostId: booking.hostId, limitNotifications: booking.limitNotifications,
+    hostId: booking.hostId, limitNotifications: booking.limitNotifications, reminders: booking.reminders,
     token: booking.confirmationToken, history: booking.rescheduleHistory, placeChanges: booking.placeChanges, linkKind: bookingLink.kind,
     actor: booking.cancellationActor, reason: booking.cancellationReason,
     pollId: booking.pollId, pollToken: poll.token, ...meetingFields,
@@ -81,7 +81,7 @@ export async function queueBookingEmails(transaction: DbTransaction, bookingId: 
   const answers = kind === "confirmed" ? await transaction.select({ label: bookingAnswer.questionLabel, value: bookingAnswer.answer })
     .from(bookingAnswer).where(eq(bookingAnswer.bookingId, bookingId)).orderBy(asc(bookingAnswer.position)) : [];
 
-  const guestName = plainWords(record.guestName) ?? "";
+  const guestName = plainWords(record.guestName);
   const hostEmail = record.hostEmail.toLowerCase();
   const recipients: EmailRecipient[] = [
     { audience: "guest", email: record.recipient, timezone: record.timezone, counterpart: record.hostName },
@@ -114,7 +114,7 @@ export async function queueBookingEmails(transaction: DbTransaction, bookingId: 
     const byGuest = record.actor !== "host";
     const cancelledBy = !byGuest ? record.hostName : recipient.audience === "guest" ? "You" : guestName;
     // What a guest typed goes to the host. Nobody proved the guest's address, so it is never mailed there.
-    const reason = !byGuest || forHost ? record.reason : recipient.audience === "guest" ? null : plainWords(record.reason);
+    const reason = !byGuest || forHost ? record.reason : recipient.audience === "guest" ? null : record.reason && plainWords(record.reason);
     const message = {
       heading, title,
       rows: [
@@ -130,8 +130,8 @@ export async function queueBookingEmails(transaction: DbTransaction, bookingId: 
       ...(cancelled ? { note: "The attached file takes the meeting out of calendars that support it. If you still see it in yours, delete it there." } : {}),
       action: origin ? { label, url: new URL(path, origin).href } : null,
     };
-    // Only the guest gets a reminder, so only the guest's message reserves one.
-    const scheduledFor = recipient.audience === "guest" && !cancelled && reminderConfigured() ? pendingReminderTime(record.start) : null;
+    // Only the guest's message reserves reminders: a host's own don't count, and a poll's other attendees get none.
+    const scheduledFor = recipient.audience === "guest" && !cancelled && reminderConfigured() ? lastReminderTime(record.start, record.reminders) : null;
     const allowed = !isLimited(recipient.audience, record.limitNotifications) || await reserveBookingNotifications(
       transaction, { hostId: record.hostId, recipient: recipient.email, pool: pool(recipient.audience, record.pollId) }, [
         ...(emailConfigured && !aboutLeaving(kind) ? [{ id: reservationId(recipient.audience, record.pollId, id) }] : []),
@@ -151,11 +151,6 @@ export async function queueBookingEmails(transaction: DbTransaction, bookingId: 
   }
   await transaction.insert(bookingEmail).values(queued);
   return queued.map(({ id }) => id);
-}
-
-/** Guest's words for somebody else's mailbox: short and without links. */
-function plainWords(value: string | null) {
-  return value && value.replace(/(?:[a-z][a-z\d+.-]*:\/\/|www\.)\S+/gi, "[link removed]").slice(0, 200);
 }
 
 const pool = (audience: BookingEmailAudience, pollId: string | null) => audience === "guest" && !pollId ? "guest" : "added";

@@ -14,7 +14,7 @@ best_for: Consultants and teams coordinating meetings
 features:
   - Multiple reusable booking pages
   - Availability and booking rules
-  - Own hours, limits and questions for each kind of meeting
+  - Own hours, limits, questions and reminders for each kind of meeting
   - Meeting polls
   - One-off booking links
   - Contacts
@@ -24,7 +24,7 @@ features:
   - Calendar file downloads
   - Managed sign-in and private profile photos
   - Booking confirmation and change emails
-  - Meeting reminders five minutes before the start
+  - Meeting reminders a day and an hour before, or at the times you choose
 included:
   - Neander Meeting Booking application
   - PostgreSQL migrations

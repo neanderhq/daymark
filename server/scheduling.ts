@@ -2,7 +2,7 @@ import { and, eq } from "drizzle-orm";
 
 import { invalidSlugMessage, normalizeSlug, slugProblem } from "./profile-validation";
 import { getDb } from "./db";
-import { availabilityRange, eventType, handedPage, type EventQuestion } from "./schema";
+import { availabilityRange, eventType, handedPage, type EventQuestion, type ReminderTime } from "./schema";
 
 export const invalidEventDetailsMessage = "Check the event details.";
 export const invalidQuestionDetailsMessage = "Check the question.";
@@ -323,6 +323,21 @@ export function normalizeHoursName(value: unknown) {
 }
 export const invalidHoursName = () => Response.json({ error: "Enter a name of up to 60 characters, other than “Usual hours”.", field: "name" }, { status: 400 });
 export const hoursNameTaken = () => Response.json({ error: "You have hours with this name already.", field: "name" }, { status: 409 });
+
+export const maxReminders = 3;
+/** Up to three, from 10 minutes to one week before, the earliest first. */
+export function validateReminders(value: unknown): Validated<ReminderTime[]> {
+  if (!Array.isArray(value) || value.length > maxReminders) return { ok: false, error: `An event type can have up to ${maxReminders} reminders.` };
+  const own: ReminderTime[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object" || !hasOnlyKeys(item, ["minutes", "host"]) || !Number.isInteger(item.minutes) || item.minutes < 10 || item.minutes > 10_080 || typeof item.host !== "boolean") {
+      return { ok: false, error: "Choose a time from 10 minutes to one week before the meeting." };
+    }
+    if (own.some(({ minutes }) => minutes === item.minutes)) return { ok: false, error: "Two reminders are at the same time. Change or remove one." };
+    own.push({ minutes: item.minutes, host: item.host });
+  }
+  return { ok: true, value: own.sort((a, b) => b.minutes - a.minutes) };
+}
 
 export const maxQuestions = 20;
 

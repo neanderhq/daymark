@@ -33,6 +33,7 @@ export const user = pgTable("user", {
   /** They joined with a copied link, so nobody proved the address yet. The app doesn't write to it. */
   emailUnconfirmed: boolean("email_unconfirmed").default(false).notNull(),
   teamEmails: boolean("team_emails").default(true).notNull(),
+  reminderEmails: boolean("reminder_emails").default(true).notNull(),
   // The name and the logo live in the workspace now. Versions before it still read these two columns.
   oldWorkspaceName: text("workspace_name").default("My workspace").notNull(),
   oldWorkspaceLogo: text("workspace_logo"),

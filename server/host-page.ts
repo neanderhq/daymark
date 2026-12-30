@@ -17,7 +17,7 @@ export async function requireHost() {
   }
   const [host] = await getDb().select({
     id: user.id, name: user.name, email: user.email, image: user.image, timezone: user.timezone, username: user.username, bookingEmails: user.bookingEmails,
-    role: user.role, teamEmails: user.teamEmails, emailUnconfirmed: user.emailUnconfirmed, workspaceId: workspace.id, workspaceName: workspace.name, workspaceLogo: workspace.logo,
+    role: user.role, teamEmails: user.teamEmails, reminderEmails: user.reminderEmails, emailUnconfirmed: user.emailUnconfirmed, workspaceId: workspace.id, workspaceName: workspace.name, workspaceLogo: workspace.logo,
   }).from(user).innerJoin(workspace, eq(workspace.id, user.workspaceId)).where(eq(user.id, session.user.id)).limit(1);
   if (!host) redirect("/login");
   const { workspaceId, workspaceName, workspaceLogo, ...person } = host;

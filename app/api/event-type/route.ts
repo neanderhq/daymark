@@ -51,13 +51,13 @@ async function save(request: Request, create: boolean) {
         if (handed) return retiredEventResponse();
         if (!owner.username) return Response.json({ error: "Choose your name in the link first: Settings, then Profile." }, { status: 409 });
         if (isRetiredDemoEvent(owner.username, validated.value.slug, hostId)) return retiredEventResponse();
-        // A copy brings the questions along, and the hours and limits only when they are your own.
+        // A copy brings the questions along, and the hours, limits and reminders only when they are your own.
         const copied = typeof body.copyOf === "string" ? body.copyOf : null;
-        const [like] = copied ? await transaction.select({ userId: eventType.userId, hoursSetId: eventType.hoursSetId, limits: eventType.limits, questions: eventType.questions }).from(eventType).where(and(eq(eventType.id, copied), isNull(eventType.deletedAt))) : [];
+        const [like] = copied ? await transaction.select({ userId: eventType.userId, hoursSetId: eventType.hoursSetId, limits: eventType.limits, questions: eventType.questions, reminders: eventType.reminders }).from(eventType).where(and(eq(eventType.id, copied), isNull(eventType.deletedAt))) : [];
         const allowed = like && (like.userId === hostId || (await teamEventTypes(session.user.workspaceId, hostId)).some(event => event.id === copied));
         if (copied && !allowed) return Response.json({ error: "The event type you are copying is gone. Reload the page." }, { status: 404 });
         const [page] = await transaction.insert(eventType).values({
-          ...(like ? { questions: like.questions, ...(like.userId === hostId ? { hoursSetId: like.hoursSetId, limits: like.limits } : {}) } : {}), ...validated.value, id: crypto.randomUUID(), userId: hostId,
+          ...(like ? { questions: like.questions, ...(like.userId === hostId ? { hoursSetId: like.hoursSetId, limits: like.limits, reminders: like.reminders } : {}) } : {}), ...validated.value, id: crypto.randomUUID(), userId: hostId,
         }).returning();
         return Response.json(page, { status: 201 });
       }

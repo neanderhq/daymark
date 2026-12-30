@@ -279,7 +279,7 @@ export async function firstUseJourney({ browser, origin, database, auth, project
       payload.to.includes(fixture.guest.email) && payload.subject.startsWith('Booking '));
     await expect.poll(() => bookingMail().length).toBe(1);
     assert.match(bookingMail()[0].payload.text, /Studio introduction/);
-    await expect.poll(() => provider.state.schedules.size).toBe(1);
+    await expect.poll(() => provider.state.schedules.size, { message: 'A day and an hour before' }).toBe(2);
 
     await page.reload();
     await expect(page.getByText('No upcoming meetings', { exact: true })).toHaveCount(0);
