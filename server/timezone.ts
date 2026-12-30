@@ -265,14 +265,17 @@ export function zonedWallTimeIntervals(date: string, startMinute: number, endMin
 const plain = (text: string) => text.replace(/[\u2009\u202f\u00a0]/g, " ");
 const dayAndTime = { weekday: "short", month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" } as const;
 
+// "16:00" for people who read the clock that way.
+const clock = (h24: boolean): Intl.DateTimeFormatOptions => h24 ? { hourCycle: "h23", hour: "2-digit" } : {};
+
 /** Date and time only. Say the zone once per page with zoneName, not after every time. */
-export function formatInstant(instant: Date, timezone: string): string {
-  return plain(new Intl.DateTimeFormat("en-US", { ...dayAndTime, timeZone: timezone }).format(instant));
+export function formatInstant(instant: Date, timezone: string, h24 = false): string {
+  return plain(new Intl.DateTimeFormat("en-US", { ...dayAndTime, ...clock(h24), timeZone: timezone }).format(instant));
 }
 
 /** "Tue, Jan 5, 2027, 3:00 – 3:30 PM" */
-export function formatSpan(start: Date, end: Date, timezone: string): string {
-  return plain(new Intl.DateTimeFormat("en-US", { ...dayAndTime, timeZone: timezone }).formatRange(start, end));
+export function formatSpan(start: Date, end: Date, timezone: string, h24 = false): string {
+  return plain(new Intl.DateTimeFormat("en-US", { ...dayAndTime, ...clock(h24), timeZone: timezone }).formatRange(start, end));
 }
 
 // Browsers and databases still list some cities under an old name. People look for today's.
@@ -301,10 +304,21 @@ export function formatDay(day: string): string {
 }
 
 /** Minutes after midnight as "9:00 AM". */
-export function formatMinute(minute: number): string {
-  return plain(new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit", timeZone: "UTC" }).format(new Date(minute * minuteMs)));
+export function formatMinute(minute: number, h24 = false): string {
+  return plain(new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit", ...clock(h24), timeZone: "UTC" }).format(new Date(minute * minuteMs)));
 }
 
-export function formatTimeInTimezone(instant: Date, timezone: string): string {
-  return plain(new Intl.DateTimeFormat("en-US", { timeZone: timezone, hour: "numeric", minute: "2-digit" }).format(instant));
+export function formatTimeInTimezone(instant: Date, timezone: string, h24 = false): string {
+  return plain(new Intl.DateTimeFormat("en-US", { timeZone: timezone, hour: "numeric", minute: "2-digit", ...clock(h24) }).format(instant));
+}
+
+/** "9:00 – 9:30 AM" */
+export function formatTimeSpan(start: Date, end: Date, timezone: string, h24 = false): string {
+  return plain(new Intl.DateTimeFormat("en-US", { timeZone: timezone, hour: "numeric", minute: "2-digit", ...clock(h24) }).formatRange(start, end));
+}
+
+/** Minutes after midnight on the wall clock of a zone. */
+export function getMinuteInTimezone(instant: Date, timezone: string): number {
+  const wallTime = readZonedWallTime(instant, timezone);
+  return wallTime.hour * 60 + wallTime.minute;
 }

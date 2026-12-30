@@ -707,3 +707,47 @@ test('a workspace name is trimmed, kept to one line and limited', async () => {
   assert.equal(normalizeWorkspaceName('ü'.repeat(80)), 'ü'.repeat(80));
   for (const value of ['', '  ', 'x'.repeat(81), 'a\u0000b', null, 5]) assert.equal(normalizeWorkspaceName(value), null);
 });
+
+test('the booking calendar shows whole weeks and goes on when a month is nearly over', async () => {
+  const hooks = registerHooks({ resolve: (specifier, context, next) => next(context.parentURL?.endsWith('/booking-days.ts') && specifier.startsWith('.') ? specifier + '.ts' : specifier, context) });
+  try {
+    const { monthDays, weekOf, weekPlan } = await import('../app/components/booking-days.ts');
+    const usual = monthDays('2026-11', '2026-11-03', true);
+    assert.equal(usual.length % 7, 0);
+    assert.deepEqual([usual[5], usual[6], usual.at(-7), usual.at(-1)], [null, '2026-11-01', '2026-11-30', null]);
+    const late = monthDays('2026-12', '2026-12-30', true);
+    assert.equal(late.length, 42);
+    assert.deepEqual([late[0], late.at(-1), late.includes(null)], ['2026-12-07', '2027-01-17', false]);
+    assert.equal(monthDays('2026-12', '2026-12-30', false).at(-1), null, 'The small month stays one month');
+    assert.equal(monthDays('2027-01', '2026-12-30', true)[4], '2027-01-01');
+    assert.deepEqual(weekOf('2026-12-30', '2026-12-30').slice(0, 2), ['2026-12-30', '2026-12-31']);
+    assert.equal(weekOf('2027-01-06', '2026-12-30')[0], '2027-01-06', 'Weeks count from today');
+    assert.equal(weekOf('2027-01-05', '2026-12-30')[6], '2027-01-05');
+
+    // Every free time once, nothing added, and the whole meeting counts as a time that can be booked.
+    const [day] = weekPlan(['2027-01-04'], { '2027-01-04': ['2027-01-04T09:00:00.000Z', '2027-01-04T09:15:00.000Z', '2027-01-04T12:00:00.000Z'] }, 'UTC', 60);
+    assert.deepEqual(day.starts.map(({ minute, height }) => [minute, height]), [[540, 15], [555, 60], [720, 60]]);
+    assert.deepEqual(day.open, [{ from: 540, to: 615 }, { from: 720, to: 780 }]);
+
+    // A meeting over midnight fills the next morning too, also when the evening before is not in the week.
+    const night = { '2027-01-03': ['2027-01-03T23:00:00.000Z'], '2027-01-04': ['2027-01-04T23:00:00.000Z'] };
+    assert.deepEqual(weekPlan(['2027-01-04', '2027-01-05'], night, 'UTC', 120).map(({ open }) => open), [[{ from: 0, to: 60 }, { from: 1380, to: 1440 }], [{ from: 0, to: 60 }]]);
+
+    // 1:30 comes twice when the clocks go back in New York, so both stand side by side.
+    const [fold] = weekPlan(['2026-11-01'], { '2026-11-01': ['2026-11-01T05:30:00.000Z', '2026-11-01T06:30:00.000Z'] }, 'America/New_York', 30);
+    assert.deepEqual(fold.starts.map(({ minute, side }) => [minute, side]), [[90, 'left'], [90, 'right']]);
+    // 2:00 to 3:00 does not exist when they go forward.
+    const [gap] = weekPlan(['2027-03-14'], { '2027-03-14': ['2027-03-14T06:30:00.000Z'] }, 'America/New_York', 60);
+    assert.deepEqual(gap.open, [{ from: 90, to: 210 }]);
+  } finally {
+    hooks.deregister();
+  }
+});
+
+test('guests see a photo only when the host chose it after being told so', async () => {
+  const { guestPhotoMark, publicPictures } = await import('../server/public-pictures.ts');
+  const host = { username: 'maya', image: '/api/profile/photo?v=5', workspaceLogo: '/api/workspace/logo?v=7' };
+  assert.deepEqual(publicPictures(host), { photo: null, logo: '/api/public/hosts/maya/logo?v=7' });
+  assert.equal(publicPictures({ ...host, image: host.image + guestPhotoMark }).photo, '/api/public/hosts/maya/photo?v=5');
+  assert.deepEqual(publicPictures({ ...host, username: null }), { photo: null, logo: null });
+});

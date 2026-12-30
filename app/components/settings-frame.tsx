@@ -4,7 +4,8 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { PageHeading } from "./app-shell";
-import { PageSkeleton, Shimmer, SlideMark } from "./motion";
+import { SlideMark } from "./motion";
+import { PageLoader } from "./page-loader";
 import { sections, settingGroups, type SectionId } from "./settings-sections";
 
 export function SettingsFrame({ section, children }: { section: SectionId; children: ReactNode }) {
@@ -35,7 +36,7 @@ export function SettingsFrame({ section, children }: { section: SectionId; child
       </nav>
       <section aria-labelledby="section-title">
         <div data-section-head=""><h2 id="section-title">{sections[late ? target : section].label}</h2><p>{sections[late ? target : section].help}</p></div>
-        {late && <PageSkeleton label="Loading settings"><Shimmer className="h-40 w-full rounded-xl" /></PageSkeleton>}
+        {late && <PageLoader label="Loading settings" />}
         <div hidden={late}>{children}</div>
       </section>
     </div>

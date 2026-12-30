@@ -288,7 +288,7 @@ try {
   await expect(invitee.getByRole('heading', { name: 'Your details', exact: true })).toBeFocused();
   await capture(invitee, 'details-desktop');
   await invitee.getByLabel('Your name', { exact: true }).fill('Retained draft');
-  await invitee.getByRole('button', { name: 'Choose another time', exact: true }).click();
+  await invitee.getByRole('button', { name: 'Back', exact: true }).click();
   await expect(invitee.getByRole('heading', { name: 'Choose a date and time', exact: true })).toBeFocused();
   await invitee.getByRole('button', { name: /^Choose \d/ }).first().click();
   await expect(invitee.getByLabel('Your name', { exact: true })).toHaveValue('Retained draft');
@@ -315,6 +315,40 @@ try {
     await small.reload(); await showsConfirmed(small);
   });
   checks.push({ id: 'phone-booking', outcome: 'passed' }, { id: 'validation-focus', outcome: 'passed' });
+  await check('week-view', async () => {
+    const tz = 'Asia/Kolkata';
+    const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: tz, locale: 'en-US' });
+    const week = await context.newPage(); week.setDefaultTimeout(20000);
+    week.on('pageerror', error => errors.push(error.message));
+    await week.goto(origin + publicPath);
+    await expect(week.locator('[data-calendar-date]:enabled').first()).toBeVisible();
+    await week.getByRole('button', { name: 'Week', exact: true }).click();
+    await expect(week.getByRole('button', { name: 'Week', exact: true })).toBeFocused();
+    await week.getByRole('button', { name: 'Next 7 days', exact: true }).click();
+    await expect(week.locator('[data-week-day] [data-start]').first()).toBeVisible();
+    const today = new Intl.DateTimeFormat('en-CA', { timeZone: tz }).format(new Date());
+    const days = Array.from({ length: 7 }, (_, index) => new Date(Date.parse(today) + (7 + index) * 86400000).toISOString().slice(0, 10));
+    const expected = [];
+    for (const month of new Set(days.map(day => day.slice(0, 7)))) {
+      const free = (await json(await anonymous.get('/api/public/availability', { params: { username, eventSlug: 'discovery-call', month, tz } }))).days;
+      expected.push(...days.flatMap(day => free[day] ?? []));
+    }
+    await expect.poll(() => week.locator('[data-week-day] [data-start]').evaluateAll(starts => starts.map(start => start.dataset.start).sort()),
+      { message: 'The week must offer the times the server offers, no more and no less' }).toEqual(expected.sort());
+    await week.getByRole('button', { name: '24-hour clock', exact: true }).click();
+    await week.reload();
+    await expect(week.getByRole('button', { name: '24-hour clock', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await expect(week.getByRole('button', { name: 'Week', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await fits(week, 1280); await capture(week, 'booking-week');
+    const start = week.locator('[data-week-day] [data-start]').first();
+    const instant = await start.getAttribute('data-start');
+    await start.focus(); await week.keyboard.press('Enter');
+    await expect(week.getByRole('heading', { name: 'Your details', exact: true })).toBeFocused();
+    await expect(week.locator('[data-when]')).toContainText(new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit' }).format(new Date(instant)));
+    await week.getByRole('button', { name: 'Back', exact: true }).click();
+    await expect(week.locator(`[data-start="${instant}"]`)).toBeVisible();
+    await context.close();
+  });
   await check('phone-host', async () => {
     await page.setViewportSize({ width: 375, height: 900 });
     for (const route of ['dashboard', 'dashboard/event-type', 'dashboard/availability', 'dashboard/contacts']) {

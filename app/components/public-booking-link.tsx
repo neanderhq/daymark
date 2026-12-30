@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { PublicBooking } from "./public-booking";
+import { PublicLoader } from "./page-loader";
 import { PublicPage } from "./public-page";
 import { Button } from "./ui";
 
@@ -19,7 +20,7 @@ type PublicLink = {
   bookingHorizonDays: number;
   requiresCode: boolean;
   canSendEmail: boolean;
-  host: { name: string; timezone: string; username: string | null };
+  host: { name: string; timezone: string; username: string | null; photo: string | null; logo: string | null };
   meeting: { name: string; durationMinutes: number; description: string | null; location: string | null };
   questions: LinkQuestion[];
   proposedStarts?: string[];
@@ -30,7 +31,7 @@ type LinkPageState =
   | { status: "unavailable"; message: string; retryable?: boolean }
   | { status: "active"; link: PublicLink };
 
-export function PublicBookingLink({ token }: { token: string }) {
+export function PublicBookingLink({ token, logo }: { token: string; logo?: string | null }) {
   const [state, setState] = useState<LinkPageState>({ status: "loading" });
   const [retryKey, setRetryKey] = useState(0);
   const handleLinkUnavailable = useCallback((message: "This link has already been used" | "This link is no longer available") => {
@@ -82,7 +83,7 @@ export function PublicBookingLink({ token }: { token: string }) {
     return () => controller.abort();
   }, [retryKey, token]);
 
-  if (state.status === "loading") return <main data-public=""><p role="status">Loading…</p></main>;
+  if (state.status === "loading") return <PublicLoader label="Loading" logo={logo} />;
 
   if (state.status === "unavailable") return <PublicPage title={state.message} note={state.retryable ? undefined : "Ask the person who sent it for a new one."}>
     {state.retryable && <div><Button type="button" variant="secondary" onClick={() => { setState({ status: "loading" }); setRetryKey((current) => current + 1); }}>Try again</Button></div>}

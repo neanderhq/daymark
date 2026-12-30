@@ -2,6 +2,7 @@ import { PublicBooking } from "../../components/public-booking";
 import { PublicPage } from "../../components/public-page";
 import { normalizeSlug } from "../../../server/profile-validation";
 import { getPublicEvent } from "../../../server/public-usernames";
+import { publicPictures } from "../../../server/public-pictures";
 import { getAvailabilityRules } from "../../../server/slots";
 import { bookingEmailConfigured } from "../../../server/booking-email";
 import { getQuestions } from "../../../server/scheduling";
@@ -24,7 +25,7 @@ export default async function PublicEventPage({ params }: { params: Promise<{ us
 
   const { event, host } = result;
   const [questions, rules] = await Promise.all([getQuestions(host.id), getAvailabilityRules(host.id)]);
-  return <PublicBooking host={{ name: host.name, username: publicUsername }} meeting={event} username={publicUsername} eventSlug={publicEventSlug}
+  return <PublicBooking host={{ name: host.name, username: publicUsername, ...publicPictures({ ...host, username: publicUsername }) }} meeting={event} username={publicUsername} eventSlug={publicEventSlug}
     questions={questions.map(({ id, label, questionType, options, required }) => ({ id, label, questionType, options, required }))} horizonDays={rules.bookingHorizonDays} requiresCode={event.requireEmailCode} canSendEmail={bookingEmailConfigured()} />;
 }
 

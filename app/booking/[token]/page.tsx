@@ -1,19 +1,21 @@
 import { asc, eq } from "drizzle-orm";
 
-import { BookingConfirmationActions } from "../../components/booking-confirmation-actions";
 import { CalendarPlus } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { CopyButton } from "../../components/copy-button";
 import { Facts, Place } from "../../components/booking-detail";
+import { GuestSpan } from "../../components/guest-clock";
 import { PublicPage } from "../../components/public-page";
+import { PublicReceipt } from "../../components/public-receipt";
 import { Status } from "../../components/ui";
 import { bookingEmailStatus } from "../../../server/booking-email";
 import { getDb } from "../../../server/db";
 import { booking, bookingAnswer, bookingLink, bookingReminder, eventType, poll, user } from "../../../server/schema";
 import { meetingFields, meetingLocation } from "../../../server/meeting-details";
+import { publicPictures } from "../../../server/public-pictures";
 import { getAvailabilityRules } from "../../../server/slots";
-import { formatInstant, formatSpan, zoneName } from "../../../server/timezone";
+import { formatInstant, zoneName } from "../../../server/timezone";
 
 export const dynamic = "force-dynamic";
 export const metadata = { title: "Booking details", referrer: "no-referrer", robots: { index: false, follow: false } };
@@ -62,6 +64,8 @@ export default async function BookingConfirmationPage({ params }: { params: Prom
       durationMinutes: eventType.durationMinutes,
       hostName: user.name,
       username: user.username,
+      image: user.image,
+      workspaceLogo: user.workspaceLogo,
     })
     .from(booking)
     .leftJoin(eventType, eq(booking.eventTypeId, eventType.id))
@@ -95,13 +99,21 @@ export default async function BookingConfirmationPage({ params }: { params: Prom
       : delivery ? deliveryLabels[delivery] : "Keep the link to this page: you need it to change or cancel.";
   const status = cancelled ? <Status tone="critical">Cancelled</Status> : hasStarted ? <Status tone="neutral">Started</Status> : <Status tone="success">Confirmed</Status>;
 
-  return (
-    <PublicPage host={hostName} seed={confirmedBooking.username} status={status}
-      title={isOneOffBooking ? confirmedBooking.meetingName ?? "Meeting" : confirmedBooking.pollTitle ?? confirmedBooking.eventName ?? "Meeting"}
-      note={isOneOffBooking ? confirmedBooking.meetingDescription : undefined}>
-      <section data-panel="" data-receipt="" aria-label="Your booking">
+  const minutes = Math.round((endUtc.getTime() - startUtc.getTime()) / 60_000), pictures = publicPictures(confirmedBooking);
+  return <main data-booking-page="">
+    <PublicReceipt status={status} logo={pictures.logo}
+      title={cancelled ? "This meeting is cancelled" : hasStarted ? "This meeting has started" : "This meeting is booked"}
+      about={{
+        host: { name: hostName, username: confirmedBooking.username, photo: pictures.photo }, minutes,
+        title: isOneOffBooking ? confirmedBooking.meetingName ?? "Meeting" : confirmedBooking.pollTitle ?? confirmedBooking.eventName ?? "Meeting",
+        description: isOneOffBooking ? confirmedBooking.meetingDescription : null,
+      }}
+      change={!cancelled && !hasStarted && (isOneOffBooking || confirmedBooking.username) ? {
+        token, username: isOneOffBooking ? null : confirmedBooking.username, eventSlug: confirmedBooking.eventSlug ?? "",
+        durationMinutes: minutes, timezone: zone, horizonDays: confirmedBooking.pollId ? null : rules.bookingHorizonDays,
+      } : undefined}>
         <Facts items={[
-          ["When", <>{formatSpan(startUtc, endUtc, zone)}<small>{zoneName(zone, startUtc)}</small></>],
+          ["When", <><GuestSpan start={startUtc.toISOString()} end={endUtc.toISOString()} timezone={zone} /><small>{zoneName(zone, startUtc)}</small></>],
           ["Where", !cancelled && (location ? <Place place={location} /> : `Not set yet. ${hostName} will let you know.`)],
           ["Booked for", <>{confirmedBooking.inviteeName}<small>{confirmedBooking.inviteeEmail}</small></>],
           ["Cancelled by", cancelled && confirmedBooking.cancellationActor && (confirmedBooking.cancellationActor === "invitee" ? "You" : hostName)],
@@ -111,17 +123,6 @@ export default async function BookingConfirmationPage({ params }: { params: Prom
         ]} />
         <p data-note="">{deliveryNote}{reminderLabel && ` ${reminderLabel}`}</p>
         {!cancelled && <div data-receipt-actions=""><Button asChild data-action="secondary"><a href={`/api/public/bookings/${token}/calendar`} download><CalendarPlus aria-hidden />Add to your calendar</a></Button><CopyButton value={new URL(`/booking/${token}`, process.env.DAYMARK_APP_URL).href} label="Copy link to this page" /></div>}
-        {!cancelled && !hasStarted && (isOneOffBooking || confirmedBooking.username) && (
-          <BookingConfirmationActions
-            token={token}
-            username={isOneOffBooking ? null : confirmedBooking.username}
-            eventSlug={confirmedBooking.eventSlug ?? ""}
-            durationMinutes={Math.round((endUtc.getTime() - startUtc.getTime()) / 60000)}
-            timezone={zone}
-            horizonDays={confirmedBooking.pollId ? null : rules.bookingHorizonDays}
-          />
-        )}
-      </section>
-    </PublicPage>
-  );
+    </PublicReceipt>
+  </main>;
 }

@@ -51,7 +51,7 @@ export async function GET(_request: Request, context: RouteContext) {
       canSendEmail: bookingEmailConfigured(),
       kind: link.kind,
       bookingHorizonDays: rules.bookingHorizonDays,
-      host: { name: link.hostName, timezone: link.hostTimezone, username: link.username },
+      host: { name: link.hostName, timezone: link.hostTimezone, username: link.username, ...link.pictures },
       meeting: {
         name: link.name,
         durationMinutes: link.durationMinutes,

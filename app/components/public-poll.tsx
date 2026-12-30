@@ -4,6 +4,7 @@ import { useEffect, useState, type FormEvent } from "react";
 
 import { Clock } from "lucide-react";
 import { Checkbox } from "../../components/ui/checkbox";
+import { PublicLoader } from "./page-loader";
 import { PublicPage } from "./public-page";
 import { Button, ErrorField, Field, Input, SearchSelect, Status } from "./ui";
 import { zones, zonesWith } from "./zones";
@@ -37,7 +38,7 @@ async function readError(response: Response, fallback: string): Promise<string> 
   return typeof result.error === "string" && result.error ? result.error : fallback;
 }
 
-export function PublicPoll({ token }: { token: string }) {
+export function PublicPoll({ token, logo }: { token: string; logo?: string | null }) {
   const [poll, setPoll] = useState<PublicPollData | null>(null);
   const [notFound, setNotFound] = useState(false);
   const [loadError, setLoadError] = useState("");
@@ -158,7 +159,7 @@ export function PublicPoll({ token }: { token: string }) {
   if (notFound) return <PublicPage title="This poll link isn’t valid" note="Check that you copied the whole link, or ask the person who sent it for a new one." />;
   if (!poll) return loadError
     ? <PublicPage title="This poll could not be opened" note={loadError}><div><Button type="button" variant="secondary" onClick={() => setRetryKey((current) => current + 1)}>Try again</Button></div></PublicPage>
-    : <main data-public=""><p role="status">Loading poll…</p></main>;
+    : <PublicLoader label="Loading poll" logo={logo} />;
 
   const isOpen = poll.status === "open", voting = isOpen && !submitted && poll.canSendCode;
   const when = (start: string) => formatInstant(new Date(start), timezone);
