@@ -196,7 +196,7 @@
 [data-panel-list] [data-grow] > :is(strong, span, a) { display: block; font-weight: 500; }
 [data-panel-list] [data-grow] > span { font-weight: 400; color: var(--muted-foreground); }
 [data-panel-list] > li > time { color: var(--muted-foreground); }
-[data-panel] > [data-empty] { border-top: 1px solid var(--edge); }
+[data-panel] > [data-empty]:not(:first-child) { border-top: 1px solid var(--edge); }
 [data-panel-foot], [data-panel-error] { padding: 12px 24px; border-top: 1px solid var(--edge); }
 [data-title-line] { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
 [data-title-line] > strong { font-weight: 500; }
