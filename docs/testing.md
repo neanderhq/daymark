@@ -4,6 +4,10 @@ Run `pnpm verify` after [development setup](development.md). This preserves the
 existing app tests and build, and adds the common repository policy check.
 TypeScript is the existing static gate; this migration does not introduce a new lint ruleset.
 
+The email and password-link tests in `tests/booking-emails.test.mjs` run the real
+booking code against a database. Point `DAYMARK_EMAIL_TEST_DATABASE_URL` at an empty
+local database whose name contains `test`. Without it, those tests are skipped.
+
 ## CI gates
 
 - **policy** checks repository identity/files, runtime pins, immutable action pins,
@@ -89,8 +93,8 @@ Host login, scheduling pages, public bookings/conflicts, seed retries, preserved
 edits/deletions/native identities and restart persistence.
 
 The milestone suite migrates a separate empty database for first use. A host
-starts at the home page, recovers an interrupted signup, saves hours, activates
-and shares a booking page. A separate anonymous browser books and cancels. The
+starts at the sign-in page, recovers an interrupted signup, saves hours, opens an
+event type and shares its link. A separate anonymous browser books and cancels. The
 test checks a different host's denial, native provider fixtures, 375 px keyboard
 use and both accounts of the outcome after restart. Set
 `DAYMARK_FIRST_USE_VIDEO=1` to retain raw recordings in the ignored milestone
@@ -101,14 +105,16 @@ its local server and disposable PostgreSQL database. It creates a fictional host
 then checks event editing; hours, overrides, buffers, notice, horizon and meeting
 limits; UTC/Kolkata/New York displays; booking conflicts; host/invitee rescheduling
 and cancellation; poll voting/finalization; one-off link consumption; and truthful
-Contacts summaries. It completes real bookings at a measured 375px viewport and
+meeting and contact counts. These bookings use event types that do not ask for an
+email code. It completes real bookings at a measured 375px viewport and
 with only the keyboard, including required-field/email validation and focus.
 The test deletes its own host after the run. No reference-account actions occur.
 
 The milestone suite then exercises migration from the prior schema in an isolated
 database and starts the same built image with the official Firebase Auth emulator
 and native SES/Scheduler request fixtures. It checks session exchange, logout,
-booking email delivery state, stable reminder creation/rescheduling/cancellation,
+booking email delivery state, the optional email code (one use, five tries, a pause
+before the next one, limits for each address, host and the whole app), stable reminder creation/rescheduling/cancellation,
 and an accepted email whose reply is lost through an owned Toxiproxy instance.
 An ambiguous SES send stays unknown and is not automatically resent. Existing
 optional Google Calendar authorization, cross-owner access, busy-time conflicts,

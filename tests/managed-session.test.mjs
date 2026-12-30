@@ -33,7 +33,7 @@ test('concurrent managed sign-ins respect both per-identity limits', async () =>
   const sqlite = new DatabaseSync(':memory:');
   sqlite.exec(`
     create table "user" (id text primary key, name text, email text, email_verified integer, image text,
-      created_at text, updated_at text, timezone text, username text);
+      created_at text, updated_at text, timezone text, username text, booking_emails integer, workspace_name text, workspace_logo text);
     create table session (id text primary key, token text, user_id text, created_at text,
       expires_at text, updated_at text, ip_address text, user_agent text);
     create table verification (id text primary key, identifier text, value text,

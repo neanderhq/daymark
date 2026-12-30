@@ -2,130 +2,71 @@
 
 import { useRouter } from "next/navigation";
 import { useState } from "react";
+import { CalendarClock, CalendarX } from "lucide-react";
+import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 
 import { BookingWidget } from "./booking-widget";
-import { Button, ErrorField } from "./ui";
+import { notify } from "./notices";
+import { send, words } from "./send";
+import { Button, ErrorField, TextArea } from "./ui";
 
-type BookingActionDetails = {
+export type BookingMode = "idle" | "cancel" | "move";
+type Authorization = { kind: "invitee"; token: string } | { kind: "host"; bookingId: string };
+
+/** Move or cancel a meeting, for the host and for the guest. */
+export function BookingActions({ authorization, username, eventSlug, durationMinutes, timezone, horizonDays, initial = "idle" }: {
+  authorization: Authorization;
+  /** Empty when the times of this meeting are fixed. */
   username: string | null;
-  eventSlug: string;
-  durationMinutes: number;
-  timezone: string;
-  timezones: string[];
-  horizonDays: number | null;
-  idPrefix?: string;
-  inline?: boolean;
-};
-
-type BookingAuthorization =
-  | { kind: "invitee"; token: string }
-  | { kind: "host"; bookingId: string };
-
-type BookingActionsProps = BookingActionDetails & { authorization: BookingAuthorization };
-type BookingConfirmationActionsProps = BookingActionDetails & { token: string };
-
-export function BookingActions({
-  authorization,
-  username,
-  eventSlug,
-  durationMinutes,
-  timezone,
-  timezones,
-  horizonDays,
-  idPrefix = authorization.kind === "host" ? `booking-${authorization.bookingId}` : "invitee-booking",
-  inline = false,
-}: BookingActionsProps) {
+  eventSlug: string; durationMinutes: number; timezone: string; horizonDays: number | null;
+  initial?: BookingMode;
+}) {
   const router = useRouter();
-  const [mode, setMode] = useState<"idle" | "cancel" | "reschedule">("idle");
+  const host = authorization.kind === "host";
+  const [mode, setMode] = useState<BookingMode>(initial === "move" && !username ? "idle" : initial);
   const [reason, setReason] = useState("");
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
+  const id = host ? `booking-${authorization.bookingId}` : "invitee-booking";
 
-  async function cancelBooking() {
-    setPending(true);
-    setError("");
+  async function cancel() {
+    setPending(true); setError("");
     try {
-      const actionPath = authorization.kind === "host"
-        ? `/api/bookings/${authorization.bookingId}`
-        : `/api/public/bookings/${authorization.token}`;
-      const response = await fetch(`${actionPath}/cancel`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ reason: reason.trim() || null }),
-      });
-      const result = (await response.json().catch(() => ({}))) as { error?: string };
-      if (!response.ok) {
-        setError(result.error || "This booking couldn’t be cancelled. Please try again.");
-        return;
-      }
+      await send(`${host ? `/api/bookings/${authorization.bookingId}` : `/api/public/bookings/${authorization.token}`}/cancel`, "POST", { reason: reason.trim() || null }, "The meeting could not be cancelled. Try again.");
+      setMode("idle");
+      if (host) notify("Meeting cancelled.");
       router.refresh();
-    } catch {
-      setError("This booking couldn’t be cancelled. Check your connection and try again.");
-    } finally {
-      setPending(false);
-    }
+    } catch (failure) { setError(words(failure)); } finally { setPending(false); }
   }
 
-  return (
-    <div className={`booking-form-actions${inline ? " booking-actions-inline" : ""}${mode !== "idle" ? " booking-actions-expanded" : ""}`}>
-      {mode === "idle" && <>
-        <Button type="button" variant="secondary" onClick={() => setMode("cancel")}>Cancel booking</Button>
-        {username && <Button type="button" variant="secondary" onClick={() => setMode("reschedule")}>Reschedule</Button>}
-        {!username && <p className="field-hint">Rescheduling is unavailable because this event has no public booking page.</p>}
-      </>}
-      {mode === "cancel" && <div className="booking-form">
-        <p>Are you sure you want to cancel this booking?</p>
-        <div className="field">
-          <label htmlFor={`${idPrefix}-cancellation-reason`}>Reason (optional)</label>
-          <textarea
-            id={`${idPrefix}-cancellation-reason`}
-            className="textarea"
-            rows={3}
-            maxLength={500}
-            value={reason}
-            onChange={(event) => setReason(event.target.value)}
-          />
-          <span className="field-hint">Up to 500 characters.</span>
-        </div>
+  return <div data-booking-actions="">
+    {mode !== "move" && <div>
+      {username && <Button type="button" variant="secondary" onClick={() => setMode("move")}><CalendarClock aria-hidden />Move to another time</Button>}
+      <Button type="button" variant="secondary" onClick={() => setMode("cancel")}><CalendarX aria-hidden />Cancel meeting</Button>
+    </div>}
+    {!username && <p>{host ? "The times of this meeting are fixed. To change the time, cancel it and send a new link." : "This meeting can’t be moved. To change the time, cancel it and ask the host for a new link."}</p>}
+    {mode === "move" && username && <section aria-label="Choose a new time" data-move="">
+      <BookingWidget username={username} eventSlug={eventSlug} durationMinutes={durationMinutes} questions={[]} horizonDays={horizonDays} idPrefix={id}
+        reschedule={{ ...(host ? { bookingId: authorization.bookingId } : { token: authorization.token }), timezone, onRescheduled: () => { setMode("idle"); if (host) notify("Meeting moved."); router.refresh(); } }} />
+      <Button type="button" variant="secondary" onClick={() => setMode("idle")}>Keep the current time</Button>
+    </section>}
+    <AlertDialog open={mode === "cancel"} onOpenChange={open => { if (!open && !pending) { setMode("idle"); setError(""); } }}>
+      <AlertDialogContent data-motion="dialog">
+        <AlertDialogHeader>
+          <AlertDialogTitle>Cancel this meeting?</AlertDialogTitle>
+          <AlertDialogDescription>The time becomes free again. This cannot be undone.</AlertDialogDescription>
+        </AlertDialogHeader>
+        <TextArea id={`${id}-reason`} label="Reason" optional rows={3} maxLength={500} value={reason} onChange={event => setReason(event.target.value)} hint={host ? "The guest can read it." : "The host can read it."} />
         {error && <ErrorField>{error}</ErrorField>}
-        <div className="booking-form-actions">
-          <Button type="button" disabled={pending} onClick={() => void cancelBooking()}>
-            {pending ? "Cancelling…" : "Confirm cancellation"}
-          </Button>
-          <Button type="button" variant="secondary" disabled={pending} onClick={() => { setMode("idle"); setError(""); }}>
-            Keep booking
-          </Button>
-        </div>
-      </div>}
-      {mode === "reschedule" && username && <div className="booking-form">
-        <h3>Choose a new time</h3>
-        <BookingWidget
-          username={username}
-          eventSlug={eventSlug}
-          durationMinutes={durationMinutes}
-          questions={[]}
-          timezones={timezones}
-          horizonDays={horizonDays}
-          idPrefix={idPrefix}
-          reschedule={{
-            ...(authorization.kind === "host"
-              ? { bookingId: authorization.bookingId }
-              : { token: authorization.token }),
-            timezone,
-            onRescheduled: () => {
-              setMode("idle");
-              router.refresh();
-            },
-          }}
-        />
-        <Button type="button" variant="secondary" onClick={() => { setMode("idle"); setError(""); }}>
-          Keep current time
-        </Button>
-      </div>}
-    </div>
-  );
+        <AlertDialogFooter>
+          <AlertDialogCancel disabled={pending}>Keep meeting</AlertDialogCancel>
+          <Button type="button" data-destructive="" disabled={pending} onClick={() => void cancel()}>{pending ? "Cancelling…" : "Cancel meeting"}</Button>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  </div>;
 }
 
-export function BookingConfirmationActions({ token, ...details }: BookingConfirmationActionsProps) {
+export function BookingConfirmationActions({ token, ...details }: Omit<Parameters<typeof BookingActions>[0], "authorization"> & { token: string }) {
   return <BookingActions {...details} authorization={{ kind: "invitee", token }} />;
 }

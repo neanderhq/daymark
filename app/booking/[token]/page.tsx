@@ -1,34 +1,39 @@
 import { asc, eq } from "drizzle-orm";
 
 import { BookingConfirmationActions } from "../../components/booking-confirmation-actions";
-import { Badge } from "../../../components/ui/badge";
-import { Card, PageHeader } from "../../components/ui";
+import { CalendarPlus } from "lucide-react";
+
+import { Button } from "@/components/ui/button";
+import { CopyButton } from "../../components/copy-button";
+import { Facts, Place } from "../../components/booking-detail";
+import { PublicPage } from "../../components/public-page";
+import { Status } from "../../components/ui";
 import { bookingEmailStatus } from "../../../server/booking-email";
 import { getDb } from "../../../server/db";
 import { booking, bookingAnswer, bookingLink, bookingReminder, eventType, poll, user } from "../../../server/schema";
+import { meetingFields, meetingLocation } from "../../../server/meeting-details";
 import { getAvailabilityRules } from "../../../server/slots";
-import { formatInstant } from "../../../server/timezone";
+import { formatInstant, formatSpan, zoneName } from "../../../server/timezone";
 
 export const dynamic = "force-dynamic";
-export const metadata = { referrer: "no-referrer", robots: { index: false, follow: false } };
+export const metadata = { title: "Booking details", referrer: "no-referrer", robots: { index: false, follow: false } };
 
 const deliveryLabels = {
-  pending: "Email is queued. Keep this page for your booking details.",
-  accepted: "The email service accepted the latest booking message.",
-  failed: "The latest booking email could not be sent. Keep this page for your details.",
-  unknown: "Email acceptance could not be confirmed. Keep this page for your booking details.",
-  unconfigured: "Email is not configured. Save this page for your booking details.",
-  superseded: "Save this page for the latest booking details.",
-  limited: "No email was sent. Keep this page for your booking details.",
+  pending: "We’ll email these details shortly. You can also save this page.",
+  failed: "We couldn’t email you. Your meeting is booked. Keep the link to this page: you need it to change or cancel.",
+  unknown: "We’re not sure the email arrived. Your meeting is booked. Keep the link to this page: you need it to change or cancel.",
+  unconfigured: "You won’t get an email. Your meeting is booked. Keep the link to this page: you need it to change or cancel.",
+  superseded: "Keep this page for your booking details.",
+  limited: "No email was sent. Your meeting is booked. Keep the link to this page: you need it to change or cancel.",
 };
 
 const reminderLabels = {
-  scheduled: "A reminder is scheduled five minutes before your meeting.",
-  cancelled: "The meeting reminder has been cancelled.",
-  "too-soon": "This meeting is too close to send a five-minute reminder. Keep this receipt.",
-  unconfigured: "Meeting reminders are still being prepared.",
-  failed: "Reminder scheduling could not be confirmed. Keep this receipt.",
-  limited: "No email reminder is scheduled. Keep this receipt.",
+  scheduled: "You’ll get a reminder five minutes before the meeting.",
+  cancelled: null,
+  "too-soon": "The meeting starts too soon for a reminder.",
+  unconfigured: null,
+  failed: "You may not get a reminder, so add the meeting to your calendar.",
+  limited: "You won’t get a reminder, so add the meeting to your calendar.",
 };
 
 export default async function BookingConfirmationPage({ params }: { params: Promise<{ token: string }> }) {
@@ -38,7 +43,6 @@ export default async function BookingConfirmationPage({ params }: { params: Prom
       id: booking.id,
       hostId: booking.hostId,
       pollId: booking.pollId,
-      pollTitle: poll.title,
       startUtc: booking.startUtc,
       endUtc: booking.endUtc,
       status: booking.status,
@@ -51,7 +55,7 @@ export default async function BookingConfirmationPage({ params }: { params: Prom
       bookingLinkKind: bookingLink.kind,
       meetingName: bookingLink.meetingName,
       meetingDescription: bookingLink.description,
-      meetingLocation: bookingLink.location,
+      ...meetingFields,
       meetingDurationMinutes: bookingLink.durationMinutes,
       eventName: eventType.name,
       eventSlug: eventType.slug,
@@ -68,17 +72,7 @@ export default async function BookingConfirmationPage({ params }: { params: Prom
     .limit(1);
 
   if (!confirmedBooking) {
-    return (
-      <main className="app-shell">
-        <div className="dashboard-content scheduling-content">
-          <PageHeader
-            eyebrow="Booking"
-            title="This booking link isn’t valid"
-            description="Check that you copied the whole link."
-          />
-        </div>
-      </main>
-    );
+    return <PublicPage title="This booking link isn’t valid" note="Check that you copied the whole link." />;
   }
 
   const answers = await getDb()
@@ -92,68 +86,42 @@ export default async function BookingConfirmationPage({ params }: { params: Prom
   const [rules, delivery] = await Promise.all([getAvailabilityRules(confirmedBooking.hostId), bookingEmailStatus(confirmedBooking.id)]);
   const [reminder] = await getDb().select().from(bookingReminder).where(eq(bookingReminder.bookingId, confirmedBooking.id)).limit(1);
   const hasStarted = confirmedBooking.startUtc.getTime() <= Date.now();
+  const location = meetingLocation(confirmedBooking);
+  const reminderLabel = reminder && confirmedBooking.status === "active" && !hasStarted ? reminderLabels[reminder.status] : null;
   const isOneOffBooking = confirmedBooking.bookingLinkKind === "one_off";
-  const statusLabel = confirmedBooking.status === "cancelled" ? "Cancelled" : hasStarted ? "Started" : "Confirmed";
+  const cancelled = confirmedBooking.status === "cancelled", { hostName, inviteeTimezone: zone, startUtc, endUtc } = confirmedBooking;
+  const deliveryNote = cancelled ? delivery === "accepted" ? `We emailed this to ${confirmedBooking.inviteeEmail}.` : "No email about this was sent."
+    : delivery === "accepted" ? `We emailed these details to ${confirmedBooking.inviteeEmail}. If that address is wrong, keep the link to this page.`
+      : delivery ? deliveryLabels[delivery] : "Keep the link to this page: you need it to change or cancel.";
+  const status = cancelled ? <Status tone="critical">Cancelled</Status> : hasStarted ? <Status tone="neutral">Started</Status> : <Status tone="success">Confirmed</Status>;
 
   return (
-    <main className="app-shell">
-      <div className="dashboard-content scheduling-content">
-        <Card className="scheduling-card booking-receipt">
-          <header className="receipt-heading">
-            <Badge className="booking-status" variant={confirmedBooking.status === "cancelled" ? "outline" : "secondary"}>Status: {statusLabel}</Badge>
-            <h1>{isOneOffBooking ? confirmedBooking.meetingName ?? "One-off meeting" : confirmedBooking.pollTitle ?? confirmedBooking.eventName ?? "Meeting"}</h1>
-            <p>With {confirmedBooking.hostName}</p>
-          </header>
-          <dl className="receipt-details">
-            <div><dt>When</dt><dd>{formatInstant(confirmedBooking.startUtc, confirmedBooking.inviteeTimezone)}</dd></div>
-            <div><dt>Time zone</dt><dd>{confirmedBooking.inviteeTimezone}</dd></div>
-            <div><dt>Guest</dt><dd>{confirmedBooking.inviteeName}<br />{confirmedBooking.inviteeEmail}</dd></div>
-          </dl>
-          {confirmedBooking.rescheduleHistory.length > 0 && <details className="receipt-history">
-            <summary>Previous times ({confirmedBooking.rescheduleHistory.length})</summary>
-            {confirmedBooking.rescheduleHistory.map((previous, index) => <p key={index}>{formatInstant(new Date(previous.startUtc), confirmedBooking.inviteeTimezone)}</p>)}
-          </details>}
-          {isOneOffBooking && confirmedBooking.meetingDescription && <p>{confirmedBooking.meetingDescription}</p>}
-          {isOneOffBooking && confirmedBooking.meetingLocation && <p>Location: {confirmedBooking.meetingLocation}</p>}
-          {confirmedBooking.status === "cancelled" && <div className="receipt-cancellation">
-            {confirmedBooking.cancellationActor && (
-              <p>Cancelled by: {confirmedBooking.cancellationActor === "invitee" ? "You" : "Host"}</p>
-            )}
-            {confirmedBooking.cancellationReason && <p>Cancellation reason: {confirmedBooking.cancellationReason}</p>}
-          </div>}
-
-          {answers.length === 0 ? (
-            <p className="field-hint">No additional answers.</p>
-          ) : (
-            <div>
-              {answers.map((answer, index) => (
-                <div className="answer-row" key={`${answer.questionLabel}-${index}`}>
-                  <span className="field-label">{answer.questionLabel}</span>
-                  <span>{answer.answer}</span>
-                </div>
-              ))}
-            </div>
-          )}
-
-          <p className="notice-banner">{delivery ? deliveryLabels[delivery] : "Save this page link to keep your booking details."}</p>
-          {reminder && <p className="notice-banner">{reminderLabels[reminder.status]}</p>}
-          {confirmedBooking.status === "active" && (
-            <p><a className="text-link" href={`/api/public/bookings/${token}/calendar`} download>Download calendar file</a></p>
-          )}
-
-          {confirmedBooking.status === "active" && !hasStarted && (isOneOffBooking || confirmedBooking.username) && (
-            <BookingConfirmationActions
-              token={token}
-              username={isOneOffBooking ? null : confirmedBooking.username}
-              eventSlug={confirmedBooking.eventSlug ?? ""}
-              durationMinutes={Math.round((confirmedBooking.endUtc.getTime() - confirmedBooking.startUtc.getTime()) / 60000)}
-              timezone={confirmedBooking.inviteeTimezone}
-              timezones={Intl.supportedValuesOf("timeZone")}
-              horizonDays={confirmedBooking.pollId ? null : rules.bookingHorizonDays}
-            />
-          )}
-        </Card>
-      </div>
-    </main>
+    <PublicPage host={hostName} seed={confirmedBooking.username} status={status}
+      title={isOneOffBooking ? confirmedBooking.meetingName ?? "Meeting" : confirmedBooking.pollTitle ?? confirmedBooking.eventName ?? "Meeting"}
+      note={isOneOffBooking ? confirmedBooking.meetingDescription : undefined}>
+      <section data-panel="" data-receipt="" aria-label="Your booking">
+        <Facts items={[
+          ["When", <>{formatSpan(startUtc, endUtc, zone)}<small>{zoneName(zone, startUtc)}</small></>],
+          ["Where", !cancelled && (location ? <Place place={location} /> : `Not set yet. ${hostName} will let you know.`)],
+          ["Booked for", <>{confirmedBooking.inviteeName}<small>{confirmedBooking.inviteeEmail}</small></>],
+          ["Cancelled by", cancelled && confirmedBooking.cancellationActor && (confirmedBooking.cancellationActor === "invitee" ? "You" : hostName)],
+          ["Reason", cancelled && confirmedBooking.cancellationReason],
+          ["Earlier times", confirmedBooking.rescheduleHistory.length > 0 && <ul>{confirmedBooking.rescheduleHistory.map((previous, index) => <li key={index}>{formatInstant(new Date(previous.startUtc), zone)}</li>)}</ul>],
+          ...answers.map(({ questionLabel, answer }): [string, string] => [questionLabel, answer]),
+        ]} />
+        <p data-note="">{deliveryNote}{reminderLabel && ` ${reminderLabel}`}</p>
+        {!cancelled && <div data-receipt-actions=""><Button asChild data-action="secondary"><a href={`/api/public/bookings/${token}/calendar`} download><CalendarPlus aria-hidden />Add to your calendar</a></Button><CopyButton value={new URL(`/booking/${token}`, process.env.DAYMARK_APP_URL).href} label="Copy link to this page" /></div>}
+        {!cancelled && !hasStarted && (isOneOffBooking || confirmedBooking.username) && (
+          <BookingConfirmationActions
+            token={token}
+            username={isOneOffBooking ? null : confirmedBooking.username}
+            eventSlug={confirmedBooking.eventSlug ?? ""}
+            durationMinutes={Math.round((endUtc.getTime() - startUtc.getTime()) / 60000)}
+            timezone={zone}
+            horizonDays={confirmedBooking.pollId ? null : rules.bookingHorizonDays}
+          />
+        )}
+      </section>
+    </PublicPage>
   );
 }

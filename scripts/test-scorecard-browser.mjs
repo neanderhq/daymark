@@ -1,13 +1,15 @@
 // Real application acceptance for the ten Daymark v1 journeys. Fictional actors only.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { bookWithProof, enterBookingCode, readSharedVerificationCode } from './booking-verification-fixture.mjs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { chromium, expect, request } from '@playwright/test';
+import { chromium, request, expect as playwrightExpect } from '@playwright/test';
 import { Client } from 'pg';
 import { checkPollBallotBudget, seedPollVoteProof } from './poll-ballot-budget.mjs';
 import { nativeLogin } from './test-native-auth.mjs';
+
+// A busy machine may need longer than the default five seconds.
+const expect = playwrightExpect.configure({ timeout: 20_000 });
 
 const origin = process.env.DAYMARK_APP_URL;
 assert.ok(origin && ['127.0.0.1', 'localhost'].includes(new URL(origin).hostname));
@@ -64,15 +66,21 @@ const slotLabel = (start, timeZone) => new Intl.DateTimeFormat('en-US', {
 }).format(new Date(start));
 const bookingInput = (start, name = 'Alex Morgan', timezone = 'UTC') => ({ username, eventSlug: 'discovery-call', startUtc: start,
   timezone, name, email: `${name.toLowerCase().replaceAll(' ', '-')}-${suffix}@example.invalid`, answers: [] });
-const readCode = email => readSharedVerificationCode(process.env.DAYMARK_FIXTURE_INBOX_DIRECTORY, email);
-const book = async (start, name, timezone) => json(await bookWithProof(
-  data => anonymous.post('/api/public/bookings', { data }), bookingInput(start, name, timezone), readCode,
-), 201);
+// Event types book at once by default. verify-template.mjs and the milestone suite cover the email code.
+const book = async (start, name, timezone) => json(await anonymous.post('/api/public/bookings', { data: bookingInput(start, name, timezone) }), 201);
 const cancel = async b => json(await anonymous.post(`/api/public/bookings/${b.confirmationToken}/cancel`, { data: { reason: 'Fictional acceptance completed.' } }));
+const showsConfirmed = page => expect(page.getByText('Confirmed', { exact: true })).toBeVisible();
+const showsCancelled = page => expect(page.getByText('Cancelled', { exact: true })).toBeVisible();
+async function chooseZone(page, search, city) {
+  await page.getByRole('combobox', { name: /^Time zone:/ }).click();
+  await page.getByRole('searchbox', { name: 'Search time zone', exact: true }).fill(search);
+  await page.getByRole('option', { name: city }).click();
+  await expect(page.getByRole('combobox', { name: /^Time zone:/ })).toHaveAccessibleName(city);
+}
 const publicPath = `/${username}/discovery-call`;
 async function chooseDate(page, d = date) {
   const label = new Intl.DateTimeFormat('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(new Date(`${d}T12:00:00Z`));
-  for (let i = 0; i < 3 && await page.locator('.calendar-nav h3').innerText() !== label; i++) {
+  for (let i = 0; i < 3 && await page.locator('[data-calendar-nav] h3').innerText() !== label; i++) {
     await page.getByRole('button', { name: 'Next month', exact: true }).click();
   }
   const button = page.locator(`[data-calendar-date="${d}"]`);
@@ -96,11 +104,15 @@ try {
 
   await check('host-and-event', async () => {
     await page.goto(`${origin}/dashboard/event-type`);
-    await page.getByLabel('Event name', { exact: true }).fill('Project conversation');
-    await page.getByRole('button', { name: 'Save event type', exact: true }).click();
+    await page.getByRole('button', { name: 'Discovery call', exact: true }).click();
+    const form = page.getByRole('dialog', { name: 'Edit event type', exact: true });
+    await form.getByLabel('Name', { exact: true }).fill('Project conversation');
+    await form.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(form).toHaveCount(0);
     await expect.poll(async () => (await db.query('SELECT name FROM event_type WHERE user_id=$1', [hostId])).rows[0].name).toBe('Project conversation');
     await page.reload();
-    await expect(page.getByLabel('Event name', { exact: true })).toHaveValue('Project conversation');
+    await page.getByRole('button', { name: 'Project conversation', exact: true }).click();
+    await expect(form.getByLabel('Name', { exact: true })).toHaveValue('Project conversation');
   });
 
   let booking;
@@ -151,7 +163,7 @@ try {
     });
     await switching.goto(origin + publicPath);
     await switching.waitForFunction(() => window.readingAvailability, null, { timeout: 10_000 });
-    const heading = switching.locator('.calendar-nav h3');
+    const heading = switching.locator('[data-calendar-nav] h3');
     const previous = await heading.innerText();
     await switching.getByRole('button', { name: 'Next month', exact: true }).press('Enter');
     await expect(heading).not.toHaveText(previous);
@@ -159,16 +171,14 @@ try {
     await switching.close();
 
     const expected = await slots();
-    for (const tz of ['UTC', 'Asia/Kolkata', 'America/New_York']) {
+    for (const [tz, city] of [['UTC', /UTC/], ['Asia/Kolkata', /Kolkata \(Asia\)/], ['America/New_York', /New York \(America\)/]]) {
       assert.deepEqual(await slots(date, tz), expected);
       const month = await json(await anonymous.get('/api/public/availability', {
         params: { username, eventSlug: 'discovery-call', month: date.slice(0, 7), tz },
       }));
       assert.deepEqual(month.days[date], expected, `Month availability must preserve the slots in ${tz}`);
       await invitee.goto(origin + publicPath);
-      await expect(invitee.getByLabel('Time zone', { exact: true })).toBeVisible();
-      await invitee.getByLabel('Time zone', { exact: true }).fill(tz);
-      await invitee.getByLabel('Time zone', { exact: true }).press('Tab');
+      await chooseZone(invitee, tz.split('/').at(-1).replace('_', ' '), city);
       await chooseDate(invitee);
       await expect(invitee.getByRole('button', { name: `Choose ${slotLabel(dateAt(0), tz)}`, exact: true })).toBeVisible();
     }
@@ -176,44 +186,46 @@ try {
     const row = (await db.query('SELECT invitee_timezone,start_utc::text FROM booking WHERE id=$1', [booking.id])).rows[0];
     assert.equal(row.invitee_timezone, 'America/New_York'); assert.ok(row.start_utc.startsWith(`${date} 09:00`));
     await invitee.goto(`${origin}/booking/${booking.confirmationToken}`);
-    await expect(invitee.getByText('America/New_York', { exact: true })).toBeVisible();
+    await expect(invitee.getByText(/^New York time \(GMT-\d\)$/)).toBeVisible();
   });
   await check('public-booking', async () => {
     assert.equal((await anonymous.post('/api/public/bookings', { data: bookingInput(dateAt(0), 'Duplicate guest') })).status(), 400);
     await page.goto(`${origin}/dashboard/bookings`);
-    await expect(page.getByRole('heading', { name: 'Timezone guest', exact: true })).toBeVisible();
-    await invitee.reload(); await expect(invitee.getByText('Status: Confirmed')).toBeVisible();
+    await expect(page.getByRole('button', { name: /^Timezone guest, / })).toBeVisible();
+    await invitee.reload(); await showsConfirmed(invitee);
   });
   await check('reschedule', async () => {
     await json(await owner.post(`/api/bookings/${booking.id}/reschedule`, { data: { startUtc: dateAt(0, 11) } }));
     assert.ok((await slots()).includes(dateAt(0))); assert.ok(!(await slots()).includes(dateAt(0, 11)));
     await invitee.reload();
-    await invitee.getByRole('button', { name: 'Reschedule', exact: true }).click();
-    await invitee.getByRole('button', { name: 'Keep current time', exact: true }).click();
-    await expect(invitee.getByText('Status: Confirmed')).toBeVisible();
-    await invitee.getByRole('button', { name: 'Reschedule', exact: true }).click();
+    await invitee.getByRole('button', { name: 'Move to another time', exact: true }).click();
+    await invitee.getByRole('button', { name: 'Keep the current time', exact: true }).click();
+    await showsConfirmed(invitee);
+    await invitee.getByRole('button', { name: 'Move to another time', exact: true }).click();
     await chooseDate(invitee);
     await capture(invitee, 'reschedule');
     await invitee.getByRole('button', { name: `Choose ${slotLabel(dateAt(0, 12), 'America/New_York')}`, exact: true }).click();
     await invitee.getByRole('button', { name: 'Confirm new time', exact: true }).click();
-    await expect(invitee.getByRole('button', { name: 'Reschedule', exact: true })).toBeVisible();
+    await expect(invitee.getByRole('button', { name: 'Move to another time', exact: true })).toBeVisible();
     assert.ok((await slots()).includes(dateAt(0, 11))); assert.ok(!(await slots()).includes(dateAt(0, 12)));
     const row = (await db.query('SELECT start_utc::text,reschedule_history FROM booking WHERE id=$1', [booking.id])).rows[0];
     assert.ok(row.start_utc.startsWith(`${date} 12:00`)); assert.equal(row.reschedule_history.length, 2);
-    await invitee.reload(); await expect(invitee.getByText('Status: Confirmed')).toBeVisible();
-    await invitee.getByText('Previous times (2)', { exact: true }).click();
+    await invitee.reload(); await showsConfirmed(invitee);
+    await expect(invitee.locator('dt', { hasText: 'Earlier times' }).locator('..').getByRole('listitem')).toHaveCount(2);
     await capture(invitee, 'confirmation');
   });
   await check('cancel', async () => {
-    await invitee.getByRole('button', { name: 'Cancel booking', exact: true }).click();
-    await invitee.getByRole('button', { name: 'Keep booking', exact: true }).click();
-    await expect(invitee.getByText('Status: Confirmed')).toBeVisible();
-    await invitee.getByRole('button', { name: 'Cancel booking', exact: true }).click();
-    await invitee.getByLabel('Reason (optional)', { exact: true }).fill('Fictional acceptance completed.');
+    const question = invitee.getByRole('alertdialog', { name: 'Cancel this meeting?', exact: true });
+    await invitee.getByRole('button', { name: 'Cancel meeting', exact: true }).click();
+    await question.getByRole('button', { name: 'Keep meeting', exact: true }).click();
+    await expect(question).toHaveCount(0);
+    await showsConfirmed(invitee);
+    await invitee.getByRole('button', { name: 'Cancel meeting', exact: true }).click();
+    await question.getByLabel(/^Reason/).fill('Fictional acceptance completed.');
     await capture(invitee, 'cancel-choice');
-    await invitee.getByRole('button', { name: 'Confirm cancellation', exact: true }).click();
-    await expect(invitee.getByText('Status: Cancelled')).toBeVisible();
-    await invitee.reload(); await expect(invitee.getByText('Status: Cancelled')).toBeVisible();
+    await question.getByRole('button', { name: 'Cancel meeting', exact: true }).click();
+    await showsCancelled(invitee);
+    await invitee.reload(); await showsCancelled(invitee);
     assert.ok((await slots()).includes(dateAt(0, 12)));
     const other = await book(dateAt(0, 13), 'Host cancellation');
     await json(await owner.post(`/api/bookings/${other.id}/cancel`, { data: { reason: 'Host test cancellation' } }));
@@ -249,22 +261,26 @@ try {
     await invitee.getByRole('button', { name: 'Choose 10:00 AM', exact: true }).click();
     await invitee.getByLabel('Your name', { exact: true }).fill('Casey Chen');
     await invitee.getByLabel('Email', { exact: true }).fill(`link-${suffix}@example.invalid`);
-    await invitee.getByRole('button', { name: 'Send email code', exact: true }).click();
-    await enterBookingCode(invitee, readCode, `link-${suffix}@example.invalid`);
+    await invitee.getByRole('button', { name: 'Book meeting', exact: true }).click();
     await expect(invitee).toHaveURL(/\/booking\//);
-    await expect(invitee.getByText('Status: Confirmed')).toBeVisible();
+    await showsConfirmed(invitee);
     assert.equal((await anonymous.get(`/api/public/booking-links/${link.token}`)).status(), 410);
     await invitee.goto(origin + link.publicPath); await expect(invitee.getByText('This link has already been used', { exact: true })).toBeVisible();
   });
   await check('dashboard-data', async () => {
     await page.goto(`${origin}/dashboard`);
+    const upcoming = (await db.query("SELECT invitee_name AS name FROM booking WHERE host_id=$1 AND status='active' AND start_utc>(now() AT TIME ZONE 'UTC') ORDER BY start_utc", [hostId])).rows;
+    assert.ok(upcoming.length > 0);
+    const meetings = page.getByRole('region', { name: 'Next meetings', exact: true });
+    await expect(meetings.getByRole('listitem')).toHaveCount(Math.min(upcoming.length, 5));
+    await expect(meetings.getByRole('link', { name: upcoming[0].name, exact: true })).toBeVisible();
+    await expect(meetings.getByText('No upcoming meetings')).toHaveCount(0);
+    await capture(page, 'dashboard-desktop');
     const count = (await db.query('SELECT count(*)::int AS count FROM contact WHERE host_id=$1', [hostId])).rows[0].count;
     assert.ok(count > 0);
-    const card = page.locator('.dashboard-card').filter({ has: page.getByRole('heading', { name: 'Contacts', exact: true }) });
-    await expect(card.getByRole('heading', { name: `${count} contacts`, exact: true })).toBeVisible();
-    await expect(card.getByText('Nothing here yet')).toHaveCount(0);
-    await capture(page, 'dashboard-desktop');
-    await page.goto(`${origin}/dashboard/contacts`); await capture(page, 'contacts-desktop');
+    await page.goto(`${origin}/dashboard/contacts`);
+    await expect(page.getByRole('columnheader', { name: `${count} ${count === 1 ? 'contact' : 'contacts'}`, exact: true })).toBeVisible();
+    await capture(page, 'contacts-desktop');
   });
 
   await invitee.goto(origin + publicPath); await chooseDate(invitee); await capture(invitee, 'booking-desktop');
@@ -284,20 +300,19 @@ try {
     await small.getByRole('button', { name: /^Choose \d/ }).first().click();
     await expect(small.getByRole('heading', { name: 'Your details', exact: true })).toBeFocused();
     await fits(small, 375); await capture(small, 'details-phone');
-    await small.getByRole('button', { name: 'Send email code', exact: true }).click();
+    await small.getByRole('button', { name: 'Book meeting', exact: true }).click();
     await expect(small.getByLabel('Your name', { exact: true })).toBeFocused();
     assert.ok(await small.getByLabel('Your name', { exact: true }).evaluate(el => el.validationMessage.length > 0));
     await small.getByLabel('Your name', { exact: true }).fill('Phone guest');
     await small.getByLabel('Email', { exact: true }).fill('not-an-email');
-    await small.getByRole('button', { name: 'Send email code', exact: true }).click();
+    await small.getByRole('button', { name: 'Book meeting', exact: true }).click();
     await expect(small.getByLabel('Email', { exact: true })).toBeFocused();
     assert.ok(small.url().endsWith(publicPath));
     await small.getByLabel('Email', { exact: true }).fill(`phone-${suffix}@example.invalid`);
-    await small.getByRole('button', { name: 'Send email code', exact: true }).click();
-    await enterBookingCode(small, readCode, `phone-${suffix}@example.invalid`);
-    await expect(small).toHaveURL(/\/booking\//); await expect(small.getByText('Status: Confirmed')).toBeVisible();
+    await small.getByRole('button', { name: 'Book meeting', exact: true }).click();
+    await expect(small).toHaveURL(/\/booking\//); await showsConfirmed(small);
     await fits(small, 375); await capture(small, 'confirmation-phone');
-    await small.reload(); await expect(small.getByText('Status: Confirmed')).toBeVisible();
+    await small.reload(); await showsConfirmed(small);
   });
   checks.push({ id: 'phone-booking', outcome: 'passed' }, { id: 'validation-focus', outcome: 'passed' });
   await check('phone-host', async () => {
@@ -309,7 +324,7 @@ try {
   });
   await check('keyboard-booking', async () => {
     await invitee.goto(origin + publicPath);
-    await expect(invitee.locator('.calendar-day:enabled').first()).toBeVisible();
+    await expect(invitee.locator('[data-calendar-date]:enabled').first()).toBeVisible();
     async function tabTo(predicate) {
       for (let i = 0; i < 45; i++) {
         await invitee.keyboard.press('Tab');
@@ -322,21 +337,15 @@ try {
     await capture(invitee, 'keyboard-date');
     await invitee.keyboard.press('ArrowRight'); await invitee.keyboard.press('Enter');
     await tabTo(() => document.activeElement?.getAttribute('aria-label')?.startsWith('Choose '));
-    await expect(invitee.locator('.time-button:focus-visible')).toHaveCSS('outline-style', 'solid');
+    await expect(invitee.locator('[data-times] button:focus-visible')).toHaveCSS('outline-style', 'solid');
     await invitee.keyboard.press('Enter');
     await expect(invitee.getByRole('heading', { name: 'Your details', exact: true })).toBeFocused();
     await invitee.keyboard.press('Tab'); await expect(invitee.getByLabel('Your name', { exact: true })).toBeFocused();
     await invitee.keyboard.type('Keyboard guest'); await invitee.keyboard.press('Tab');
     await invitee.keyboard.type(`keyboard-${suffix}@example.invalid`);
-    await tabTo(() => document.activeElement?.textContent === 'Send email code');
-    await invitee.keyboard.press('Enter');
-    await expect(invitee.getByRole('heading', { name: 'Check your email' })).toBeFocused();
-    await invitee.keyboard.press('Tab');
-    await expect(invitee.getByLabel('Email code')).toBeFocused();
-    await invitee.keyboard.type(await readCode(`keyboard-${suffix}@example.invalid`));
     await tabTo(() => document.activeElement?.textContent === 'Book meeting');
     await invitee.keyboard.press('Enter'); await expect(invitee).toHaveURL(/\/booking\//);
-    await expect(invitee.getByText('Status: Confirmed')).toBeVisible();
+    await showsConfirmed(invitee);
   });
   await check('poll-ballot-budget', () => checkPollBallotBudget({ db, owner, anonymous, dateAt }));
   assert.deepEqual(errors, []);

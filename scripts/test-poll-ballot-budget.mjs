@@ -51,11 +51,17 @@ async function measureLegacyRead(label, optionBudget, read) {
   const result = await read();
   await db.query(`DO $$ BEGIN RAISE LOG '${marker}-end'; END $$`);
 
+  // Everybody in a poll's meeting gets an email, so one booking logs several megabytes.
   // The collector writes asynchronously. Both markers bracket the statements
   // executed by the app while handling this one request.
   const deadline = Date.now() + 5000;
   while (Date.now() < deadline) {
-    const { rows: [{ log }] } = await db.query('SELECT pg_read_file($1, $2, 1048576) AS log', [file, offset]);
+    // PostgreSQL starts another file at 10 MB, also in the middle of a request.
+    const { rows: [{ log }] } = await db.query(`
+      SELECT string_agg(CASE WHEN name = $1 THEN pg_read_file('log/' || name, $2, 16777216)
+        ELSE pg_read_file('log/' || name) END, '' ORDER BY name) AS log
+      FROM pg_ls_logdir() WHERE name >= $1 AND name LIKE '%.json'
+    `, [file.split('/').at(-1), offset]);
     const lines = log.split('\n').slice(0, -1);
     const start = lines.findIndex(line => line.includes(`${marker}-start`));
     const end = lines.findIndex(line => line.includes(`${marker}-end`));

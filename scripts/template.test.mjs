@@ -11,6 +11,7 @@ import { futureWeekday, samplePollDates, seed } from '../.neander/seed.mjs';
 import '../tests/managed-session.test.mjs';
 import '../tests/profile-photo.test.mjs';
 import '../tests/public-json-body.test.mjs';
+import '../tests/client-source.test.mjs';
 import { requireCurrentPublicBooking, RetiredPublicBookingLinkError, runLockedBookingWrite, StalePublicBookingDetailsError } from '../server/public-booking-identity.ts';
 
 test('credential forms require client readiness and use POST', async () => {
@@ -18,10 +19,11 @@ test('credential forms require client readiness and use POST', async () => {
   const [readiness, signup, login] = source.split(/export function (?:SignupForm|LoginForm)\(\)/);
   assert.match(readiness, /const \[ready, setReady\] = useState\(false\)/);
   assert.match(readiness, /useEffect\(\(\) => setReady\(true\), \[\]\)/);
+  assert.match(login, /const busy = !ready \|\| pending;/);
   for (const form of [signup, login]) {
     assert.match(form, /const ready = useClientReady\(\)/);
     assert.match(form, /<form\b[^>]*\bmethod="post"[^>]*\bonSubmit=\{submit\}/);
-    assert.match(form, /<Button\b[^>]*\btype="submit"[^>]*\bdisabled=\{!ready \|\| pending\}/);
+    assert.match(form, /<button\b[^>]*\btype="submit"[^>]*\bdisabled=\{(?:!ready \|\| pending|busy)\}/);
   }
 });
 
@@ -46,7 +48,8 @@ test('public usernames retain their claim and use one booking lookup', async () 
   assert.match(claims, /if \(claim\?\.ownerId !== ownerId\) throw new UsernameTakenError/);
   assert.match(claims, /leftJoin\(user, and\(eq\(user.username, username\), eq\(user.id, verification.value\)\)/);
   assert.match(claims, /if \(result.claimedBy && !result.host\) return \{ kind: "retired" \}/);
-  assert.match(rename, /transaction\(async \(transaction\)[\s\S]*claimUsername\(transaction, owner.username, hostId\)[\s\S]*claimUsername\(transaction, username, hostId\)[\s\S]*transaction.update\(user\)/);
+  assert.match(rename, /transaction\(async \(transaction\)[\s\S]*changeUsername\(transaction, hostId, owner.username, username\)/);
+  assert.match(claims, /function changeUsername[\s\S]*claimUsername\(transaction, from, hostId\)[\s\S]*claimUsername\(transaction, to, hostId\)[\s\S]*transaction.update\(user\)/);
   assert.match(signup, /transaction\(async \(transaction\)[\s\S]*claimAvailableUsername\(transaction, identity.uid\)[\s\S]*transaction.insert\(user\)/);
   assert.match(page, /await getPublicEvent\(publicUsername, publicEventSlug\)/);
   assert.match(page, /result\?\.kind === "retired"/);
@@ -123,9 +126,10 @@ test('Scheduler failures log safe reminder diagnostics and a later attempt can s
   const { setDb } = await import(databaseModule);
   const record = {
     status: 'active', history: [], startsAt: new Date('2030-03-02T12:00:00Z'),
-    recipient: 'casey@example.invalid', token: 'fictional-booking-token', eventTitle: 'Fixture meeting',
+    recipient: 'casey@example.invalid', token: 'fictional-booking-token', pollTitle: null, oneOffTitle: null, eventTitle: 'Fixture meeting',
+    timezone: 'Asia/Kolkata', hostName: 'Fixture host', oneOffLocation: null, eventLocation: 'Room 2',
   };
-  const selection = { from: () => selection, leftJoin: () => selection, where: () => selection, for: () => [record] };
+  const selection = { from: () => selection, innerJoin: () => selection, leftJoin: () => selection, where: () => selection, for: () => [record] };
   let stored;
   const transaction = {
     select: fields => Object.hasOwn(fields, 'installedRevision')
@@ -245,20 +249,21 @@ test('availability and booking writes honor elapsed meeting time across a clock 
     export const googleBusyForDates = (hostId, dates) => { busyRequests.push({ hostId, dates }); return []; };
     export const calendarErrorResponse = () => null;
     export const recordCalendarFailure = () => {};
-    export const snapshotBookingCalendar = () => { throw new Error("Proof issuance must not call Google"); };
-    export const requireCurrentBookingCalendar = () => { throw new Error("Proof issuance must not enter a booking write"); };
+    export const bookingChecks = [];
+    export const snapshotBookingCalendar = hostId => { bookingChecks.push(hostId); throw new Error("This test stops before the booking is written"); };
+    export const requireCurrentBookingCalendar = () => { throw new Error("This test must not enter a booking write"); };
   `);
   const fixtures = new Map([
     ['./db', database],
     ['./google-calendar', calendar],
     ['./auth', moduleUrl('export const getAuth = () => { throw new Error("Public availability does not need a session"); };')],
     ['./booking-email', moduleUrl(`
-      export const queueBookingEmail = () => null;
-      export const deliverBookingEmail = () => {};
+      export const queueBookingEmails = () => [];
+      export const deliverBookingEmails = () => {};
       export const bookingEmailConfigured = () => false;
       export const sendBookingVerificationEmail = () => { throw new Error("Email is unconfigured"); };
     `)],
-    ['./booking-reminders', moduleUrl('export const reconcileBookingReminder = () => {};')],
+    ['./booking-reminders', moduleUrl('export const reconcileSavedBookingReminder = () => {};')],
     ['./contacts', moduleUrl('export const upsertBookingContact = () => {};')],
   ]);
   const hooks = registerHooks({
@@ -283,7 +288,7 @@ test('availability and booking writes honor elapsed meeting time across a clock 
   const { POST: submitLinkBooking } = await import(linkBookingRoute.href);
   const { createBooking, rescheduleBookingAsHost, StaleBookingDetailsError } = await import('../server/bookings.ts');
   const { setDb } = await import(database);
-  const { busyRequests } = await import(calendar);
+  const { busyRequests, bookingChecks } = await import(calendar);
   const hostId = 'fixture-host';
   const eventTypeId = 'fixture-event';
   const bookingId = 'fixture-booking';
@@ -475,8 +480,10 @@ test('availability and booking writes honor elapsed meeting time across a clock 
     }),
   }), { params: Promise.resolve({ token }) });
   assert.equal((await submit(blockedStart)).status, 409);
-  const unconfigured = await submit(availableStart);
-  assert.equal(unconfigured.status, 503);
+  assert.deepEqual(bookingChecks, [], 'A blocked time is refused before anything else');
+  // Without a code to wait for, a free time goes straight on to the booking.
+  assert.equal((await submit(availableStart)).status, 500);
+  assert.deepEqual(bookingChecks, [hostId]);
   assert.equal(inserted.length, writes);
   assert.equal(oneOff.status, 'active');
 
@@ -665,11 +672,17 @@ test('reminder handler uses bound origin and sender, not event-supplied URLs', a
   assert.match(Html.Data, /Plan &amp; review &lt;studio&gt; 🗓️/);
   assert.doesNotMatch(Html.Data, /<studio>/);
   for (const body of [Text, Html]) {
-    assert.ok(body.Data.includes('January 1, 2030 at 10:00:00 AM UTC'));
+    // An event scheduled before the reader's time zone was sent along.
+    assert.ok(body.Data.includes('Tue, Jan 1, 2030, 10:00 AM (UTC)'));
     assert.ok(body.Data.includes(link));
     assert.ok(!body.Data.includes('untrusted.example.invalid'));
   }
   assert.ok(Html.Data.includes('href="' + link + '"'));
+  const detailed = reminderEmail({ ...event, timezone: 'Asia/Kolkata', hostName: 'Maya <Chen>', location: 'https://meet.example.invalid/a' }, env).Content.Simple.Body;
+  assert.match(detailed.Text.Data, /Starts: Tue, Jan 1, 2030, 3:30 PM \(India Standard Time, Asia\/Kolkata\)/);
+  assert.match(detailed.Text.Data, /With: Maya <Chen>\nWhere: https:\/\/meet/);
+  assert.match(detailed.Html.Data, /Maya &lt;Chen&gt;/);
+  assert.ok(detailed.Html.Data.includes('href="https://meet.example.invalid/a"'));
   assert.throws(()=>reminderEmail({...event,token:'../other-user'},env),/Invalid booking/);
 });
 
@@ -686,4 +699,11 @@ test('a rejected booking page URL ending names the rule it breaks', async () => 
     assert.notEqual(slugProblem(value), invalidSlugMessage);
   }
   for (const value of ['intro-call', '30-min', 'a'.repeat(64)]) assert.equal(normalizeSlug(value), value);
+});
+
+test('a workspace name is trimmed, kept to one line and limited', async () => {
+  const { normalizeWorkspaceName } = await import('../server/profile-validation.ts');
+  assert.equal(normalizeWorkspaceName('  Fernbank \n Studio '), 'Fernbank Studio');
+  assert.equal(normalizeWorkspaceName('ü'.repeat(80)), 'ü'.repeat(80));
+  for (const value of ['', '  ', 'x'.repeat(81), 'a\u0000b', null, 5]) assert.equal(normalizeWorkspaceName(value), null);
 });

@@ -1,50 +1,40 @@
 "use client";
 
 import { useEffect, useState } from "react";
-
+import { Check, Copy } from "lucide-react";
+import { Button as IconButton } from "../../components/ui/button";
+import { notify } from "./notices";
 import { Button } from "./ui";
 
-export function CopyButton({ value, disabled = false, label = "Copy" }: { value: string; disabled?: boolean; label?: string }) {
-  const [copied, setCopied] = useState(false);
-  const [failed, setFailed] = useState(false);
-
-  useEffect(() => {
-    if (!copied) return;
-    const timeout = setTimeout(() => setCopied(false), 2000);
-    return () => clearTimeout(timeout);
-  }, [copied]);
-
-  async function copy() {
-    setFailed(false);
-    try {
-      if (navigator.clipboard) {
-        await navigator.clipboard.writeText(value);
-      } else {
-        const textarea = document.createElement("textarea");
-        textarea.value = value;
-        textarea.setAttribute("readonly", "");
-        textarea.style.position = "fixed";
-        textarea.style.opacity = "0";
-        document.body.appendChild(textarea);
-        try {
-          textarea.select();
-          if (!document.execCommand("copy")) throw new Error("Clipboard write failed");
-        } finally {
-          textarea.remove();
-        }
-      }
-      setCopied(true);
-    } catch {
-      setFailed(true);
-    }
+export async function copyText(value: string) {
+  if (navigator.clipboard) return navigator.clipboard.writeText(value);
+  const field = document.createElement("textarea");
+  field.value = value;
+  field.setAttribute("readonly", "");
+  Object.assign(field.style, { position: "fixed", opacity: "0" });
+  document.body.appendChild(field);
+  try {
+    field.select();
+    if (!document.execCommand("copy")) throw new Error();
+  } finally {
+    field.remove();
   }
+}
 
-  return (
-    <>
-      <Button type="button" variant="secondary" onClick={copy} disabled={disabled || !value}>
-        {copied ? "Copied" : label}
-      </Button>
-      {failed && <span className="copy-error">Copy failed. Select the URL and copy it manually.</span>}
-    </>
-  );
+/** For a menu, which closes when it is pressed. */
+export const copyLink = (value: string) => void copyText(value).then(() => notify("Link copied."), () => notify(`Copying did not work. The link is ${value}`));
+
+export function CopyButton({ value, disabled = false, label = "Copy link", name, icon = false }: { value: string; disabled?: boolean; label?: string; /** What is copied, read out after the label. */ name?: string; icon?: boolean }) {
+  const [state, setState] = useState<"" | "copied" | "failed">("");
+  useEffect(() => {
+    if (state !== "copied") return;
+    const timer = setTimeout(() => setState(""), 2000);
+    return () => clearTimeout(timer);
+  }, [state]);
+  const press = { type: "button" as const, disabled: disabled || !value, "aria-label": name ? `${label} for ${name}` : icon ? label : undefined, onClick: () => void copyText(value).then(() => setState("copied"), () => setState("failed")) };
+  const mark = state === "copied" ? <Check aria-hidden /> : <Copy aria-hidden />;
+  return <>
+    {icon ? <IconButton {...press} variant="ghost" size="icon" title={label}>{mark}</IconButton> : <Button {...press} variant="secondary">{mark}{state === "copied" ? "Copied" : label}</Button>}
+    <span role="status" className={state === "failed" ? "text-sm" : "sr-only"}>{state === "copied" ? "Copied" : state === "failed" ? `Copying did not work. The link is ${value}` : ""}</span>
+  </>;
 }

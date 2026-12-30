@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 
-import { and, asc, desc, eq } from "drizzle-orm";
+import { and, asc, desc, eq, ne } from "drizzle-orm";
 
 import {
   BookingLinkAlreadyUsedError,
@@ -13,7 +13,7 @@ import { normalizeUserName } from "./profile-validation";
 import { booking, bookingLink, eventType, user } from "./schema";
 
 export const invalidBookingLinkDetailsMessage = "Enter valid booking link details.";
-export const bookingLinkTokenPattern = /^[A-Za-z0-9_-]{32}$/;
+export { bookingLinkTokenPattern } from "./record-id";
 
 export type BookingLinkCreateInput =
   | { kind: "event_type" }
@@ -42,7 +42,7 @@ type PublicLinkBase = {
 };
 
 export type PublicBookingLink =
-  | (PublicLinkBase & { kind: "event_type"; eventTypeId: string; proposedStarts: null })
+  | (PublicLinkBase & { kind: "event_type"; eventTypeId: string; requireEmailCode: boolean; proposedStarts: null })
   | (PublicLinkBase & { kind: "one_off"; eventTypeId: null; proposedStarts: Date[] });
 
 function normalizeOptionalText(value: unknown, maxLength: number): string | null | undefined {
@@ -92,7 +92,7 @@ export function validateBookingLinkInput(body: Record<string, unknown>): Validat
     return { ok: false, error: invalidBookingLinkDetailsMessage };
   }
   if (!Array.isArray(body.proposedStarts) || body.proposedStarts.length < 1 || body.proposedStarts.length > 20) {
-    return { ok: false, error: "Offer between 1 and 20 future start times." };
+    return { ok: false, error: "Offer between 1 and 20 times." };
   }
 
   const proposedStarts: Date[] = [];
@@ -100,7 +100,7 @@ export function validateBookingLinkInput(body: Record<string, unknown>): Validat
   for (const value of body.proposedStarts) {
     const start = parseUtcStart(value);
     if (!start || start.getTime() <= Date.now() || uniqueStarts.has(start.getTime())) {
-      return { ok: false, error: "Offer between 1 and 20 unique future UTC start times." };
+      return { ok: false, error: "Offer between 1 and 20 different times in the future." };
     }
     uniqueStarts.add(start.getTime());
     proposedStarts.push(start);
@@ -172,7 +172,7 @@ export async function listBookingLinks(hostId: string) {
     .from(bookingLink)
     .leftJoin(eventType, eq(bookingLink.eventTypeId, eventType.id))
     .leftJoin(booking, eq(booking.bookingLinkId, bookingLink.id))
-    .where(eq(bookingLink.hostId, hostId))
+    .where(and(eq(bookingLink.hostId, hostId), ne(bookingLink.status, "deleted")))
     .orderBy(desc(bookingLink.createdAt), asc(bookingLink.id));
 
   return links.map((link) => ({
@@ -226,6 +226,7 @@ export async function getPublicBookingLink(token: string): Promise<PublicBooking
       eventTypeLocation: eventType.location,
       eventTypeDurationMinutes: eventType.durationMinutes,
       eventTypeActive: eventType.active,
+      requireEmailCode: eventType.requireEmailCode,
     })
     .from(bookingLink)
     .innerJoin(user, eq(bookingLink.hostId, user.id))
@@ -266,6 +267,7 @@ export async function getPublicBookingLink(token: string): Promise<PublicBooking
       description: record.eventTypeDescription,
       location: record.eventTypeLocation,
       eventTypeId: record.eventTypeId,
+      requireEmailCode: record.requireEmailCode === true,
       proposedStarts: null,
     };
   }

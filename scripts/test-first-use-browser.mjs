@@ -2,9 +2,11 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { writeFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
-import { expect } from '@playwright/test';
-import { deliveredVerificationCode } from './booking-verification-fixture.mjs';
+import { expect as playwrightExpect } from '@playwright/test';
 import { nativeLogin } from './test-native-auth.mjs';
+
+// A busy machine may need longer than the default five seconds.
+const expect = playwrightExpect.configure({ timeout: 20_000 });
 
 export async function firstUseJourney({ browser, origin, database, auth, provider, restart, capture, fit, tabTo, dates, evidence }) {
   const fixture = {
@@ -21,7 +23,7 @@ export async function firstUseJourney({ browser, origin, database, auth, provide
   const guest = await visitor.newPage();
   const guestStarted = performance.now();
   const timeline = [];
-  const formError = page.locator('[data-slot="alert"]');
+  const formError = page.getByRole('main').getByRole('alert');
   const errors = [];
   for (const screen of [page, guest]) screen.on('pageerror', error => errors.push(error.message));
 
@@ -39,9 +41,26 @@ export async function firstUseJourney({ browser, origin, database, auth, provide
     await screen.keyboard.press('Enter');
   }
 
+  async function choose(label, option) {
+    const list = page.getByRole('combobox', { name: label, exact: true });
+    await activate(page, list);
+    await expect(page.getByRole('listbox')).toBeVisible();
+    await page.keyboard.type(option);
+    await expect(page.getByRole('option', { name: option, exact: true })).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(list).toHaveText(option);
+  }
+
+  async function goTo(place) {
+    await activate(page, page.getByRole('button', { name: 'Open menu', exact: true }));
+    const menu = page.getByRole('dialog', { name: 'Workspace menu', exact: true });
+    await activate(page, menu.getByRole('link', { name: place, exact: true }));
+    await expect(menu).toHaveCount(0);
+  }
+
   async function signUpFields() {
     for (const [label, value] of [
-      ['Your name', fixture.host.name], ['Email address', fixture.host.email], ['Password', fixture.host.password],
+      ['Your name', fixture.host.name], ['Workspace name', 'Rowan Studio'], ['Email address', fixture.host.email], ['Password', fixture.host.password],
     ]) {
       const target = page.getByLabel(label, { exact: true });
       await tabTo(page, target);
@@ -53,13 +72,12 @@ export async function firstUseJourney({ browser, origin, database, auth, provide
     const initial = await database.query('SELECT (SELECT count(*) FROM "user")::int AS hosts, (SELECT count(*) FROM event_type)::int AS pages, (SELECT count(*) FROM booking)::int AS bookings');
     assert.deepEqual(initial.rows[0], { hosts: 0, pages: 0, bookings: 0 });
     await page.goto(origin);
+    await expect(page).toHaveURL(origin + '/login');
     await capture(page, 'first-use-home');
     await show(page, 'start');
-    await activate(page, page.getByRole('link', { name: 'Get started' }));
+    await activate(page, page.getByRole('link', { name: 'Create an account', exact: true }));
     await expect(page.getByRole('heading', { name: 'Create your account' })).toBeVisible();
     const signUp = page.getByRole('button', { name: 'Create account', exact: true });
-    assert.equal(await signUp.getAttribute('data-slot'), 'button');
-    assert.equal(await page.getByLabel('Email address').getAttribute('data-slot'), 'input');
     const primaryUsesFoundation = await signUp.evaluate(element => {
       const styles = getComputedStyle(element);
       const swatch = document.createElement('span');
@@ -96,7 +114,7 @@ export async function firstUseJourney({ browser, origin, database, auth, provide
     assert.equal((await database.query('SELECT 1 FROM "user"')).rowCount, 0);
     await capture(page, 'first-use-signup-verification');
     await show(page, 'email-verification');
-    await activate(page, page.getByRole('link', { name: 'Log in', exact: true }));
+    await activate(page, page.getByRole('link', { name: 'Sign in', exact: true }));
     await expect(page).toHaveURL(origin + '/login');
     const emailField = page.getByLabel('Email address');
     const passwordField = page.getByLabel('Password', { exact: true });
@@ -105,7 +123,7 @@ export async function firstUseJourney({ browser, origin, database, auth, provide
     await tabTo(page, passwordField);
     await page.keyboard.type(fixture.host.password);
     await expect(emailField).toHaveValue(fixture.host.email);
-    const logIn = page.getByRole('button', { name: 'Log in', exact: true });
+    const logIn = page.getByRole('button', { name: 'Sign in', exact: true });
     await passwordField.fill(fixture.host.password + '-wrong');
     await activate(page, logIn);
     await expect(formError).toContainText('That email and password don’t match');
@@ -113,7 +131,7 @@ export async function firstUseJourney({ browser, origin, database, auth, provide
     await activate(page, logIn);
     await expect(formError).toContainText('Verify your email address before signing in');
     assert.equal((await owner.request.get(origin + '/api/me')).status(), 401);
-    await activate(page, page.getByRole('button', { name: 'Resend verification email' }));
+    await activate(page, page.getByRole('button', { name: 'Send the verification email again', exact: true }));
     await expect(page.getByRole('status')).toContainText('Check your email for a verification link');
     const nativeHost = await auth.getUserByEmail(fixture.host.email);
     await auth.updateUser(nativeHost.uid, { emailVerified: true });
@@ -123,10 +141,11 @@ export async function firstUseJourney({ browser, origin, database, auth, provide
     assert.equal((await database.query('SELECT 1 FROM "user"')).rowCount, 0);
     await capture(page, 'first-use-login-server-unavailable');
     await activate(page, logIn);
-    await expect(page.getByRole('heading', { name: 'Hello, Maya.' })).toBeVisible();
-    await expect(page.getByRole('heading', { name: 'Set up your first booking' })).toBeVisible();
-    assert.equal(await page.locator('.first-booking-card').getAttribute('data-slot'), 'card');
-    await expect(page.getByRole('button', { name: 'Copy booking link' })).toHaveCount(0);
+    await expect(page.getByRole('heading', { name: 'Hello, Maya', exact: true })).toBeVisible();
+    await expect(page.getByText('No upcoming meetings', { exact: true })).toBeVisible();
+    const links = page.getByRole('region', { name: 'Your booking links', exact: true });
+    await expect(links.getByText('Nothing is open for booking', { exact: true })).toBeVisible();
+    await expect(links.getByRole('button', { name: /^Copy link/ })).toHaveCount(0);
     await fit(page, 'first-use owner setup');
     await capture(page, 'first-use-owner-paused');
     await show(page, 'first-page-paused');
@@ -134,17 +153,18 @@ export async function firstUseJourney({ browser, origin, database, auth, provide
     try {
       const wide = await desktop.newPage();
       await wide.goto(origin + '/dashboard');
-      await expect(wide.getByRole('heading', { name: 'Set up your first booking' })).toBeVisible();
+      await expect(wide.getByText('Nothing is open for booking', { exact: true })).toBeVisible();
       await capture(wide, 'first-use-owner-desktop');
-      const sidebar = wide.getByRole('complementary', { name: 'Neander Meeting Booking' });
+      const sidebar = wide.getByRole('complementary', { name: 'Workspace sidebar' });
+      await expect(sidebar.getByRole('link', { name: 'Rowan Studio', exact: true })).toBeVisible();
       const header = wide.locator('[data-ui="shell-header"]');
       await expect(header).toHaveCount(1);
       await expect(header).toHaveCSS('height', '56px');
       await expect(sidebar).toHaveCSS('width', '256px');
       await expect(sidebar.locator('[data-ui="brand-name"]')).toHaveCSS('font-size', '14px');
       await sidebar.getByRole('button', { name: 'Collapse sidebar' }).click();
-      await expect(sidebar).toHaveCSS('width', '48px');
-      await expect(sidebar.locator('[data-ui="brand-mark"]')).toHaveCSS('width', '28px');
+      await expect(sidebar).toHaveCSS('width', '76px');
+      await expect(sidebar.getByRole('button', {name: 'Expand sidebar'}).locator('[data-ui="home-mark"]')).toHaveCSS('width', '28px');
       await sidebar.getByRole('link', { name: 'Availability' }).click();
       await expect(wide.getByRole('navigation', { name: 'Breadcrumb' })).toContainText('Availability');
       await expect(header).toHaveCount(1);
@@ -162,37 +182,38 @@ export async function firstUseJourney({ browser, origin, database, auth, provide
     await guest.goto(origin + '/' + host.username + '/30min');
     await expect(guest.getByRole('heading', { name: 'This booking page isn’t available' })).toBeVisible();
 
-    await activate(page, page.getByRole('link', { name: 'Edit weekly hours' }));
-    const monday = page.getByRole('group', { name: 'Monday' });
-    await monday.getByLabel('Start').fill('22:00');
-    const saveHours = page.getByRole('button', { name: 'Save availability' });
+    await goTo('Availability');
+    const saveHours = page.getByRole('button', { name: 'Save hours', exact: true });
+    await choose('Monday, start', '10:00 PM');
     await activate(page, saveHours);
-    await expect(formError).toBeVisible();
-    await monday.getByLabel('Start').fill('10:00');
+    await expect(formError).toHaveText('Monday: the end must be after the start.');
+    await choose('Monday, start', '10:00 AM');
     await activate(page, saveHours);
-    await expect(page.getByRole('status').filter({ hasText: 'Your weekly availability is up to date' })).toBeVisible();
+    await expect(page.getByText('Weekly hours saved.', { exact: true })).toBeVisible();
     await page.reload();
-    await expect(monday.getByLabel('Start')).toHaveValue('10:00');
+    await expect(page.getByRole('combobox', { name: 'Monday, start', exact: true })).toHaveText('10:00 AM');
     await fit(page, 'first-use owner hours');
     await capture(page, 'first-use-hours-saved');
     await show(page, 'hours-reopened');
 
-    await page.getByRole('link', { name: 'Neander Meeting Booking dashboard' }).click();
-    await activate(page, page.getByRole('link', { name: 'Edit first booking page' }));
-    await page.getByLabel('Event name').fill('Studio introduction');
-    const active = page.getByRole('checkbox', { name: 'Active and ready to share' });
+    await goTo('Home');
+    await activate(page, links.getByRole('link', { name: 'Open event types', exact: true }));
+    await activate(page, page.getByRole('region', { name: 'Event types', exact: true }).locator('[data-row-open]'));
+    const form = page.getByRole('dialog', { name: 'Edit event type', exact: true });
+    await form.getByLabel('Name', { exact: true }).fill('Studio introduction');
+    const active = form.getByRole('switch', { name: /^Open for booking/ });
     await expect(active).not.toBeChecked();
     await tabTo(page, active);
     await page.keyboard.press('Space');
-    await activate(page, page.getByRole('button', { name: 'Save event type' }));
-    await expect(page.getByText('Your event type is up to date.')).toBeVisible();
-    await page.getByRole('link', { name: 'Neander Meeting Booking dashboard' }).click();
-    const publicPage = page.getByRole('link', { name: 'Open booking page' });
+    await expect(form.getByRole('switch', { name: /^Ask for an email code/ })).not.toBeChecked();
+    await activate(page, form.getByRole('button', { name: 'Save', exact: true }));
+    await expect(page.getByText('Event type saved.', { exact: true })).toBeVisible();
+    await expect(form).toHaveCount(0);
+    await goTo('Home');
+    const publicPage = links.getByRole('link');
     await expect(publicPage).toBeVisible();
-    assert.equal(await publicPage.getAttribute('data-slot'), 'button');
-    const copy = page.getByRole('button', { name: 'Copy booking link' });
-    await activate(page, copy);
-    await expect(page.getByRole('button', { name: 'Copied', exact: true })).toBeVisible();
+    await activate(page, links.getByRole('button', { name: 'Copy link for Studio introduction', exact: true }));
+    await expect(links.getByRole('status')).toHaveText('Copied');
     const publicUrl = await page.evaluate(() => navigator.clipboard.readText());
     assert.equal(publicUrl, origin + await publicPage.getAttribute('href'));
     await fit(page, 'first-use link sharing');
@@ -217,10 +238,9 @@ export async function firstUseJourney({ browser, origin, database, auth, provide
     await expect(day).toBeFocused();
     await guest.keyboard.press('Enter');
     const slot = guest.getByRole('button', { name: /^Choose \d/ }).first();
-    assert.equal(await slot.getAttribute('data-slot'), 'button');
     await activate(guest, slot);
-    const sendCode = guest.getByRole('button', { name: 'Send email code', exact: true });
-    await activate(guest, sendCode);
+    const book = guest.getByRole('button', { name: 'Book meeting', exact: true });
+    await activate(guest, book);
     const guestName = guest.getByLabel('Your name', { exact: true });
     await expect(guestName).toBeFocused();
     await guest.keyboard.type(fixture.guest.name);
@@ -228,12 +248,8 @@ export async function firstUseJourney({ browser, origin, database, auth, provide
     await guest.keyboard.type(fixture.guest.email);
     await fit(guest, 'first-use anonymous details');
     await show(guest, 'anonymous-details');
-    await activate(guest, sendCode);
-    const code = guest.getByLabel('Email code', { exact: true });
-    await tabTo(guest, code);
-    await guest.keyboard.type(deliveredVerificationCode(provider.state.deliveries, fixture.guest.email));
-    await activate(guest, guest.getByRole('button', { name: 'Book meeting', exact: true }));
-    await expect(guest.getByText('Status: Confirmed')).toBeVisible();
+    await activate(guest, book);
+    await expect(guest.getByText('Confirmed', { exact: true })).toBeVisible();
     await fit(guest, 'first-use confirmation');
     await capture(guest, 'first-use-guest-confirmed');
     await show(guest, 'booking-confirmed');
@@ -248,10 +264,11 @@ export async function firstUseJourney({ browser, origin, database, auth, provide
     await expect.poll(() => provider.state.schedules.size).toBe(1);
 
     await page.reload();
-    await expect(page.getByRole('heading', { name: 'Set up your first booking' })).toHaveCount(0);
-    await expect(page.getByText(/Next: Alex Morgan/)).toBeVisible();
+    await expect(page.getByText('No upcoming meetings', { exact: true })).toHaveCount(0);
+    await expect(page.getByRole('region', { name: 'Next meetings', exact: true }).getByRole('link', { name: fixture.guest.name, exact: true })).toBeVisible();
     await page.goto(origin + '/dashboard/bookings/' + created.id);
-    await expect(page.getByRole('heading', { name: fixture.guest.name })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Studio introduction', exact: true })).toBeVisible();
+    await expect(page.getByRole('main').getByText(fixture.guest.name, { exact: true })).toBeVisible();
     await capture(page, 'first-use-owner-booked');
     await show(page, 'host-sees-booking');
     await nativeLogin(outsider.request, origin, { name: 'Casey Rivera', email: 'casey.rivera@example.invalid', password: 'Daymark-other-fixture-123' }, true);
@@ -260,19 +277,19 @@ export async function firstUseJourney({ browser, origin, database, auth, provide
     assert.equal((await outsider.request.post(origin + '/api/bookings/' + created.id + '/cancel', { data: { reason: 'Outsider fixture' } })).status(), 404);
     assert.equal((await visitor.request.post(origin + '/api/bookings/' + created.id + '/cancel', { headers: { origin }, data: {} })).status(), 401);
 
-    await activate(guest, guest.getByRole('button', { name: 'Cancel booking', exact: true }));
-    await activate(guest, guest.getByRole('button', { name: 'Confirm cancellation' }));
-    await expect(guest.getByText('Status: Cancelled')).toBeVisible();
+    await activate(guest, guest.getByRole('button', { name: 'Cancel meeting', exact: true }));
+    await activate(guest, guest.getByRole('alertdialog', { name: 'Cancel this meeting?', exact: true }).getByRole('button', { name: 'Cancel meeting', exact: true }));
+    await expect(guest.getByText('Cancelled', { exact: true })).toBeVisible();
     await show(guest, 'invitee-cancelled');
     await expect.poll(() => bookingMail().length).toBe(2);
     await expect.poll(() => provider.state.schedules.size).toBe(0);
     await restart();
     await guest.goto(receipt);
-    await expect(guest.getByText('Status: Cancelled')).toBeVisible();
+    await expect(guest.getByText('Cancelled', { exact: true })).toBeVisible();
     await capture(guest, 'first-use-guest-reopened');
     await show(guest, 'receipt-reopened');
     await page.reload();
-    await expect(page.getByText('Status Cancelled', { exact: true })).toBeVisible();
+    await expect(page.getByRole('main').getByText('Cancelled', { exact: true })).toBeVisible();
     await capture(page, 'first-use-owner-reopened');
     await show(page, 'host-reloaded');
     assert.equal((await database.query('SELECT status FROM booking WHERE id=$1', [created.id])).rows[0].status, 'cancelled');

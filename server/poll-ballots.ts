@@ -13,6 +13,7 @@ export async function getPollBallots(pollId: string, executor: Pick<ReturnType<t
       id: pollVote.id,
       name: pollVote.name,
       email: pollVote.email,
+      timezone: pollVote.timezone,
       createdAt: pollVote.createdAt,
     })
     .from(pollVote)
@@ -26,6 +27,7 @@ export async function getPollBallots(pollId: string, executor: Pick<ReturnType<t
       id: ballotWindow.id,
       name: ballotWindow.name,
       email: ballotWindow.email,
+      timezone: ballotWindow.timezone,
       position: sql<number>`row_number() over (order by ${ballotWindow.email})`.mapWith(Number),
     })
     .from(ballotWindow)

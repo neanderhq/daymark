@@ -1,64 +1,22 @@
-import { WorkspaceHeader } from "@/app/components/workspace-header";
-import Link from "next/link";
-import { headers } from "next/headers";
 import { redirect } from "next/navigation";
-import { eq } from "drizzle-orm";
 
 import { PollDetail } from "../../../components/forms/poll-detail";
-import { PageHeader } from "../../../components/ui";
-import { getAuth } from "../../../../server/auth";
-import { getDb } from "../../../../server/db";
+import { WorkspaceHeader } from "../../../components/workspace-header";
+import { requireHost } from "../../../../server/host-page";
 import { getHostPoll, getPollResults } from "../../../../server/polls";
-import { user } from "../../../../server/schema";
 
 export const dynamic = "force-dynamic";
+export const metadata = { title: "Poll details" };
 
 export default async function PollDetailPage({ params }: { params: Promise<{ id: string }> }) {
-  const session = await getAuth().api.getSession({ headers: await headers() });
-  if (!session) redirect("/login");
-  const { id } = await params;
-
-  const hostPoll = await getHostPoll(session.user.id, id);
-  const pollResults = await getPollResults(session.user.id, id);
-  if (!hostPoll || !pollResults) redirect("/dashboard/polls");
-
-  const [profile] = await getDb()
-    .select({ timezone: user.timezone })
-    .from(user)
-    .where(eq(user.id, session.user.id))
-    .limit(1);
-  const hostTimezone = profile?.timezone ?? session.user.timezone;
-
-  return (
-    <main className="app-shell">
-      <WorkspaceHeader user={{ name: session.user.name, email: session.user.email }} record={hostPoll.title} />
-      <div className="dashboard-content scheduling-content">
-        <PageHeader eyebrow="Your workspace" title={hostPoll.title} description="Review votes, share the poll, and book the winning time." />
-        <PollDetail
-          timezone={hostTimezone}
-          poll={{
-            ...hostPoll,
-            createdAt: hostPoll.createdAt.toISOString(),
-            updatedAt: hostPoll.updatedAt.toISOString(),
-            options: hostPoll.options.map((option) => ({
-              ...option,
-              startUtc: option.startUtc.toISOString(),
-            })),
-            booking: hostPoll.booking
-              ? {
-                  ...hostPoll.booking,
-                  startUtc: hostPoll.booking.startUtc.toISOString(),
-                  endUtc: hostPoll.booking.endUtc.toISOString(),
-                }
-              : null,
-          }}
-          votesTruncated={pollResults.votesTruncated}
-          results={pollResults.results.map((result) => ({
-            ...result,
-            startUtc: result.startUtc.toISOString(),
-          }))}
-        />
-      </div>
-    </main>
-  );
+  const host = await requireHost(), { id } = await params;
+  const [poll, answers] = await Promise.all([getHostPoll(host.id, id), getPollResults(host.id, id)]);
+  if (!poll || !answers) redirect("/dashboard/polls");
+  const { title, description, durationMinutes, token, showVotes, status, createdAt, booking } = poll;
+  return <>
+    <WorkspaceHeader user={host} record={title} />
+    <PollDetail timezone={host.timezone} origin={new URL(process.env.DAYMARK_APP_URL!).origin} votesTruncated={answers.votesTruncated}
+      poll={{ id, title, description, durationMinutes, token, showVotes, status, createdAt: createdAt.toISOString(), booking: booking && { id: booking.id, startUtc: booking.startUtc.toISOString(), status: booking.status } }}
+      results={answers.results.map(result => ({ ...result, startUtc: result.startUtc.toISOString() }))} />
+  </>;
 }

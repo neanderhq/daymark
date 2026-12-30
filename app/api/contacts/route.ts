@@ -1,12 +1,8 @@
 import { getAuth } from "../../../server/auth";
 import { createContact, invalidContactDetailsMessage, listContacts } from "../../../server/contacts";
-import { hasOnlyKeys, readJsonBody } from "../../../server/scheduling";
+import { hasOnlyKeys, isUniqueViolation, readJsonBody } from "../../../server/scheduling";
 
 const maxSearchLength = 100;
-
-function isUniqueViolation(error: unknown): boolean {
-  return typeof error === "object" && error !== null && "code" in error && error.code === "23505";
-}
 
 export async function GET(request: Request) {
   const session = await getAuth().api.getSession({ headers: request.headers });
@@ -39,7 +35,7 @@ export async function POST(request: Request) {
     if (!result.ok) return Response.json({ error: result.error }, { status: 400 });
     return Response.json(result.value, { status: 201 });
   } catch (error) {
-    if (isUniqueViolation(error)) return Response.json({ error: "A contact with this email already exists." }, { status: 409 });
-    return Response.json({ error: "Unable to add this contact." }, { status: 500 });
+    if (isUniqueViolation(error)) return Response.json({ error: "You already have a contact with this email address.", field: "email" }, { status: 409 });
+    return Response.json({ error: "The contact could not be added. Try again." }, { status: 500 });
   }
 }

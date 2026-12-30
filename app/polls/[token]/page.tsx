@@ -8,3 +8,5 @@ export default async function PublicPollPage({ params }: { params: Promise<{ tok
 
   return <PublicPoll token={token} />;
 }
+
+export const metadata = { title: "Vote on a time" };

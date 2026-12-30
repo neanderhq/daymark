@@ -1,3 +1,5 @@
+import { trustedClientSource } from "../../../../../server/client-source";
+import { bookingEmailConfigured } from "../../../../../server/booking-email";
 import { calendarErrorResponse } from "../../../../../server/google-calendar";
 import {
   BookingLinkAlreadyUsedError,
@@ -45,6 +47,8 @@ export async function GET(_request: Request, context: RouteContext) {
     const questions = link.kind === "event_type" ? await getQuestions(link.hostId) : [];
     const rules = await getAvailabilityRules(link.hostId);
     return Response.json({
+      requiresCode: link.kind === "event_type" && link.requireEmailCode,
+      canSendEmail: bookingEmailConfigured(),
       kind: link.kind,
       bookingHorizonDays: rules.bookingHorizonDays,
       host: { name: link.hostName, timezone: link.hostTimezone, username: link.username },
@@ -64,7 +68,7 @@ export async function GET(_request: Request, context: RouteContext) {
       ...(link.kind === "one_off" ? { proposedStarts: link.proposedStarts.map((start) => start.toISOString()) } : {}),
     });
   } catch (error) {
-    return unavailableResponse(error) ?? Response.json({ error: "Unable to load this booking link." }, { status: 500 });
+    return unavailableResponse(error) ?? Response.json({ error: "This link could not be opened. Try again." }, { status: 500 });
   }
 }
 
@@ -76,7 +80,7 @@ export async function POST(request: Request, context: RouteContext) {
 
   const body = await readPublicJsonBody(request, publicJsonLimits.booking);
   if (body instanceof Response) return body;
-  const allowedKeys = ["name", "email", "timezone", "startUtc", "answers", "verificationCode"];
+  const allowedKeys = ["name", "email", "timezone", "startUtc", "answers", "verificationCode", "resendCode"];
   if (!body || !hasOnlyKeys(body, allowedKeys)) {
     return Response.json({ error: invalidBookingDetailsMessage }, { status: 400 });
   }
@@ -110,7 +114,7 @@ export async function POST(request: Request, context: RouteContext) {
       inviteeEmail: validated.value.inviteeEmail,
       inviteeTimezone,
       answers: validated.value.answers,
-    }, body.verificationCode);
+    }, { verificationCode: body.verificationCode, resendCode: body.resendCode === true, sender: trustedClientSource(request.headers) });
   } catch (error) {
     const calendarUnavailable = calendarErrorResponse(error);
     if (calendarUnavailable) return calendarUnavailable;
@@ -118,6 +122,6 @@ export async function POST(request: Request, context: RouteContext) {
     if (unavailable) return unavailable;
     if (error instanceof SlotTakenError) return Response.json({ error: slotTakenMessage }, { status: 409 });
     if (error instanceof StaleBookingDetailsError) return Response.json({ error: error.message }, { status: 409 });
-    return Response.json({ error: "Unable to create this booking." }, { status: 500 });
+    return Response.json({ error: "The meeting could not be booked. Try again." }, { status: 500 });
   }
 }

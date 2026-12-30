@@ -1,171 +1,82 @@
-import { sections } from "../components/workspace-routes";
-import { WorkspaceHeader } from "@/app/components/workspace-header";
 import Link from "next/link";
-import { headers } from "next/headers";
-import { redirect } from "next/navigation";
-import { and, asc, count, eq, gte } from "drizzle-orm";
+import { and, asc, count, desc, eq, exists, gt, inArray, sql } from "drizzle-orm";
+import { CalendarCheck, CircleAlert, type LucideIcon, CalendarX, Clock, ChartColumn, Mail, Link2 } from "lucide-react";
 
+import { Button } from "../../components/ui/button";
+import { PageHeading, PanelHeading } from "../components/app-shell";
 import { CopyButton } from "../components/copy-button";
-import { Card, EmptyState, PageHeader } from "../components/ui";
-import { Button as FoundationButton } from "../../components/ui/button";
-import { ArrowUpRight, CalendarDays, Link2 } from "lucide-react";
-import { getAuth } from "../../server/auth";
+import { InitialsAvatar } from "../components/initials-avatar";
+import { EmptyState } from "../components/ui";
+import { WorkspaceHeader } from "../components/workspace-header";
+import { bookingEmailConfigured } from "../../server/booking-email";
+import { countBookings, listBookings } from "../../server/booking-records";
 import { getDb } from "../../server/db";
+import { googleCalendarStatus } from "../../server/google-calendar";
+import { requireHost } from "../../server/host-page";
 import { ensureSchedulingDefaults } from "../../server/scheduling";
-import { availabilityRange, booking, bookingLink, contact, eventType, poll, user } from "../../server/schema";
-import { formatInstant } from "../../server/timezone";
+import { availabilityRange, booking, bookingEmail, eventType, poll, pollVote } from "../../server/schema";
+import { formatSpan, zoneName } from "../../server/timezone";
 
 export const dynamic = "force-dynamic";
+export const metadata = { title: "Home" };
 
-const shortWeekdays = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+type Task = { icon: LucideIcon; title: string; text: string; href: string; action: string };
 
-function formatMinute(minute: number) {
-  const hours = Math.floor(minute / 60);
-  const minutes = minute % 60;
-  return `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}`;
-}
+export default async function HomePage() {
+  const host = await requireHost();
+  await ensureSchedulingDefaults(host.id);
+  const db = getDb(), origin = new URL(process.env.DAYMARK_APP_URL!).origin;
+  const [next, upcoming, events, [hours], polls, failed, calendar] = await Promise.all([
+    listBookings(host.id, { view: "upcoming" }, 5),
+    countBookings(host.id, { view: "upcoming" }),
+    db.select({ id: eventType.id, name: eventType.name, slug: eventType.slug, durationMinutes: eventType.durationMinutes, active: eventType.active, requireEmailCode: eventType.requireEmailCode })
+      .from(eventType).where(eq(eventType.userId, host.id)).orderBy(desc(eventType.isDefault), asc(eventType.createdAt)),
+    db.select({ total: count() }).from(availabilityRange).where(eq(availabilityRange.userId, host.id)),
+    db.select({ id: poll.id, title: poll.title, votes: db.$count(pollVote, eq(pollVote.pollId, poll.id)) }).from(poll)
+      .where(and(eq(poll.hostId, host.id), eq(poll.status, "open"), exists(db.select({ id: pollVote.id }).from(pollVote).where(eq(pollVote.pollId, poll.id))))).orderBy(desc(poll.createdAt)).limit(3),
+    db.selectDistinct({ id: booking.id, name: booking.inviteeName }).from(booking).innerJoin(bookingEmail, and(eq(bookingEmail.bookingId, booking.id), eq(bookingEmail.revision, sql`(select max(latest.revision) from booking_email latest where latest.booking_id = ${booking.id})`)))
+      .where(and(eq(booking.hostId, host.id), eq(booking.status, "active"), gt(booking.startUtc, new Date()), inArray(bookingEmail.status, ["failed", "unknown"]))).limit(3),
+    googleCalendarStatus(host.id),
+  ]);
+  const active = events.filter(event => event.active);
+  const tasks: Task[] = [];
+  if (!bookingEmailConfigured()) {
+    for (const event of active) if (event.requireEmailCode) tasks.push({ icon: Mail, title: `Guests can’t book ${event.name}`, text: "It asks for an email code, and this app can’t send emails.", href: `/dashboard/event-type?page=${event.id}`, action: "Open event type" });
+    tasks.push({ icon: Mail, title: "This app can’t send emails yet", text: "Guests can book, but nobody gets an email about it.", href: "/settings/email", action: "See why" });
+  }
+  if (calendar.reconnect) tasks.push({ icon: CalendarX, title: "Google Calendar is disconnected", text: "Nobody can book until it works again.", href: "/settings/calendar", action: "Reconnect" });
+  if (!host.username) tasks.push({ icon: Link2, title: "Choose your name in the link", text: "Your booking pages need it before you can share them.", href: "/settings/profile", action: "Choose name" });
+  if (!hours.total) tasks.push({ icon: Clock, title: "You have no open hours", text: "Guests see no free time.", href: "/dashboard/availability", action: "Set hours" });
+  for (const item of failed) tasks.push({ icon: CircleAlert, title: `An email about ${item.name} may not have arrived`, text: "The meeting is still booked. Tell them yourself.", href: `/dashboard/bookings/${item.id}`, action: "Open meeting" });
+  for (const item of polls) tasks.push({ icon: ChartColumn, title: `${item.votes} ${item.votes === 1 ? "vote" : "votes"} for ${item.title}`, text: "Pick a time and book it.", href: `/dashboard/polls/${item.id}`, action: "See votes" });
 
-export default async function DashboardPage() {
-  const session = await getAuth().api.getSession({ headers: await headers() });
-  if (!session) redirect("/login");
-
-  await ensureSchedulingDefaults(session.user.id);
-  const now = new Date();
-  const [event] = await getDb()
-    .select({ name: eventType.name, durationMinutes: eventType.durationMinutes, active: eventType.active, slug: eventType.slug })
-    .from(eventType)
-    .where(and(eq(eventType.userId, session.user.id), eq(eventType.isDefault, true)))
-    .limit(1);
-  const ranges = await getDb()
-    .select({ weekday: availabilityRange.weekday, startMinute: availabilityRange.startMinute, endMinute: availabilityRange.endMinute })
-    .from(availabilityRange)
-    .where(eq(availabilityRange.userId, session.user.id))
-    .orderBy(asc(availabilityRange.weekday), asc(availabilityRange.startMinute));
-  const [profile] = await getDb()
-    .select({ timezone: user.timezone, username: user.username })
-    .from(user)
-    .where(eq(user.id, session.user.id))
-    .limit(1);
-  const [bookingCount] = await getDb()
-    .select({ upcoming: count(booking.id) })
-    .from(booking)
-    .where(
-      and(
-        eq(booking.hostId, session.user.id),
-        eq(booking.status, "active"),
-        gte(booking.endUtc, now),
-      ),
-    );
-  const [contactCount] = await getDb().select({ count: count(contact.id) }).from(contact).where(eq(contact.hostId, session.user.id));
-  const [linkCount] = await getDb().select({ count: count(bookingLink.id) }).from(bookingLink).where(and(eq(bookingLink.hostId, session.user.id), eq(bookingLink.status, "active")));
-  const [pollCount] = await getDb()
-    .select({ count: count(poll.id) })
-    .from(poll)
-    .where(eq(poll.hostId, session.user.id));
-  const [nextBooking] = await getDb()
-    .select({ inviteeName: booking.inviteeName, startUtc: booking.startUtc })
-    .from(booking)
-    .where(
-      and(
-        eq(booking.hostId, session.user.id),
-        eq(booking.status, "active"),
-        gte(booking.endUtc, now),
-      ),
-    )
-    .orderBy(asc(booking.startUtc))
-    .limit(1);
-  const hostTimezone = profile?.timezone ?? session.user.timezone;
-  const [anyBooking] = await getDb().select({ id: booking.id }).from(booking).where(eq(booking.hostId, session.user.id)).limit(1);
-  const publicPath = event?.active && profile?.username && ranges.length > 0 ? `/${profile.username}/${event.slug}` : null;
-
-  return (
-    <main className="app-shell">
-      <WorkspaceHeader user={{ name: session.user.name, email: session.user.email }} />
-      <div className="dashboard-content">
-        <PageHeader eyebrow="Your workspace" title={`Hello, ${session.user.name.split(" ")[0]}.`} description="Everything you need for the conversations ahead, all in one place." />
-        {!anyBooking && (
-          <section aria-labelledby="first-booking-title">
-            <Card className="first-booking-card">
-              <h2 id="first-booking-title">Set up your first booking</h2>
-              <ol className="first-booking-steps">
-                <li>
-                  <CalendarDays aria-hidden="true" />
-                  <div>
-                    <h3>Review your weekly hours</h3>
-                    <p>Check when invitees can book in {hostTimezone}.</p>
-                    <Link className="text-link" href="/dashboard/availability">Edit weekly hours</Link>
-                  </div>
-                </li>
-                <li>
-                  <Link2 aria-hidden="true" />
-                  <div>
-                    <h3>{publicPath ? "Share your booking link" : "Activate your booking page"}</h3>
-                    {publicPath ? (
-                      <div className="first-booking-share">
-                        <FoundationButton asChild variant="link" className="h-auto min-h-11 px-0 text-sm">
-                          <Link href={publicPath}>Open booking page <ArrowUpRight aria-hidden="true" /></Link>
-                        </FoundationButton>
-                        <CopyButton value={new URL(publicPath, process.env.DAYMARK_APP_URL).href} label="Copy booking link" />
-                      </div>
-                    ) : (
-                      <>
-                        <p>Set the meeting details, then make the page active when you’re ready to share it.</p>
-                        <Link className="text-link" href="/dashboard/event-type">Edit first booking page</Link>
-                      </>
-                    )}
-                  </div>
-                </li>
-              </ol>
-            </Card>
-          </section>
-        )}
-        <div className="section-grid">
-          {sections.map((section) => (
-            <Card className="dashboard-card" key={section.title}>
-              <div className="card-heading"><h2>{section.title}</h2></div>
-              {section.title === "Event type" ? (
-                event ? (
-                  <div className="dashboard-summary">
-                    <h3>{event.name}</h3>
-                    <p>{event.durationMinutes} minutes</p>
-                    <p>{event.active ? "Active" : "Inactive"}</p>
-                  </div>
-                ) : (
-                  <EmptyState title="Nothing here yet" description={section.description} />
-                )
-              ) : section.title === "Availability" ? (
-                ranges.length > 0 ? (
-                  <div className="dashboard-summary">
-                    <h3>{new Set(ranges.map((range) => range.weekday)).size} days with hours</h3>
-                    <p>{ranges.map((range) => `${shortWeekdays[range.weekday]} ${formatMinute(range.startMinute)}–${formatMinute(range.endMinute)}`).join(", ")} ({hostTimezone})</p>
-                  </div>
-                ) : (
-                  <EmptyState title="Nothing here yet" description={section.description} />
-                )
-              ) : section.title === "Bookings" ? (
-                nextBooking ? (
-                  <div className="dashboard-summary"><h3>{bookingCount.upcoming} upcoming</h3><p>Next: {nextBooking.inviteeName}, {formatInstant(nextBooking.startUtc, hostTimezone)}</p></div>
-                ) : (
-                  <EmptyState title="No bookings yet" description="When invitees book a time, it will show up here." />
-                )
-              ) : section.title === "Contacts" ? (
-                contactCount.count > 0 ? <div className="dashboard-summary"><h3>{contactCount.count} {contactCount.count === 1 ? "contact" : "contacts"}</h3><p>People and their meeting history, in one place.</p></div> : <EmptyState title="No contacts yet" description={section.description} />
-              ) : section.title === "Links" ? (
-                linkCount.count > 0 ? <div className="dashboard-summary"><h3>{linkCount.count} active {linkCount.count === 1 ? "link" : "links"}</h3><p>Ready to share with your invitees.</p></div> : <EmptyState title="No links yet" description={section.description} />
-              ) : section.title === "Polls" ? (
-                pollCount.count > 0 ? (
-                  <div className="dashboard-summary"><h3>{pollCount.count} {pollCount.count === 1 ? "poll" : "polls"}</h3><p>Review proposed times and invitee votes.</p></div>
-                ) : (
-                  <EmptyState title="Nothing here yet" description={section.description} />
-                )
-              ) : (
-                <EmptyState title="Nothing here yet" description={section.description} />
-              )}
-              {section.href && <Link className="card-link text-link" href={section.href}>Open {section.title.toLowerCase()} →</Link>}
-            </Card>
-          ))}
-        </div>
-      </div>
-    </main>
-  );
+  return <>
+    <WorkspaceHeader user={host} />
+    <PageHeading title={`Hello, ${host.name.split(" ")[0]}`} description={`Times are in ${zoneName(host.timezone)}.`} />
+    <div data-stack="">
+      {tasks.length > 0 && <section data-panel="" aria-labelledby="attention-title">
+        <PanelHeading id="attention-title" title="Needs attention" />
+        <ul data-panel-list="">{tasks.map(({ icon: Icon, title, text, href, action }) => <li key={title + href}>
+          <span data-row-icon=""><Icon aria-hidden /></span><div data-grow=""><strong>{title}</strong><span>{text}</span></div>
+          <Button asChild variant="outline" data-action="secondary"><Link href={href} aria-label={`${action}: ${title}`}>{action}</Link></Button>
+        </li>)}</ul>
+      </section>}
+      <section data-panel="" aria-labelledby="next-title">
+        <PanelHeading id="next-title" title="Next meetings">{upcoming > next.length && <Link data-link="" href="/dashboard/bookings">See all {upcoming}</Link>}</PanelHeading>
+        {next.length ? <ul data-panel-list="">{next.map(item => <li key={item.id} data-pressable="">
+          <InitialsAvatar id={item.guest.email} name={item.guest.name} size="small" />
+          <div data-grow=""><Link data-row-open="" href={`/dashboard/bookings?booking=${item.id}`}>{item.guest.name}</Link><span>{item.title}</span></div>
+          <time dateTime={item.start}>{formatSpan(new Date(item.start), new Date(item.end), host.timezone)}</time>
+        </li>)}</ul> : <EmptyState icon={<CalendarCheck aria-hidden="true" />} title="No upcoming meetings" description="Send somebody one of your links. The meeting shows up here once they book." />}
+      </section>
+      <section data-panel="" aria-labelledby="links-title">
+        <PanelHeading id="links-title" title="Your booking links" description="Send one of them to a guest." />
+        {host.username && active.length ? <ul data-panel-list="">{active.slice(0, 5).map(event => { const path = `/${host.username}/${event.slug}`; return <li key={event.id}>
+          <div data-grow=""><strong>{event.name}</strong><span>{event.durationMinutes} minutes · <Link data-link="" href={path}>{origin.replace(/^https?:\/\//, "") + path}</Link></span></div>
+          <CopyButton value={origin + path} name={event.name} />
+        </li>; })}</ul> : <EmptyState icon={<Link2 aria-hidden="true" />} title={host.username ? "Nothing is open for booking" : "No links to share yet"} description={host.username ? "Turn an event type on to share its link." : "Choose your name in the link first."}>
+          <Link data-link="" href={host.username ? "/dashboard/event-type" : "/settings/profile"}>{host.username ? "Open event types" : "Open your profile"}</Link></EmptyState>}
+      </section>
+    </div>
+  </>;
 }

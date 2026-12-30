@@ -1,7 +1,7 @@
 "use client";
 
 import { getApps, initializeApp } from "firebase/app";
-import { createUserWithEmailAndPassword, getAuth, inMemoryPersistence, sendEmailVerification, setPersistence, signInWithEmailAndPassword, signOut, updateProfile } from "firebase/auth";
+import { createUserWithEmailAndPassword, getAuth, inMemoryPersistence, sendEmailVerification, setPersistence, signInWithEmailAndPassword, signOut, updatePassword, updateProfile, type Auth } from "firebase/auth";
 
 type Credentials = { email: string; password: string; name?: string; timezone?: string; deviceRecoveryId?: string };
 type AuthResult = { error: { message: string; code?: string; replacementCount?: number; deviceRecoveryId?: string } | null; notice?: string };
@@ -35,20 +35,63 @@ function confirmedReplacement(uid: string, replacement?: string | null) {
   }
 }
 
+const workspaceKey = "daymark.new-workspace";
+
+/** The account only exists here after the first sign-in, so this browser keeps the name until then.
+ *  Someone who signs in elsewhere starts with "My workspace" and can rename it. */
+export function rememberWorkspace(email: string, name: string) {
+  try { window.localStorage.setItem(workspaceKey, JSON.stringify({ email, name })); } catch { /* The name can be set later. */ }
+}
+
+function newWorkspace(email: string): string | undefined {
+  try {
+    const saved = JSON.parse(window.localStorage.getItem(workspaceKey) ?? "null") as { email: string; name: string } | null;
+    return saved?.email === email ? saved.name : undefined;
+  } catch { return undefined; }
+}
+
+async function openAuth(): Promise<Auth | null> {
+  const response = await fetch("/api/auth/managed", { cache: "no-store" });
+  if (!response.ok) return null;
+  const config = await response.json();
+  const app = getApps().find(app => app.name === "daymark") ?? initializeApp(config, "daymark");
+  const auth = getAuth(app); auth.tenantId = config.tenantId;
+  await setPersistence(auth, inMemoryPersistence);
+  if (config.emulatorUrl) {
+    const { connectAuthEmulator } = await import("firebase/auth");
+    if (!auth.emulatorConfig) connectAuthEmulator(auth, config.emulatorUrl, { disableWarnings: true });
+  }
+  return auth;
+}
+
+async function changePassword({ email, current, next }: { email: string; current: string; next: string }): Promise<AuthResult> {
+  let changed = false;
+  try {
+    const auth = await openAuth();
+    if (!auth) return { error: { message: "Your password can’t be changed right now. Try again shortly." } };
+    const signed = await signInWithEmailAndPassword(auth, email, current);
+    try { await updatePassword(signed.user, next); changed = true; }
+    finally { await signOut(auth); }
+  } catch (error) {
+    const code = (error as { code?: string }).code ?? "";
+    if (changed) return { error: { code: "SIGN_IN_AGAIN", message: "Your password is changed. Sign in again with the new one." } };
+    return { error: { code, message: ["auth/invalid-credential", "auth/wrong-password"].includes(code)
+      ? "That is not your current password."
+      : code === "auth/weak-password" || code === "auth/password-does-not-meet-requirements" ? "Choose a stronger password."
+        : code === "auth/too-many-requests" ? "Too many tries. Wait a few minutes, then try again."
+          : "Your password could not be changed. Try again shortly." } };
+  }
+  // A new password ends every earlier session, this one included.
+  const renewed = await authenticate({ email, password: next }, "login");
+  return renewed.error ? { error: { code: "SIGN_IN_AGAIN", message: "Your password is changed. Sign in again with the new one." } } : { error: null };
+}
+
 async function authenticate(input: Credentials, action: "signup" | "login" | "resend"): Promise<AuthResult> {
   const create = action === "signup";
   try {
     const browserId = action === "login" ? await sessionBrowserId() : undefined;
-    const response = await fetch("/api/auth/managed", { cache: "no-store" });
-    if (!response.ok) return { error: { message: "Sign-in is still being prepared. Try again shortly." } };
-    const config = await response.json();
-    const app = getApps().find(app => app.name === "daymark") ?? initializeApp(config, "daymark");
-    const auth = getAuth(app); auth.tenantId = config.tenantId;
-    await setPersistence(auth, inMemoryPersistence);
-    if (config.emulatorUrl) {
-      const { connectAuthEmulator } = await import("firebase/auth");
-      if (!auth.emulatorConfig) connectAuthEmulator(auth, config.emulatorUrl, { disableWarnings: true });
-    }
+    const auth = await openAuth();
+    if (!auth) return { error: { message: "Sign-in is still being prepared. Try again shortly." } };
     const delayCookie = window.location.protocol === "https:" ? "__Host-daymark.signout-delay" : "daymark.signout-delay";
     // Firebase authentication timestamps only have whole-second precision.
     if (document.cookie.split("; ").includes(delayCookie + "=1")) {
@@ -58,20 +101,21 @@ async function authenticate(input: Credentials, action: "signup" | "login" | "re
     try {
       if (action !== "login") {
         if (create && input.name) await updateProfile(signed.user, { displayName: input.name });
-        if (signed.user.emailVerified) return { error: null, notice: "Your email address is verified. You can log in." };
+        if (signed.user.emailVerified) return { error: null, notice: "Your email address is verified. You can sign in." };
         await sendEmailVerification(signed.user);
-        return { error: null, notice: "Check your email for a verification link, then log in." };
+        return { error: null, notice: "Check your email for a verification link, then sign in." };
       }
       const uid = signed.user.uid;
       if (input.deviceRecoveryId) confirmedReplacement(uid, input.deviceRecoveryId);
       const recoveryId = input.deviceRecoveryId ?? confirmedReplacement(uid);
       const result = await fetch("/api/auth/managed", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ idToken: await signed.user.getIdToken(), name: input.name, deviceRecoveryId: recoveryId, browserId,
+        body: JSON.stringify({ idToken: await signed.user.getIdToken(), name: input.name, workspace: newWorkspace(input.email), deviceRecoveryId: recoveryId, browserId,
           timezone: input.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? "UTC" }),
       });
       if (result.ok) {
         confirmedReplacement(uid, null);
+        if (newWorkspace(input.email)) window.localStorage.removeItem(workspaceKey);
         return { error: null };
       }
       const { error: message, code, replacementCount, deviceRecoveryId } = await result.json();
@@ -80,7 +124,7 @@ async function authenticate(input: Credentials, action: "signup" | "login" | "re
       }
       return { error: { message, code, replacementCount, deviceRecoveryId } };
     } catch (error) {
-      if (create) return { error: { message: "Your account was created. Use the login page to request a verification email." } };
+      if (create) return { error: { message: "Your account was created. Use the sign-in page to request a verification email." } };
       throw error;
     } finally { await signOut(auth); }
   } catch (error) {
@@ -98,6 +142,7 @@ export const authClient = {
   signUp: { email: (input: Credentials) => authenticate(input, "signup") },
   signIn: { email: (input: Credentials) => authenticate(input, "login") },
   resendVerification: (input: Credentials) => authenticate(input, "resend"),
+  changePassword,
   signOut: async () => {
     const response = await fetch("/api/auth/managed", { method: "DELETE" });
     if (!response.ok) throw new Error("Sign-out could not complete. Try again.");

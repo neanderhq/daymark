@@ -3,15 +3,10 @@ import {
   BookingNotAvailableError,
   BookingNotFoundError,
   OneOffBookingCannotRescheduleError,
+  TooManyMovesError,
   SlotTakenError,
   StaleBookingDetailsError,
 } from "../../../server/bookings";
-
-const bookingIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-export function isBookingId(value: string): boolean {
-  return bookingIdPattern.test(value);
-}
 
 export function parseUtcStart(value: unknown): Date | null {
   if (typeof value !== "string") return null;
@@ -31,11 +26,11 @@ export function bookingActionErrorResponse(error: unknown) {
   if (error instanceof BookingNotAvailableError) {
     return Response.json({ error: "This booking can no longer be changed." }, { status: 409 });
   }
-  if (error instanceof OneOffBookingCannotRescheduleError) {
+  if (error instanceof OneOffBookingCannotRescheduleError || error instanceof TooManyMovesError) {
     return Response.json({ error: error.message }, { status: 409 });
   }
   if (error instanceof StaleBookingDetailsError) {
     return Response.json({ error: "Choose an available time in the future." }, { status: 409 });
   }
-  return Response.json({ error: "Unable to update this booking." }, { status: 500 });
+  return Response.json({ error: "We couldn’t change this booking. Try again." }, { status: 500 });
 }

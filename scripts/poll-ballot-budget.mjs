@@ -117,8 +117,13 @@ export async function checkPollBallotBudget({ db, owner, anonymous, dateAt, meas
   assert.equal((await db.query('SELECT id FROM poll_vote WHERE poll_id=$1', [poll.id])).rowCount, cap);
   const [winner, winnerCode] = candidates[responses.findIndex(response => response.status() === 201)];
   assert.equal((await vote(winner, winnerCode)).status(), 403, 'A used proof cannot be replayed');
-  assert.equal((await vote(usedAddress, await codeFor(poll, usedAddress))).status(), 409,
-    'Only a verified duplicate keeps the normal duplicate response');
+  await json(await anonymous.post(`/api/public/polls/${poll.token}/vote`, { data: {
+    name: 'Voter 1', email: usedAddress, code: await codeFor(poll, usedAddress), optionIds: [poll.options[0].id],
+  } }));
+  const changed = await db.query(`SELECT option_id FROM poll_vote_option JOIN poll_vote ON poll_vote.id=vote_id
+    WHERE poll_vote.poll_id=$1 AND email=$2`, [poll.id, usedAddress]);
+  assert.deepEqual(changed.rows, [{ option_id: poll.options[0].id }], 'A verified voter replaces their own earlier choice');
+  assert.equal((await db.query('SELECT id FROM poll_vote WHERE poll_id=$1', [poll.id])).rowCount, cap, 'Changing a vote adds no ballot');
   await checkResultsAndBooking(poll, false);
 
   // Give the planner realistic statistics and enough rows to distinguish

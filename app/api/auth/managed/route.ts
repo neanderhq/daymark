@@ -5,7 +5,7 @@ import { and, count, desc, eq, gt, gte, inArray, like, lt, lte, ne, notInArray, 
 import { authConfiguration, sessionCookie, sessionCookieName, sessionId, tenantAuth } from "../../../../server/auth";
 import { getDb, type DbTransaction } from "../../../../server/db";
 import { session as sessions, user, verification } from "../../../../server/auth-schema";
-import { normalizeUserName } from "../../../../server/profile-validation";
+import { normalizeUserName, normalizeWorkspaceName } from "../../../../server/profile-validation";
 import { claimAvailableUsername, claimUsername, UsernameTakenError } from "../../../../server/public-usernames";
 import { isIanaTimezone } from "../../../../server/timezone";
 
@@ -330,6 +330,7 @@ export async function POST(request: Request) {
         await transaction.insert(user).values({
           id: identity.uid, name, email: email.toLowerCase(),
           emailVerified: true, timezone: input.timezone, username,
+          workspaceName: normalizeWorkspaceName(input.workspace) ?? undefined,
         }).onConflictDoNothing({ target: user.id });
       }
       const nonce = randomBytes(32).toString("base64url");
@@ -394,7 +395,7 @@ export async function POST(request: Request) {
     if (!session) return Response.json({ error: "Too many recent sign-ins. Try again shortly." }, { status: 429 });
     if (session.kind === "signed-out") return Response.json({ error: "This device signed out. Sign in again." }, { status: 401 });
     if (session.kind === "stale-exchange") return Response.json(deviceId
-      ? { code: "DEVICE_RECOVERY_UNUSABLE", error: "This device confirmation expired. Log in again." }
+      ? { code: "DEVICE_RECOVERY_UNUSABLE", error: "This device confirmation expired. Sign in again." }
       : { error: "This sign-in was replaced. Use your current session." },
     { status: 401 });
     if (session.kind === "device-limit") {

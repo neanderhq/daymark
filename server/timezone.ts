@@ -261,23 +261,50 @@ export function zonedWallTimeIntervals(date: string, startMinute: number, endMin
   return createZonedWallCalendar(timezone).intervals(date, startMinute, endMinute);
 }
 
+// Node and browsers disagree about narrow spaces, which would redraw the page after loading.
+const plain = (text: string) => text.replace(/[\u2009\u202f\u00a0]/g, " ");
+const dayAndTime = { weekday: "short", month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" } as const;
+
+/** Date and time only. Say the zone once per page with zoneName, not after every time. */
 export function formatInstant(instant: Date, timezone: string): string {
-  const formatted = new Intl.DateTimeFormat("en-US", {
-    timeZone: timezone,
-    weekday: "short",
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-  }).format(instant);
-  return `${formatted} (${timezone})`;
+  return plain(new Intl.DateTimeFormat("en-US", { ...dayAndTime, timeZone: timezone }).format(instant));
+}
+
+/** "Tue, Jan 5, 2027, 3:00 – 3:30 PM" */
+export function formatSpan(start: Date, end: Date, timezone: string): string {
+  return plain(new Intl.DateTimeFormat("en-US", { ...dayAndTime, timeZone: timezone }).formatRange(start, end));
+}
+
+// Browsers and databases still list some cities under an old name. People look for today's.
+const renamed: Record<string, string> = {
+  Asmera: "Asmara", Calcutta: "Kolkata", Coral_Harbour: "Atikokan", Enderbury: "Kanton", Faeroe: "Faroe", Godthab: "Nuuk",
+  Katmandu: "Kathmandu", Kiev: "Kyiv", Ponape: "Pohnpei", Rangoon: "Yangon", Saigon: "Ho Chi Minh City", Truk: "Chuuk",
+};
+
+/** The city of a zone such as "Asia/Calcutta", as it is called today: "Kolkata". */
+export function zoneCity(timezone: string): string {
+  const city = timezone.split("/").at(-1)!;
+  return (renamed[city] ?? city).replaceAll("_", " ");
+}
+
+/** "Berlin time (GMT+1)" */
+export function zoneName(timezone: string, at = new Date()): string {
+  const offset = new Intl.DateTimeFormat("en-US", { timeZone: timezone, timeZoneName: "shortOffset" })
+    .formatToParts(at).find(part => part.type === "timeZoneName")?.value ?? timezone;
+  if (!timezone.includes("/") || timezone.startsWith("Etc/")) return timezone === "UTC" ? "UTC" : offset;
+  return `${zoneCity(timezone)} time (${offset})`;
+}
+
+/** A calendar day without a time, such as 2027-01-05. */
+export function formatDay(day: string): string {
+  return plain(new Intl.DateTimeFormat("en-US", { weekday: "short", month: "short", day: "numeric", year: "numeric", timeZone: "UTC" }).format(new Date(`${day}T00:00:00Z`)));
+}
+
+/** Minutes after midnight as "9:00 AM". */
+export function formatMinute(minute: number): string {
+  return plain(new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit", timeZone: "UTC" }).format(new Date(minute * minuteMs)));
 }
 
 export function formatTimeInTimezone(instant: Date, timezone: string): string {
-  return new Intl.DateTimeFormat("en-US", {
-    timeZone: timezone,
-    hour: "numeric",
-    minute: "2-digit",
-  }).format(instant);
+  return plain(new Intl.DateTimeFormat("en-US", { timeZone: timezone, hour: "numeric", minute: "2-digit" }).format(instant));
 }

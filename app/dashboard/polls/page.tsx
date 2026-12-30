@@ -1,47 +1,18 @@
-import { WorkspaceHeader } from "@/app/components/workspace-header";
-import Link from "next/link";
-import { headers } from "next/headers";
-import { redirect } from "next/navigation";
-import { eq } from "drizzle-orm";
-
-import { PollsManager } from "../../components/forms/polls-manager";
-import { PageHeader } from "../../components/ui";
-import { getAuth } from "../../../server/auth";
-import { getDb } from "../../../server/db";
+import { Polls } from "../../components/forms/polls";
+import { WorkspaceHeader } from "../../components/workspace-header";
+import { requireHost } from "../../../server/host-page";
 import { listPolls } from "../../../server/polls";
-import { user } from "../../../server/schema";
 
 export const dynamic = "force-dynamic";
+export const metadata = { title: "Polls" };
 
 export default async function PollsPage() {
-  const session = await getAuth().api.getSession({ headers: await headers() });
-  if (!session) redirect("/login");
-
-  const [profile] = await getDb()
-    .select({ timezone: user.timezone })
-    .from(user)
-    .where(eq(user.id, session.user.id))
-    .limit(1);
-  const hostTimezone = profile?.timezone ?? session.user.timezone;
-  const polls = await listPolls(session.user.id);
-
-  return (
-    <main className="app-shell">
-      <WorkspaceHeader user={{ name: session.user.name, email: session.user.email }} />
-      <div className="dashboard-content scheduling-content">
-        <PageHeader eyebrow="Your workspace" title="Polls" description="Propose times, collect votes, book the time that wins." />
-        <PollsManager
-          timezone={hostTimezone}
-          initialPolls={polls.map((poll) => ({
-            id: poll.id,
-            title: poll.title,
-            status: poll.status,
-            optionCount: poll.optionCount,
-            createdAt: poll.createdAt.toISOString(),
-            updatedAt: poll.updatedAt.toISOString(),
-          }))}
-        />
-      </div>
-    </main>
-  );
+  const host = await requireHost();
+  const polls = await listPolls(host.id);
+  return <>
+    <WorkspaceHeader user={host} />
+    <Polls timezone={host.timezone} origin={new URL(process.env.DAYMARK_APP_URL!).origin} polls={polls.map(({ id, token, title, durationMinutes, status, optionCount, voteCount, createdAt }) => ({
+      id, token, title, durationMinutes, status, times: optionCount, votes: voteCount, createdAt: createdAt.toISOString(),
+    }))} />
+  </>;
 }

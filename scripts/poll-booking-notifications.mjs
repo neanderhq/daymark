@@ -58,6 +58,9 @@ export async function checkPollBookingNotifications({ db, owner, otherOwner, ano
     }
   }
 
+  // Earlier poll meetings emailed people the host added, so start with an unused allowance.
+  await db.query('DELETE FROM booking_notification_reservation');
+
   // Separate hosts share one destination allowance, including case variants.
   const crossHost = await Promise.all([
     create(owner, 20, mailbox), create(otherOwner, 21, mailbox.toUpperCase()),
@@ -115,7 +118,7 @@ export async function checkPollBookingNotifications({ db, owner, otherOwner, ano
   }
 
   const { rowCount } = await db.query(
-    "UPDATE booking_email SET next_attempt_at=now() WHERE booking_id=$1 AND status='pending'", [throttled.id],
+    "UPDATE booking_email SET next_attempt_at=now() WHERE booking_id=$1 AND status='pending' AND audience='guest'", [throttled.id],
   );
   assert.equal(rowCount, 1, 'The fictional throttle leaves an eligible outbox retry');
   await checked(await throttled.host.post('/api/settings/booking-emails'), 200);
@@ -163,7 +166,7 @@ export async function checkPollBookingNotifications({ db, owner, otherOwner, ano
 
   // The confirmation has aged out, while the installed future reminder still holds a unit.
   const { rows: [confirmation] } = await db.query(
-    'SELECT id FROM booking_email WHERE booking_id=$1 AND revision=0', [afterWindow.id],
+    'SELECT id FROM booking_email WHERE booking_id=$1 AND revision=0 AND audience=\'guest\'', [afterWindow.id],
   );
   await db.query("UPDATE booking_notification_reservation SET expires_at=now() - interval '1 second' WHERE id=$1", [confirmation.id]);
   const replacement = new Date(dateAt(33, 10));

@@ -5,7 +5,7 @@ import { join } from 'node:path';
 
 function codeFromMail({ subject, text }) {
   if (subject !== 'Verify your email for Neander Meeting Booking') return undefined;
-  const code = text.match(/^Neander Meeting Booking booking code: ([A-Za-z0-9_-]{16})$/m)?.[1];
+  const code = text.match(/^Neander Meeting Booking booking code: (\d{6})$/m)?.[1];
   assert.ok(code, 'Expected a code in the fixture verification email');
   return code;
 }
@@ -42,11 +42,4 @@ export async function requestBookingProof(post, details, readCode) {
 export async function bookWithProof(post, details, readCode) {
   const { response, verified } = await requestBookingProof(post, details, readCode);
   return verified ? post(verified) : response;
-}
-
-export async function enterBookingCode(page, readCode, email) {
-  const code = page.getByLabel('Email code', { exact: true });
-  await code.waitFor();
-  await code.fill(await readCode(email));
-  await page.getByRole('button', { name: 'Book meeting', exact: true }).click();
 }

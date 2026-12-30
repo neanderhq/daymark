@@ -1,11 +1,9 @@
 "use client";
-import { LoaderCircle } from "lucide-react";
-
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { authClient } from "../auth-client";
-import { Button, ErrorField, Input } from "../ui";
+import { authClient, rememberWorkspace } from "../auth-client";
+import { AuthFrame, AuthMessage, PasswordField } from "../auth-frame";
 
 function useClientReady() {
   const [ready, setReady] = useState(false);
@@ -39,6 +37,7 @@ export function SignupForm() {
         setError(result.error.message?.toLowerCase().includes("already exists") ? "An account already uses that email address." : result.error.message || "We couldn’t create your account. Please try again.");
         return;
       }
+      rememberWorkspace(String(values.get("email")).trim().toLowerCase(), String(values.get("workspace")).trim());
       setNotice(result.notice ?? "");
     } catch {
       setError("We couldn’t create your account. Check your connection and try again.");
@@ -48,16 +47,19 @@ export function SignupForm() {
   }
 
   return (
-    <form className="form-stack" method="post" onSubmit={submit}>
-      {notice ? <p role="status">{notice}</p> : <>
-        <Input name="name" label="Your name" autoComplete="name" maxLength={80} required />
-        <Input name="email" label="Email address" type="email" autoComplete="email" maxLength={254} required />
-        <Input name="password" label="Password" type="password" autoComplete="new-password" minLength={8} required hint="Use at least 8 characters." />
-        <Button type="submit" disabled={!ready || pending}>{pending ? "Creating your account…" : "Create account"}</Button>
-      </>}
-      {error && <ErrorField>{error}</ErrorField>}
-      <div className="auth-alternatives"><Link className="auth-secondary" href="/login">Log in</Link></div>
-    </form>
+    <AuthFrame title={notice ? "Check your email" : "Create your account"} description={notice ? "One step left before you can sign in." : "Set your hours and share a link people can use to book time with you."}
+      options={<Link data-action="secondary" href="/login">Sign in</Link>}>
+      <form data-auth-form="" method="post" onSubmit={submit}>
+        {notice ? <AuthMessage kind="notice">{notice}</AuthMessage> : <>
+          <div data-auth-field=""><label htmlFor="name">Your name</label><input id="name" name="name" autoComplete="name" maxLength={80} required /></div>
+          <div data-auth-field=""><label htmlFor="workspace">Workspace name</label><input id="workspace" name="workspace" autoComplete="organization" maxLength={80} required aria-describedby="workspace-hint" /><p data-auth-hint="" id="workspace-hint">Your company or team. You can change it later.</p></div>
+          <div data-auth-field=""><label htmlFor="email">Email address</label><input id="email" name="email" type="email" autoComplete="username" maxLength={254} required /></div>
+          <PasswordField autoComplete="new-password" minLength={8} maxLength={128} aria-describedby="password-hint"><p data-auth-hint="" id="password-hint">Use at least 8 characters.</p></PasswordField>
+          {error && <AuthMessage>{error}</AuthMessage>}
+          <button type="submit" data-action="primary" disabled={!ready || pending} aria-busy={pending}>{pending ? "Creating your account…" : "Create account"}</button>
+        </>}
+      </form>
+    </AuthFrame>
   );
 }
 
@@ -119,18 +121,21 @@ export function LoginForm() {
     }
   }
 
+  const busy = !ready || pending;
   return (
-    <form className="form-stack" method="post" onSubmit={submit} onChange={clearRecovery}>
-      <Input name="email" label="Email address" type="email" autoComplete="email" maxLength={254} required />
-      <Input name="password" label="Password" type="password" autoComplete="current-password" required />
-      {error && <ErrorField>{error}</ErrorField>}
-      {notice && <p role="status">{notice}</p>}
-      <Button type="submit" disabled={!ready || pending}>{pending && operation === "login" ? <><LoaderCircle aria-hidden className="motion-safe:animate-spin" />Signing in…</> : "Log in"}</Button>
-      {showResend && <Button type="submit" name="resend-verification" variant="secondary" disabled={!ready || pending}>{pending && operation === "resend-verification" ? <><LoaderCircle aria-hidden className="motion-safe:animate-spin" />Sending…</> : "Resend verification email"}</Button>}
-      {replacementCount > 0 && <Button type="submit" name="replace-device" variant="secondary" disabled={!ready || pending}>
-        {pending && operation === "replace-device" ? <><LoaderCircle aria-hidden className="motion-safe:animate-spin" />Replacing…</> : replacementCount === 1 ? "Replace oldest session" : `Replace ${replacementCount} oldest sessions`}
-      </Button>}
-      <div className="auth-alternatives"><Link className="auth-secondary" href="/signup">Create an account</Link></div>
-    </form>
+    <AuthFrame title="Welcome back" description="Sign in to manage your hours and bookings."
+      options={<Link data-action="secondary" href="/signup">Create an account</Link>}>
+      <form data-auth-form="" method="post" onSubmit={submit} onChange={clearRecovery}>
+        <div data-auth-field=""><label htmlFor="email">Email address</label><input id="email" name="email" type="email" autoComplete="username" maxLength={254} required /></div>
+        <PasswordField autoComplete="current-password"><Link data-auth-link="" href="/forgot-password">Forgot password?</Link></PasswordField>
+        {error && <AuthMessage>{error}</AuthMessage>}
+        {notice && <AuthMessage kind="notice">{notice}</AuthMessage>}
+        <button type="submit" data-action="primary" disabled={busy} aria-busy={pending && operation === "login"}>{pending && operation === "login" ? "Signing in…" : "Sign in"}</button>
+        {showResend && <button type="submit" name="resend-verification" data-action="secondary" disabled={busy}>{pending && operation === "resend-verification" ? "Sending…" : "Send the verification email again"}</button>}
+        {replacementCount > 0 && <button type="submit" name="replace-device" data-action="secondary" disabled={busy}>
+          {pending && operation === "replace-device" ? "Replacing…" : replacementCount === 1 ? "Replace oldest session" : `Replace ${replacementCount} oldest sessions`}
+        </button>}
+      </form>
+    </AuthFrame>
   );
 }

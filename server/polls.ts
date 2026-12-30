@@ -1,4 +1,4 @@
-import { and, asc, count, desc, eq, inArray } from "drizzle-orm";
+import { and, asc, count, desc, eq, inArray, isNull, ne, or } from "drizzle-orm";
 import { randomBytes } from "node:crypto";
 
 import { createBooking } from "./bookings";
@@ -30,7 +30,6 @@ export const pollNotFoundMessage = "Poll not found.";
 export const invalidPollDetailsMessage = "Enter valid poll details.";
 export const invalidOptionIdsMessage = "Choose at least one proposed time.";
 const pollBallotLimitMessage = "This poll has reached its voting limit.";
-const alreadyVotedMessage = "This email address has already voted in this poll.";
 
 export class PollNotFoundError extends Error {
   constructor() {
@@ -58,6 +57,7 @@ export type PollVoteInput = {
   name: string;
   email: string;
   optionIds: string[];
+  timezone: string | null;
 };
 
 const hostPollFields = {
@@ -225,6 +225,7 @@ export async function listPolls(hostId: string) {
     .select({
       ...hostPollFields,
       optionCount: count(pollOption.id),
+      voteCount: getDb().$count(pollVote, eq(pollVote.pollId, poll.id)),
     })
     .from(poll)
     .leftJoin(pollOption, eq(pollOption.pollId, poll.id))
@@ -322,7 +323,8 @@ async function getOptionIdsByVote(voteIds: string[]) {
 export function validateVoteInput(body: unknown): Validated<PollVoteInput> {
   if (!isRecord(body)) return { ok: false, error: invalidPollDetailsMessage };
   const expectedKeys = ["name", "email", "optionIds"];
-  const keys = Object.keys(body);
+  // Pages opened before an update do not send the voter's time zone.
+  const keys = Object.keys(body).filter((key) => key !== "timezone");
   if (
     keys.length !== expectedKeys.length ||
     expectedKeys.some((key) => !Object.hasOwn(body, key))
@@ -334,6 +336,7 @@ export function validateVoteInput(body: unknown): Validated<PollVoteInput> {
   if (name === null) return { ok: false, error: "Enter your name." };
   const email = normalizeEmail(body.email);
   if (email === null) return { ok: false, error: invalidEmailMessage };
+  if (body.timezone !== undefined && !isIanaTimezone(body.timezone)) return { ok: false, error: invalidPollDetailsMessage };
   if (!Array.isArray(body.optionIds) || body.optionIds.length < 1 || body.optionIds.length > 40) {
     return { ok: false, error: invalidPollDetailsMessage };
   }
@@ -347,7 +350,7 @@ export function validateVoteInput(body: unknown): Validated<PollVoteInput> {
     seen.add(optionId);
     optionIds.push(optionId);
   }
-  return { ok: true, value: { name, email, optionIds } };
+  return { ok: true, value: { name, email, optionIds, timezone: body.timezone ?? null } };
 }
 
 export async function submitPollVote(token: string, body: unknown): Promise<{ status: number; error?: string }> {
@@ -377,26 +380,29 @@ export async function submitPollVote(token: string, body: unknown): Promise<{ st
       return { status: 400, error: invalidPollDetailsMessage };
     }
 
-    // Only a verified mailbox can learn whether it already has a ballot.
+    // The code proves the mailbox, so its owner can replace an earlier vote. Each code works once.
+    await usePollVoteProof(transaction, proof.id);
     const [existingBallot] = await transaction.select({ id: pollVote.id }).from(pollVote)
       .where(and(eq(pollVote.pollId, record.id), eq(pollVote.email, ballot.email))).limit(1);
-    if (existingBallot) {
-      await usePollVoteProof(transaction, proof.id);
-      return { status: 409, error: alreadyVotedMessage };
+    if (!existingBallot) {
+      const [ballotAtLimit] = await transaction.select({ email: pollVote.email }).from(pollVote)
+        .where(eq(pollVote.pollId, record.id)).orderBy(asc(pollVote.email)).offset(maxPollBallots - 1).limit(1);
+      if (ballotAtLimit) return { status: 400, error: pollBallotLimitMessage };
     }
-    const [ballotAtLimit] = await transaction.select({ email: pollVote.email }).from(pollVote)
-      .where(eq(pollVote.pollId, record.id)).orderBy(asc(pollVote.email)).offset(maxPollBallots - 1).limit(1);
-    if (ballotAtLimit) return { status: 400, error: pollBallotLimitMessage };
-
-    const voteId = crypto.randomUUID();
-    const [inserted] = await transaction.insert(pollVote).values({
-      id: voteId, pollId: record.id, name: ballot.name, email: ballot.email,
-    }).onConflictDoNothing({ target: [pollVote.pollId, pollVote.email] }).returning({ id: pollVote.id });
-    await usePollVoteProof(transaction, proof.id);
-    if (!inserted) return { status: 409, error: alreadyVotedMessage };
+    const voteId = existingBallot?.id ?? crypto.randomUUID();
+    if (existingBallot) {
+      await transaction.update(pollVote).set({ name: ballot.name, ...(ballot.timezone ? { timezone: ballot.timezone } : {}) })
+        .where(eq(pollVote.id, voteId));
+      await transaction.delete(pollVoteOption).where(eq(pollVoteOption.voteId, voteId));
+    } else {
+      await transaction.insert(pollVote).values({
+        id: voteId, pollId: record.id, name: ballot.name, email: ballot.email, timezone: ballot.timezone,
+      });
+    }
     await transaction.insert(pollVoteOption).values(
       ballot.optionIds.map((optionId) => ({ voteId, optionId })),
     );
+    if (existingBallot) return { status: 200 };
     return { status: 201 };
   });
 }
@@ -428,7 +434,8 @@ export async function getPollResults(hostId: string, pollId: string) {
   const activeBookings = await getDb()
     .select({ startUtc: booking.startUtc, endUtc: booking.endUtc })
     .from(booking)
-    .where(and(eq(booking.hostId, hostId), eq(booking.status, "active")));
+    // The meeting this poll became is not in the way of itself.
+    .where(and(eq(booking.hostId, hostId), eq(booking.status, "active"), or(isNull(booking.pollId), ne(booking.pollId, record.id))));
   const { ballots, votesTruncated } = await getPollBallots(record.id);
   const optionIdsByVote = await getOptionIdsByVote(ballots.map((vote) => vote.id));
   const votersByOption = new Map<string, { name: string; email: string }[]>(

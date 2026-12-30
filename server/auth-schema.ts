@@ -14,6 +14,10 @@ export const user = pgTable("user", {
     .notNull(),
   timezone: text("timezone").default("UTC").notNull(),
   username: text("username").unique(),
+  bookingEmails: boolean("booking_emails").default(true).notNull(),
+  // Anybody can sign up, so hosts may be strangers. Each one has a workspace of their own.
+  workspaceName: text("workspace_name").default("My workspace").notNull(),
+  workspaceLogo: text("workspace_logo"),
 });
 
 export const session = pgTable(

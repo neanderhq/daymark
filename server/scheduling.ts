@@ -4,9 +4,9 @@ import { invalidSlugMessage, normalizeSlug, slugProblem } from "./profile-valida
 import { getDb } from "./db";
 import { availabilityRange, bookingQuestion, eventType } from "./schema";
 
-export const invalidEventDetailsMessage = "Enter valid event details.";
-export const invalidQuestionDetailsMessage = "Enter valid question details.";
-export const invalidAvailabilityDetailsMessage = "Enter valid availability details.";
+export const invalidEventDetailsMessage = "Check the event details.";
+export const invalidQuestionDetailsMessage = "Check the question.";
+export const invalidAvailabilityDetailsMessage = "Check your hours.";
 
 export type EventTypeInput = {
   name: string;
@@ -15,6 +15,8 @@ export type EventTypeInput = {
   location: string | null;
   slug: string;
   active: boolean;
+  /** Left out by older callers, which leaves it as it is. */
+  requireEmailCode?: boolean;
 };
 
 export type QuestionInput = {
@@ -125,7 +127,8 @@ export function validateEventInput(body: Record<string, unknown>): Validated<Eve
     !Number.isInteger(body.durationMinutes) ||
     body.durationMinutes < 5 ||
     body.durationMinutes > 480 ||
-    typeof body.active !== "boolean"
+    typeof body.active !== "boolean" ||
+    (body.requireEmailCode !== undefined && typeof body.requireEmailCode !== "boolean")
   ) {
     return { ok: false, error: invalidEventDetailsMessage };
   }
@@ -146,6 +149,7 @@ export function validateEventInput(body: Record<string, unknown>): Validated<Eve
       location,
       slug,
       active: body.active,
+      ...(typeof body.requireEmailCode === "boolean" ? { requireEmailCode: body.requireEmailCode } : {}),
     },
   };
 }
@@ -188,6 +192,8 @@ export function validateQuestionInput(body: Record<string, unknown>): Validated<
   };
 }
 
+const weekdayNames = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+
 export function validateAvailabilityInput(body: Record<string, unknown>): Validated<AvailabilityInput[]> {
   if (!Array.isArray(body.ranges)) return { ok: false, error: invalidAvailabilityDetailsMessage };
   if (body.ranges.length === 0) return { ok: false, error: "Add at least one time range." };
@@ -220,7 +226,7 @@ export function validateAvailabilityInput(body: Record<string, unknown>): Valida
       range.endMinute > 1439 ||
       range.endMinute <= range.startMinute
     ) {
-      return { ok: false, error: "Enter times from 00:00 to 23:59, with the end time after the start time." };
+      return { ok: false, error: `${weekdayNames[range.weekday]}: the end time must be after the start time.` };
     }
     ranges.push({ weekday: range.weekday, startMinute: range.startMinute, endMinute: range.endMinute });
   }
@@ -230,7 +236,7 @@ export function validateAvailabilityInput(body: Record<string, unknown>): Valida
     const current = ranges[index];
     const previous = ranges[index - 1];
     if (current.weekday === previous.weekday && current.startMinute < previous.endMinute) {
-      return { ok: false, error: "Times for the same day must not overlap." };
+      return { ok: false, error: `${weekdayNames[current.weekday]}: two time ranges overlap.` };
     }
   }
 

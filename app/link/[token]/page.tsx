@@ -6,3 +6,5 @@ export default async function BookingLinkPage({ params }: { params: Promise<{ to
   const { token } = await params;
   return <PublicBookingLink token={token} />;
 }
+
+export const metadata = { title: "Booking link" };

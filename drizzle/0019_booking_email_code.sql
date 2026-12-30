@@ -1,0 +1,1 @@
+ALTER TABLE "event_type" ADD COLUMN IF NOT EXISTS "require_email_code" boolean DEFAULT false NOT NULL;

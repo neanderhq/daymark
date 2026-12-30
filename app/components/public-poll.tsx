@@ -2,9 +2,12 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 
-import { Badge } from "../../components/ui/badge";
-import { Button, Card, EmptyState, ErrorField, Input, PageHeader } from "./ui";
-import { formatInstant } from "../../server/timezone";
+import { Clock } from "lucide-react";
+import { Checkbox } from "../../components/ui/checkbox";
+import { PublicPage } from "./public-page";
+import { Button, ErrorField, Field, Input, SearchSelect, Status } from "./ui";
+import { zones, zonesWith } from "./zones";
+import { formatInstant, zoneName } from "../../server/timezone";
 
 type PublicPollOption = {
   id: string;
@@ -25,25 +28,9 @@ type PublicPollData = {
   options: PublicPollOption[];
   votes: PublicPollVote[];
   votesTruncated: boolean;
+  canSendCode: boolean;
   booking: { startUtc: string; status: "active" | "cancelled" } | null;
 };
-
-const timezones = Intl.supportedValuesOf("timeZone");
-const timezoneOptions = [...timezones, ...(timezones.includes("UTC") ? [] : ["UTC"])];
-
-function isValidTimezone(value: string): boolean {
-  if (value.length > 100) return false;
-  try {
-    const canonicalTimezone = new Intl.DateTimeFormat("en-US", { timeZone: value }).resolvedOptions().timeZone;
-    return canonicalTimezone === "UTC" || timezones.includes(canonicalTimezone);
-  } catch {
-    return false;
-  }
-}
-
-function formatInTimezone(iso: string, timezone: string): string {
-  return formatInstant(new Date(iso), timezone);
-}
 
 async function readError(response: Response, fallback: string): Promise<string> {
   const result = (await response.json().catch(() => ({}))) as { error?: string };
@@ -56,7 +43,6 @@ export function PublicPoll({ token }: { token: string }) {
   const [loadError, setLoadError] = useState("");
   const [retryKey, setRetryKey] = useState(0);
   const [timezone, setTimezone] = useState("UTC");
-  const [timezoneText, setTimezoneText] = useState("UTC");
   const [selectedOptionIds, setSelectedOptionIds] = useState<string[]>([]);
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
@@ -65,13 +51,11 @@ export function PublicPoll({ token }: { token: string }) {
   const [voteError, setVoteError] = useState("");
   const [votePending, setVotePending] = useState(false);
   const [submitted, setSubmitted] = useState(false);
+  const [changed, setChanged] = useState(false);
 
   useEffect(() => {
     const detectedTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    if (detectedTimezone && isValidTimezone(detectedTimezone)) {
-      setTimezone(detectedTimezone);
-      setTimezoneText(detectedTimezone);
-    }
+    if (zones.some(zone => zone.value === detectedTimezone)) setTimezone(detectedTimezone);
   }, []);
 
   useEffect(() => {
@@ -107,15 +91,6 @@ export function PublicPoll({ token }: { token: string }) {
     return () => controller.abort();
   }, [retryKey, token]);
 
-  function updateTimezone(value: string) {
-    setTimezoneText(value);
-    if (isValidTimezone(value)) setTimezone(value);
-  }
-
-  function restoreTimezoneOnBlur() {
-    if (!isValidTimezone(timezoneText)) setTimezoneText(timezone);
-  }
-
   function toggleOption(optionId: string) {
     setSelectedOptionIds((current) => current.includes(optionId)
       ? current.filter((selectedId) => selectedId !== optionId)
@@ -147,6 +122,10 @@ export function PublicPoll({ token }: { token: string }) {
   async function submitVote(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!poll || poll.status !== "open" || votePending) return;
+    if (selectedOptionIds.length === 0) {
+      setVoteError("Choose at least one time that works for you.");
+      return;
+    }
     if (!codeRequested) {
       await requestCode();
       return;
@@ -158,13 +137,16 @@ export function PublicPoll({ token }: { token: string }) {
       const response = await fetch(`/api/public/polls/${encodeURIComponent(token)}/vote`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ name, email, optionIds: selectedOptionIds, code: code.trim() }),
+        body: JSON.stringify({ name, email, optionIds: selectedOptionIds, timezone, code: code.trim() }),
       });
       if (!response.ok) {
         setVoteError(await readError(response, "Your vote couldn’t be submitted. Please try again."));
         return;
       }
+      setChanged(response.status === 200);
       setSubmitted(true);
+      setCode("");
+      setCodeRequested(false);
       setRetryKey((current) => current + 1);
     } catch {
       setVoteError("Your vote couldn’t be submitted. Check your connection and try again.");
@@ -173,208 +155,55 @@ export function PublicPoll({ token }: { token: string }) {
     }
   }
 
-  const isOpen = poll?.status === "open";
-  const isClosed = poll?.status === "closed";
+  if (notFound) return <PublicPage title="This poll link isn’t valid" note="Check that you copied the whole link, or ask the person who sent it for a new one." />;
+  if (!poll) return loadError
+    ? <PublicPage title="This poll could not be opened" note={loadError}><div><Button type="button" variant="secondary" onClick={() => setRetryKey((current) => current + 1)}>Try again</Button></div></PublicPage>
+    : <main data-public=""><p role="status">Loading poll…</p></main>;
 
-  return (
-    <main className="app-shell">
-      <div className="dashboard-content scheduling-content">
-        {poll ? (
-          <>
-            <PageHeader eyebrow="Meeting poll" title={poll.title} description={poll.description ?? undefined} />
-            <div className="poll-detail-main">
-              {submitted && (
-                <Card className="poll-summary-card">
-                  <p className="poll-success-message" role="status">Your vote has been submitted. Thanks for helping find a time.</p>
-                </Card>
-              )}
+  const isOpen = poll.status === "open", voting = isOpen && !submitted && poll.canSendCode;
+  const when = (start: string) => formatInstant(new Date(start), timezone);
+  const zone = <Field id="poll-timezone" label="Time zone"><SearchSelect id="poll-timezone" label="Time zone" value={timezone} options={zonesWith(timezone)} onChange={setTimezone} /></Field>;
+  const option = ({ id, startUtc }: PublicPollOption) => {
+    const voters = poll.showVotes ? poll.votes.filter((vote) => vote.optionIds.includes(id)) : [];
+    const words = <span data-grow=""><strong><time dateTime={startUtc}>{when(startUtc)}</time></strong>
+      {poll.showVotes && <span>{voters.length ? voters.map((voter) => voter.name).join(", ") : "No votes yet"}</span>}</span>;
+    const booked = poll.booking?.status === "active" && poll.booking.startUtc === startUtc;
+    return <li key={id}>{voting
+      ? <label data-tick="" htmlFor={`poll-option-${id}`}><Checkbox id={`poll-option-${id}`} aria-label={`Select ${when(startUtc)}`} checked={selectedOptionIds.includes(id)} disabled={votePending} onCheckedChange={() => toggleOption(id)} />{words}</label>
+      : <>{words}{booked && <Status tone="success">Booked</Status>}{submitted && selectedOptionIds.includes(id) && <Status tone="info">Your vote</Status>}</>}</li>;
+  };
 
-              {isClosed && (
-                <Card className="poll-final-card" aria-labelledby="poll-final-heading">
-                  <p className="eyebrow">Voting is closed</p>
-                  <h2 id="poll-final-heading">{poll.booking?.status === "cancelled" ? "Meeting cancelled" : "Final booked time"}</h2>
-                  {poll.booking ? (
-                    <p className="poll-final-time">{formatInTimezone(poll.booking.startUtc, timezone)}</p>
-                  ) : (
-                    <p className="field-hint">Voting for this poll has closed.</p>
-                  )}
-                  <p className="field-hint">Times shown in {timezone}.</p>
-                </Card>
-              )}
-
-              <Card className="poll-results-card">
-                <div className="poll-section-heading">
-                  <h2>Proposed times</h2>
-                  <p>{poll.durationMinutes} minutes · Times in {timezone}</p>
-                </div>
-                {poll.votesTruncated && <p className="field-hint">These results show a limited set of ballots.</p>}
-                {isOpen && !submitted ? (
-                  <fieldset className="poll-time-picker">
-                    <legend>Select every time that works for you</legend>
-                    <ul className="poll-chosen-times">
-                      {poll.options.map((option) => {
-                    const voters = poll.showVotes
-                      ? poll.votes.filter((vote) => vote.optionIds.includes(option.id))
-                      : [];
-                    const isBookedTime = poll.booking?.status === "active" && poll.booking.startUtc === option.startUtc;
-                    return (
-                      <li className="result-row" key={option.id}>
-                        {!submitted && (
-                          <label className="booking-option" htmlFor={`poll-option-${option.id}`}>
-                            <input
-                              id={`poll-option-${option.id}`}
-                              type="checkbox"
-                              aria-label={`Select ${formatInTimezone(option.startUtc, timezone)}`}
-                              checked={selectedOptionIds.includes(option.id)}
-                              onChange={() => toggleOption(option.id)}
-                            />
-                          </label>
-                        )}
-                        <div className="result-row-main">
-                          <time dateTime={option.startUtc}>{formatInTimezone(option.startUtc, timezone)}</time>
-                          {isBookedTime && <Badge className="poll-label" variant="secondary">Booked</Badge>}
-                          {poll.showVotes && (
-                            <>
-                              <p className="result-vote-count">{voters.length} {voters.length === 1 ? "vote" : "votes"}</p>
-                              {voters.length > 0 ? (
-                                <ul className="poll-voter-list">
-                                  {voters.map((voter, voterIndex) => (
-                                    <li key={`${option.id}-${voterIndex}`}><span>{voter.name}</span></li>
-                                  ))}
-                                </ul>
-                              ) : (
-                                <p className="field-hint poll-voter-empty">No votes yet.</p>
-                              )}
-                            </>
-                          )}
-                        </div>
-                      </li>
-                    );
-                      })}
-                    </ul>
-                  </fieldset>
-                ) : (
-                  <ul className="poll-chosen-times">
-                    {poll.options.map((option) => {
-                      const voters = poll.showVotes
-                        ? poll.votes.filter((vote) => vote.optionIds.includes(option.id))
-                        : [];
-                      const isBookedTime = poll.booking?.status === "active" && poll.booking.startUtc === option.startUtc;
-                      return (
-                        <li className="result-row" key={option.id}>
-                          <div className="result-row-main">
-                            <time dateTime={option.startUtc}>{formatInTimezone(option.startUtc, timezone)}</time>
-                            {isBookedTime && <Badge className="poll-label" variant="secondary">Booked</Badge>}
-                            {poll.showVotes && (
-                              <>
-                                <p className="result-vote-count">{voters.length} {voters.length === 1 ? "vote" : "votes"}</p>
-                                {voters.length > 0 ? (
-                                  <ul className="poll-voter-list">
-                                    {voters.map((voter, voterIndex) => (
-                                      <li key={`${option.id}-${voterIndex}`}><span>{voter.name}</span></li>
-                                    ))}
-                                  </ul>
-                                ) : (
-                                  <p className="field-hint poll-voter-empty">No votes yet.</p>
-                                )}
-                              </>
-                            )}
-                          </div>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                )}
-              </Card>
-
-              <Card className="poll-booking-card">
-                <Input
-                  id="poll-timezone"
-                  label="Time zone"
-                  list="poll-timezone-options"
-                  value={timezoneText}
-                  onChange={(event) => updateTimezone(event.target.value)}
-                  onBlur={restoreTimezoneOnBlur}
-                  autoComplete="off"
-                  hint="Choose an IANA time zone; all poll times use this zone."
-                />
-                <datalist id="poll-timezone-options">
-                  {timezoneOptions.map((item) => <option key={item} value={item} />)}
-                </datalist>
-
-                {isOpen && !submitted && (
-                  <form className="form-stack" onSubmit={submitVote} aria-busy={votePending}>
-                    <Input
-                      id="poll-invitee-name"
-                      label="Your name"
-                      autoComplete="name"
-                      required
-                      value={name}
-                      onChange={(event) => setName(event.target.value)}
-                    />
-                    <Input
-                      id="poll-invitee-email"
-                      label="Email address"
-                      type="email"
-                      autoComplete="email"
-                      required
-                      value={email}
-                      onChange={(event) => {
-                        setEmail(event.target.value);
-                        setCode("");
-                        setCodeRequested(false);
-                        setVoteError("");
-                      }}
-                      readOnly={votePending}
-                    />
-                    {codeRequested && (
-                      <Input
-                        id="poll-vote-code"
-                        label="Confirmation code"
-                        autoComplete="one-time-code"
-                        required
-                        value={code}
-                        onChange={(event) => setCode(event.target.value)}
-                        hint="Check your email. If you recently requested a code, use that one."
-                      />
-                    )}
-                    {voteError && <ErrorField>{voteError}</ErrorField>}
-                    <Button type="submit" disabled={votePending || selectedOptionIds.length === 0}>
-                      {codeRequested ? "Submit vote" : "Email me a code"}
-                    </Button>
-                    {codeRequested && (
-                      <Button type="button" variant="secondary" onClick={requestCode} disabled={votePending}>
-                        Request another code
-                      </Button>
-                    )}
-                  </form>
-                )}
-                {isClosed && <p className="field-hint">Voting is closed. You can no longer submit a vote.</p>}
-                {isOpen && submitted && <p className="field-hint">Your vote is recorded; voting controls are hidden.</p>}
-              </Card>
-            </div>
-          </>
-        ) : notFound ? (
-          <>
-            <PageHeader eyebrow="Meeting poll" title="This poll link isn’t valid" description="Check that you copied the whole link." />
-            <Card className="poll-summary-card">
-              <EmptyState title="Poll not found" description="This poll may have been removed or the link may be incomplete." />
-            </Card>
-          </>
-        ) : loadError ? (
-          <>
-            <PageHeader eyebrow="Meeting poll" title="Poll unavailable" description="We couldn’t load this poll right now." />
-            <Card className="poll-summary-card">
-              <ErrorField>{loadError}</ErrorField>
-              <Button type="button" variant="secondary" onClick={() => setRetryKey((current) => current + 1)}>
-                Try again
-              </Button>
-            </Card>
-          </>
-        ) : (
-          <p className="field-hint" role="status" aria-live="polite">Loading poll…</p>
-        )}
-      </div>
-    </main>
-  );
+  return <PublicPage title={poll.title} status={!isOpen && <Status tone="neutral">Voting is closed</Status>} facts={<>
+    <ul data-public-facts=""><li><Clock aria-hidden />{poll.durationMinutes} minutes</li></ul>
+    {poll.description && <p data-prewrap="">{poll.description}</p>}
+  </>}>
+    {submitted && <section data-panel="" data-widget="" aria-label="Your vote">
+      <p role="status"><strong>{changed ? "Your vote is changed." : "Your vote is in. Thanks for helping find a time."}</strong></p>
+      {isOpen && <div><Button type="button" variant="secondary" onClick={() => setSubmitted(false)}>Change my vote</Button></div>}
+    </section>}
+    {!isOpen && <section data-panel="" data-widget="" aria-label="Result">
+      <h2>{!poll.booking ? "No time was booked" : poll.booking.status === "cancelled" ? "The meeting was cancelled" : when(poll.booking.startUtc)}</h2>
+      {poll.booking && <p>{poll.booking.status === "cancelled" ? `It was planned for ${when(poll.booking.startUtc)}, ${zoneName(timezone)}.` : zoneName(timezone, new Date(poll.booking.startUtc))}</p>}
+    </section>}
+    <form data-panel="" data-widget="" onSubmit={submitVote} aria-busy={votePending}>
+      <h2>{voting ? "Which times work for you?" : "Offered times"}</h2>
+      {isOpen && !poll.canSendCode && <p data-note="">Voting is paused because we can’t send emails right now. Try again later, or tell the person who sent you this poll.</p>}
+      {voting && <p>Pick all that work. Voted before? Use the same email, and this vote replaces the old one.</p>}
+      {zone}
+      {poll.votesTruncated && <p>Only the first 100 voters are shown.</p>}
+      <ul data-panel-list="" data-votes="">{poll.options.map(option)}</ul>
+      {voting && <>
+        <Input id="poll-invitee-name" label="Your name" autoComplete="name" maxLength={80} required value={name} onChange={(event) => setName(event.target.value)} />
+        <Input id="poll-invitee-email" label="Email address" type="email" autoComplete="email" maxLength={254} required value={email} readOnly={votePending}
+          onChange={(event) => { setEmail(event.target.value); setCode(""); setCodeRequested(false); setVoteError(""); }} />
+        {codeRequested && <Input id="poll-vote-code" label="Confirmation code" autoComplete="one-time-code" autoCapitalize="none" spellCheck={false} required value={code} onChange={(event) => setCode(event.target.value)}
+          hint={`We sent a code to ${email}. Use the newest one. If nothing arrives, check your spam folder and ask again in 15 minutes.`} />}
+        {voteError && <ErrorField>{voteError}</ErrorField>}
+        <div data-form-actions="">
+          <Button type="submit" disabled={votePending}>{codeRequested ? "Submit vote" : "Email me a code"}</Button>
+          {codeRequested && <Button type="button" variant="secondary" onClick={requestCode} disabled={votePending}>Send again</Button>}
+        </div>
+      </>}
+    </form>
+  </PublicPage>;
 }

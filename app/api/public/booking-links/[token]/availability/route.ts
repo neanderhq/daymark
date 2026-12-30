@@ -30,7 +30,7 @@ export async function GET(request: Request, context: RouteContext) {
   const dates = availabilityDates(query);
   const timezone = query.get("tz");
   if (!dates) return Response.json({ error: "Choose a date." }, { status: 400 });
-  if (!isIanaTimezone(timezone)) return Response.json({ error: "Enter a valid IANA timezone." }, { status: 400 });
+  if (!isIanaTimezone(timezone)) return Response.json({ error: "Choose a time zone from the list." }, { status: 400 });
 
   try {
     const link = await getPublicBookingLink(token);
@@ -45,6 +45,6 @@ export async function GET(request: Request, context: RouteContext) {
     });
     return Response.json(payload);
   } catch (error) {
-    return unavailableResponse(error) ?? calendarErrorResponse(error) ?? Response.json({ error: "Unable to load available times." }, { status: 500 });
+    return unavailableResponse(error) ?? calendarErrorResponse(error) ?? Response.json({ error: "The free times could not be loaded. Try again." }, { status: 500 });
   }
 }
