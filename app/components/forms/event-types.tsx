@@ -15,14 +15,14 @@ import { RowMenu } from "../row-menu";
 import { send, words } from "../send";
 import { Button, Choice, EmptyState, Field, Input, Status, TextArea, Tick } from "../ui";
 
-export type EventRecord = { id: string; name: string; description: string | null; durationMinutes: number; location: string | null; slug: string; active: boolean; isDefault: boolean; updatedAt: string };
+export type EventRecord = { id: string; name: string; description: string | null; durationMinutes: number; location: string | null; slug: string; active: boolean; requireEmailCode: boolean; isDefault: boolean; updatedAt: string };
 export type QuestionRecord = { id: string; label: string; questionType: "short_text" | "long_text" | "single_choice"; options: string[] | null; required: boolean };
 
 const kinds = [{ value: "short_text", label: "Short answer" }, { value: "long_text", label: "Long answer" }, { value: "single_choice", label: "Pick one of a list" }];
 const ending = (name: string) => name.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60).replace(/-+$/, "");
-const fields = ({ name, description, durationMinutes, location, slug, active }: EventRecord) => ({ name, description, durationMinutes, location, slug, active });
+const fields = ({ name, description, durationMinutes, location, slug, active, requireEmailCode }: EventRecord) => ({ name, description, durationMinutes, location, slug, active, requireEmailCode });
 
-export function EventTypes({ events, questions, username, origin }: { events: EventRecord[]; questions: QuestionRecord[]; username: string | null; origin: string }) {
+export function EventTypes({ events, questions, username, origin, canSendEmail }: { canSendEmail: boolean; events: EventRecord[]; questions: QuestionRecord[]; username: string | null; origin: string }) {
   const router = useRouter(), wanted = useSearchParams().get("page");
   const editing = events.find(event => event.id === wanted), open = wanted === "new" || !!editing;
   const show = (page: string) => window.history.pushState(null, "", `/dashboard/event-type?page=${page}`);
@@ -65,20 +65,20 @@ export function EventTypes({ events, questions, username, origin }: { events: Ev
       </table>
     </div>
     <Questions questions={questions} />
-    {open && <EventForm key={wanted} event={editing} username={username} host={origin.replace(/^https?:\/\//, "")} close={close} />}
+    {open && <EventForm key={wanted} event={editing} username={username} host={origin.replace(/^https?:\/\//, "")} canSendEmail={canSendEmail} close={close} />}
   </>;
 }
 
-function EventForm({ event, username, host, close }: { event?: EventRecord; username: string | null; host: string; close: () => void }) {
+function EventForm({ event, username, host, canSendEmail, close }: { canSendEmail: boolean; event?: EventRecord; username: string | null; host: string; close: () => void }) {
   const router = useRouter();
-  const start = { name: event?.name ?? "", description: event?.description ?? "", duration: String(event?.durationMinutes ?? 30), location: event?.location ?? "", slug: event?.slug ?? "", active: event?.active ?? true };
+  const start = { name: event?.name ?? "", description: event?.description ?? "", duration: String(event?.durationMinutes ?? 30), location: event?.location ?? "", slug: event?.slug ?? "", active: event?.active ?? true, requireEmailCode: event?.requireEmailCode ?? false };
   const [form, setForm] = useState(start), [ownSlug, setOwnSlug] = useState(!!event);
   const [done, setDone] = useState(false);
   const unsaved = !done && JSON.stringify(form) !== JSON.stringify(start);
   const set = (change: Partial<typeof start>) => { save.clear(); setForm(now => ({ ...now, ...change })); };
   const save = useSave(async () => {
     await send("/api/event-type", event ? "PATCH" : "POST", {
-      name: form.name, description: form.description, durationMinutes: Number(form.duration), location: form.location, slug: form.slug, active: form.active,
+      name: form.name, description: form.description, durationMinutes: Number(form.duration), location: form.location, slug: form.slug, active: form.active, requireEmailCode: form.requireEmailCode,
       ...(event ? { id: event.id, savedAt: event.updatedAt } : {}),
     });
     setDone(true); close(); notify(event ? "Event type saved." : "Event type created."); router.refresh();
@@ -93,6 +93,9 @@ function EventForm({ event, username, host, close }: { event?: EventRecord; user
       : <Input id="event-slug" label="End of the link" maxLength={64} required spellCheck={false} autoCapitalize="none" error={save.errorFor("slug")} hint={<>{host}/{username ?? "your-name"}/<b>{form.slug || "…"}</b></>}
         value={form.slug} onChange={({ target }) => { setOwnSlug(true); set({ slug: target.value }); }} />}
     <label data-switch="" htmlFor="event-active"><span>Open for booking<small>Turn it off to pause the link.</small></span><Switch id="event-active" checked={form.active} onCheckedChange={active => set({ active })} /></label>
+    <label data-switch="" htmlFor="event-code"><span>Ask for an email code<small>{canSendEmail ? "Guests confirm their address with six digits before the meeting is booked."
+      : form.requireEmailCode ? "This app can’t send emails, so guests can’t book this right now. Turn it off to let them book." : "This app can’t send emails yet, so there is no code to ask for."}</small></span>
+      <Switch id="event-code" disabled={!canSendEmail && !form.requireEmailCode && !start.requireEmailCode} checked={form.requireEmailCode} onCheckedChange={requireEmailCode => set({ requireEmailCode })} /></label>
   </FormDrawer>;
 }
 

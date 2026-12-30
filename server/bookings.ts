@@ -1,3 +1,4 @@
+import { reserveOpenBooking, tooManyBookings } from "./booking-limits";
 import {
   googleBusyTimes,
   recordCalendarFailure,
@@ -94,6 +95,12 @@ export class BookingLinkNotActiveError extends Error {
   }
 }
 
+export class TooManyMovesError extends Error {
+  constructor() {
+    super("This meeting was moved many times already. Contact the host to change it again.");
+  }
+}
+
 export class OneOffBookingCannotRescheduleError extends Error {
   constructor() {
     super("The times of a one-off link are fixed. Cancel this booking and send a new link.");
@@ -130,6 +137,7 @@ export function validateBookingInput(
 ): { ok: true; value: BookingInput } | { ok: false; error: string } {
   const inviteeName = normalizeUserName(body.name);
   if (inviteeName === null) return { ok: false, error: "Enter your name." };
+  if (/:\/\/|www\.|\p{Cc}/iu.test(inviteeName)) return { ok: false, error: "Enter your name without a link." };
 
   const inviteeEmail = normalizeEmail(body.email);
   if (inviteeEmail === null) return { ok: false, error: invalidEmailMessage };
@@ -235,20 +243,31 @@ type PublicBooking = Omit<NewBooking, "pollId" | "attendees" | "durationMinutes"
   | { bookingLinkId: string; publicLink?: never }
 );
 
-export async function createPublicBooking(input: PublicBooking, verificationCode: unknown, resendCode = false) {
+export async function createPublicBooking(
+  input: PublicBooking, { verificationCode, resendCode = false, sender = null }: { verificationCode?: unknown; resendCode?: boolean; sender?: string | null } = {},
+): Promise<Response> {
   const email = normalizeEmail(input.inviteeEmail);
   if (email === null) throw new Error(invalidBookingDetailsMessage);
-  const recipient = await prepareBookingRecipient(input.hostId, email, verificationCode, resendCode);
-  if (recipient.kind !== "verified") return bookingVerificationResponse(recipient);
+  // The host chooses per event type. A one-off link was sent to somebody and has no event type.
+  const [event] = input.eventTypeId ? await getDb().select({ requireEmailCode: eventType.requireEmailCode }).from(eventType).where(eq(eventType.id, input.eventTypeId)) : [];
+  let proof: BookingRecipientProof | undefined;
+  if (event?.requireEmailCode) {
+    const recipient = await prepareBookingRecipient(input.hostId, email, verificationCode, resendCode);
+    if (recipient.kind !== "verified") return bookingVerificationResponse(recipient);
+    proof = recipient.proof;
+  }
 
   const rules = await getAvailabilityRules(input.hostId);
   const calendar = await snapshotBookingCalendar(input.hostId, bufferedInterval(input.startUtc, input.endUtc, rules));
-  const result = await writeBooking(input, { proof: recipient.proof, calendar });
+  const result = await writeBooking(input, { proof, sender, calendar });
+  if (result.kind === "limited") return tooManyBookings();
+  // The host turned the code on while this was on its way.
+  if (result.kind === "code-needed") return createPublicBooking(input, { verificationCode, resendCode, sender });
   if (result.kind !== "created") return bookingVerificationResponse(result);
   return Response.json({ id: result.id, confirmationToken: result.confirmationToken }, { status: 201 });
 }
 
-async function writeBooking(input: NewBooking, publicChecks?: { proof: BookingRecipientProof; calendar: BookingCalendarSnapshot }) {
+async function writeBooking(input: NewBooking, publicChecks?: { proof?: BookingRecipientProof; sender: string | null; calendar: BookingCalendarSnapshot }) {
   const fallbackName = normalizeUserName(input.inviteeName);
   const fallbackEmail = normalizeEmail(input.inviteeEmail);
   if (!input.pollId && (fallbackName === null || fallbackEmail === null)) {
@@ -296,6 +315,7 @@ async function writeBooking(input: NewBooking, publicChecks?: { proof: BookingRe
           resolvedEventTypeId = lockedLink.eventTypeId;
           const lockedEvent = await lockEventForBooking(transaction, input.hostId, resolvedEventTypeId);
           if (!lockedEvent.active) throw new StaleBookingDetailsError();
+          if (lockedEvent.requireEmailCode && !publicChecks?.proof) return { kind: "code-needed" as const };
           meetingDuration = lockedEvent.durationMinutes;
         } else {
           if (!lockedLink.durationMinutes || !lockedLink.proposedStarts) throw new BookingLinkUnavailableError();
@@ -309,6 +329,7 @@ async function writeBooking(input: NewBooking, publicChecks?: { proof: BookingRe
         if (!resolvedEventTypeId) throw new Error(invalidBookingDetailsMessage);
         const lockedEvent = await lockEventForBooking(transaction, input.hostId, resolvedEventTypeId);
         if (!lockedEvent.active && !input.pollId) throw new StaleBookingDetailsError();
+        if (publicChecks && lockedEvent.requireEmailCode && !publicChecks.proof) return { kind: "code-needed" as const };
         meetingDuration = input.durationMinutes ?? lockedEvent.durationMinutes;
       }
 
@@ -318,7 +339,8 @@ async function writeBooking(input: NewBooking, publicChecks?: { proof: BookingRe
     let inviteeName = fallbackName;
     let inviteeEmail = fallbackEmail;
     let inviteeTimezone = input.inviteeTimezone;
-    let limitNotifications = false;
+    // Nobody proved this address, so its emails come out of the daily allowance.
+    let limitNotifications = !!publicChecks && !publicChecks.proof;
     let attendees = input.attendees;
     if (input.pollId) {
       const [lockedPoll] = await transaction.select().from(poll).where(eq(poll.id, input.pollId)).for("update");
@@ -419,10 +441,13 @@ async function writeBooking(input: NewBooking, publicChecks?: { proof: BookingRe
 
     if (publicLink || link) {
       if (!publicChecks) throw new Error(invalidBookingDetailsMessage);
-      const { proof, calendar } = publicChecks;
+      const { proof, sender, calendar } = publicChecks;
       await requireCurrentBookingCalendar(transaction, input.hostId, candidateInterval, calendar);
       if (calendar.busy.some(entry => intervalsOverlap(candidateInterval, entry))) throw new SlotTakenError();
-      if (!await consumeBookingRecipient(transaction, proof)) return { kind: "invalid" as const };
+      if (proof) {
+        if (!await consumeBookingRecipient(transaction, proof)) return { kind: "invalid" as const };
+      // A personal link works once, so it cannot be used for a flood.
+      } else if (!link && !await reserveOpenBooking(transaction, { hostId: input.hostId, email: inviteeEmail, sender })) return { kind: "limited" as const };
     } else {
       await checkCalendarConflict(transaction, input.hostId, candidateInterval);
     }
@@ -540,7 +565,7 @@ async function lockEventForBooking(
   eventTypeId: string,
 ) {
   const [event] = await transaction
-    .select({ id: eventType.id, userId: eventType.userId, active: eventType.active, durationMinutes: eventType.durationMinutes })
+    .select({ id: eventType.id, userId: eventType.userId, active: eventType.active, durationMinutes: eventType.durationMinutes, requireEmailCode: eventType.requireEmailCode })
     .from(eventType)
     .where(and(eq(eventType.id, eventTypeId), eq(eventType.userId, hostId)))
     .for("update");
@@ -647,6 +672,8 @@ async function rescheduleBooking(selector: BookingActionSelector, startUtc: Date
     await checkCalendarConflict(transaction, existing.hostId, bufferedInterval(startUtc, endUtc, rules));
 
     const history = Array.isArray(existing.rescheduleHistory) ? existing.rescheduleHistory : [];
+    // Every move sends emails, so a guest cannot repeat it without end.
+    if (selector.kind === "invitee" && history.length >= 10) throw new TooManyMovesError();
     const [updated] = await transaction
       .update(booking)
       .set({

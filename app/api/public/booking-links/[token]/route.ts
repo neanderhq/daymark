@@ -1,3 +1,4 @@
+import { bookingSender } from "../../../../../server/booking-limits";
 import { bookingEmailConfigured } from "../../../../../server/booking-email";
 import { calendarErrorResponse } from "../../../../../server/google-calendar";
 import {
@@ -46,7 +47,8 @@ export async function GET(_request: Request, context: RouteContext) {
     const questions = link.kind === "event_type" ? await getQuestions(link.hostId) : [];
     const rules = await getAvailabilityRules(link.hostId);
     return Response.json({
-      canSendCode: bookingEmailConfigured(),
+      requiresCode: link.kind === "event_type" && link.requireEmailCode,
+      canSendEmail: bookingEmailConfigured(),
       kind: link.kind,
       bookingHorizonDays: rules.bookingHorizonDays,
       host: { name: link.hostName, timezone: link.hostTimezone, username: link.username },
@@ -112,7 +114,7 @@ export async function POST(request: Request, context: RouteContext) {
       inviteeEmail: validated.value.inviteeEmail,
       inviteeTimezone,
       answers: validated.value.answers,
-    }, body.verificationCode, body.resendCode === true);
+    }, { verificationCode: body.verificationCode, resendCode: body.resendCode === true, sender: bookingSender(request) });
   } catch (error) {
     const calendarUnavailable = calendarErrorResponse(error);
     if (calendarUnavailable) return calendarUnavailable;

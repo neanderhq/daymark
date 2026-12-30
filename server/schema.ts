@@ -20,6 +20,7 @@ export const eventType = pgTable(
     location: text("location"),
     slug: text("slug").notNull(),
     active: boolean("active").default(true).notNull(),
+    requireEmailCode: boolean("require_email_code").default(false).notNull(),
     isDefault: boolean("is_default").default(false).notNull(),
     createdAt: timestamp("created_at").defaultNow().notNull(),
     updatedAt: timestamp("updated_at")

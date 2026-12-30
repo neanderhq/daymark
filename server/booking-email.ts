@@ -80,6 +80,7 @@ export async function queueBookingEmails(transaction: DbTransaction, bookingId: 
   const answers = kind === "confirmed" ? await transaction.select({ label: bookingAnswer.questionLabel, value: bookingAnswer.answer })
     .from(bookingAnswer).where(eq(bookingAnswer.bookingId, bookingId)).orderBy(asc(bookingAnswer.position)) : [];
 
+  const guestName = plainWords(record.guestName) ?? "";
   const hostEmail = record.hostEmail.toLowerCase();
   const recipients: EmailRecipient[] = [
     { audience: "guest", email: record.recipient, timezone: record.timezone, counterpart: record.hostName },
@@ -89,7 +90,7 @@ export async function queueBookingEmails(transaction: DbTransaction, bookingId: 
     })),
   ];
   if (record.hostWantsEmail && !recipients.some(({ email }) => email === hostEmail)) {
-    recipients.push({ audience: "host", email: hostEmail, timezone: record.hostTimezone, counterpart: record.guestName });
+    recipients.push({ audience: "host", email: hostEmail, timezone: record.hostTimezone, counterpart: guestName });
   }
 
   const title = meetingTitle(record);
@@ -109,42 +110,53 @@ export async function queueBookingEmails(transaction: DbTransaction, bookingId: 
     const [path, label] = forHost ? ["/dashboard/bookings/" + bookingId, "Open the booking"]
       : record.pollToken ? ["/polls/" + record.pollToken, "View poll result"]
         : ["/booking/" + record.token, kind === "cancelled" ? "Open your booking" : "View, change or cancel your booking"];
-    const cancelledBy = record.actor === "host" ? record.hostName : record.guestName;
+    const byGuest = record.actor !== "host";
+    const cancelledBy = !byGuest ? record.hostName : recipient.audience === "guest" ? "You" : guestName;
+    // What a guest typed goes to the host. Nobody proved the guest's address, so it is never mailed there.
+    const reason = !byGuest || forHost ? record.reason : recipient.audience === "guest" ? null : plainWords(record.reason);
     const message = {
       heading, title,
       rows: [
         { label: "When", value: meetingTime(record.start, record.end, recipient.timezone) },
         ...(before ? [{ label: "Before", value: meetingTime(new Date(before.startUtc), new Date(before.endUtc), recipient.timezone) }] : []),
-        { label: "With", value: forHost ? `${record.guestName} (${record.recipient})${others}` : recipient.counterpart },
+        { label: "With", value: forHost ? `${guestName} (${record.recipient})${others}` : recipient.counterpart },
         ...(kind === "cancelled" ? [] : [{ label: "Where", value: location ?? (forHost ? "No place set" : `Not set yet. ${record.hostName} will let you know.`) }]),
         ...(kind === "cancelled" ? [{ label: "Cancelled by", value: cancelledBy }] : []),
-        ...(kind === "cancelled" && record.reason ? [{ label: "Reason", value: record.reason }] : []),
-        ...(forHost ? answers : []),
+        ...(kind === "cancelled" && reason ? [{ label: "Reason", value: reason }] : []),
+        ...(forHost ? answers.map(({ label, value }) => ({ label, value: value.length > 500 ? value.slice(0, 500) + "… (open the booking to read all of it)" : value })) : []),
       ],
       action: origin ? { label, url: new URL(path, origin).href } : null,
     };
     // Only the guest gets a reminder, so only the guest's message reserves one.
     const scheduledFor = recipient.audience === "guest" && kind !== "cancelled" && reminderConfigured() ? pendingReminderTime(record.start) : null;
     const allowed = !isLimited(recipient.audience, record.limitNotifications) || await reserveBookingNotifications(
-      transaction, { hostId: record.hostId, recipient: recipient.email }, [
-        ...(emailConfigured ? [{ id }] : []),
+      transaction, { hostId: record.hostId, recipient: recipient.email, pool: pool(recipient.audience, record.pollId) }, [
+        ...(emailConfigured ? [{ id: reservationId(recipient.audience, record.pollId, id) }] : []),
         ...(scheduledFor ? [{ id: reminderReservationId(id), scheduledFor }] : []),
       ],
     );
     await transaction.insert(bookingEmail).values({
       id, bookingId, kind, revision, audience: recipient.audience, recipient: recipient.email,
       status: !allowed ? "limited" : emailConfigured ? "pending" : "unconfigured", sender: process.env.NEANDER_EMAIL_FROM,
-      subject: heading + ": " + (title + (forHost ? " with " + record.guestName : "")).replace(/[\r\n]+/g, " "),
+      subject: heading + ": " + (title + (forHost ? " with " + guestName : "")).replace(/[\r\n]+/g, " "),
       message: emailText(message), htmlMessage: emailHtml(message),
       calendarFile: kind === "cancelled" ? null : calendarFile({
         id: bookingId, start: record.start, end: record.end, stamp: record.updatedAt, revision,
-        name: forHost ? `${title} with ${record.guestName}` : title, location,
+        name: forHost ? `${title} with ${guestName}` : title, location,
       }),
     });
     ids.push(id);
   }
   return ids;
 }
+
+/** Guest's words for somebody else's mailbox: short and without links. */
+function plainWords(value: string | null) {
+  return value && value.replace(/(?:[a-z][a-z\d+.-]*:\/\/|www\.)\S+/gi, "[link removed]").slice(0, 200);
+}
+
+const pool = (audience: BookingEmailAudience, pollId: string | null) => audience === "guest" && !pollId ? "guest" : "added";
+const reservationId = (audience: BookingEmailAudience, pollId: string | null, id: string) => pool(audience, pollId) === "guest" ? "guest:" + id : id;
 
 function isLimited(audience: BookingEmailAudience, guestLimited: boolean) {
   return audience === "added" || (audience === "guest" && guestLimited);
@@ -167,16 +179,17 @@ async function deliverBookingEmail(id: string) {
   // outcome must not be resent automatically after a process exit or lost reply.
   const record = await database.transaction(async (transaction) => {
     const [candidate] = await transaction.select({
-      email: bookingEmail, hostId: booking.hostId, limitNotifications: booking.limitNotifications,
+      email: bookingEmail, hostId: booking.hostId, pollId: booking.pollId, limitNotifications: booking.limitNotifications,
     }).from(bookingEmail).innerJoin(booking, eq(booking.id, bookingEmail.bookingId))
       .where(and(eq(bookingEmail.id, id), eq(bookingEmail.status, "pending"), lte(bookingEmail.nextAttemptAt, now)))
       .for("update", { of: bookingEmail });
     if (!candidate?.email.sender) return;
-    const { email, hostId } = candidate;
+    const { email, hostId, pollId } = candidate;
     const limitNotifications = isLimited(email.audience, candidate.limitNotifications);
     // Refresh a delayed first attempt and charge every explicit provider retry separately.
     const allowed = !limitNotifications || await reserveBookingNotifications(
-      transaction, { hostId, recipient: email.recipient }, [{ id: email.firstAttemptAt ? crypto.randomUUID() : id }],
+      transaction, { hostId, recipient: email.recipient, pool: pool(email.audience, pollId) },
+      [{ id: reservationId(email.audience, pollId, email.firstAttemptAt ? crypto.randomUUID() : id) }],
     );
     await transaction.update(bookingEmail)
       .set(allowed ? { status: "unknown", firstAttemptAt: email.firstAttemptAt ?? now } : { status: "limited" })

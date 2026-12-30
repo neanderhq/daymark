@@ -210,7 +210,7 @@ assert.equal((await app(photoPath)).status, 401);
 const title = 'Daymark certification ' + randomUUID();
 const slug = 'staging-certification';
 const event = await data(await app('/api/event-type', 'PATCH', {
-  name: title, slug, durationMinutes: 5, description: '', location: 'Staging test', active: true,
+  name: title, slug, durationMinutes: 5, description: '', location: 'Staging test', active: true, requireEmailCode: true,
 }, true), 200, 'Configure the dedicated test scheduling page');
 await data(await app('/api/availability', 'PUT', {
   ranges: Array.from({ length: 7 }, (_, weekday) => ({ weekday, startMinute: 0, endMinute: 1439 })),
@@ -235,7 +235,7 @@ const { slots: pendingSlots } = await data(await app('/api/public/availability?'
 assert.ok(pendingSlots.includes(start));
 const codeMail = await received('Verify your email for Neander Meeting Booking', Date.now() + 120_000, existingMail);
 const message = await inbox('messages/' + encodeURIComponent(codeMail));
-const bookingCode = message.text?.match(/^Neander Meeting Booking booking code: ([A-Za-z0-9_-]{16})\s*$/m)?.[1];
+const bookingCode = message.text?.match(/^Neander Meeting Booking booking code: (\d{6})\s*$/m)?.[1];
 if (!bookingCode) throw new Error('The staging inbox did not contain a booking code');
 const booking = await data(await app('/api/public/bookings', 'POST', { ...details, verificationCode: bookingCode }),
   201, 'Create the verified booking and schedule its reminder');

@@ -77,6 +77,7 @@ export async function getPublicEvent(username: string, eventSlug: string, execut
       durationMinutes: eventType.durationMinutes,
       location: eventType.location,
       active: eventType.active,
+      requireEmailCode: eventType.requireEmailCode,
     },
   })
     // Keep a result row for a claim even when the corresponding profile is gone.

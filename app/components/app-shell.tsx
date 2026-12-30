@@ -169,25 +169,24 @@ function Sidebar({ rail = false, drawer = false, toggle, close, ...shell }: Shel
         {account && (
           <div data-side-account="" data-ui="account">
             <DropdownMenu.Root modal={false}>
-              <DropdownMenu.Trigger asChild>
-                <button type="button" data-side-person="" data-ui="user-menu" inert={rail}>
+              <Hint label={person} show={rail}><DropdownMenu.Trigger asChild>
+                <button type="button" data-side-person="" data-ui="user-menu">
                   <Avatar.Root data-ui="avatar" data-avatar="" aria-hidden="true" style={avatarStyle(account.id, person)}>{account.image && <Avatar.Image src={account.image} alt="" />}<Avatar.Fallback>{avatarInitials(person)}</Avatar.Fallback></Avatar.Root>
                   <span data-identity=""><span className="sr-only">User menu for </span><span data-account-name="" title={person}>{person}</span><span data-account-role="">{account.role}</span></span>
                   <ChevronsUpDown aria-hidden="true" />
                 </button>
-              </DropdownMenu.Trigger>
+              </DropdownMenu.Trigger></Hint>
               <DropdownMenu.Portal>
-                <DropdownMenu.Content data-side-menu="" data-motion="popup" side="top" align="start" sideOffset={8} collisionPadding={8}>
+                <DropdownMenu.Content data-side-menu="" data-motion="popup" side={rail ? "right" : "top"} align={rail ? "end" : "start"} sideOffset={rail ? 20 : 8} collisionPadding={8}>
                   <DropdownMenu.Label data-account-email="" title={account.email}>{account.email}</DropdownMenu.Label>
                   <DropdownMenu.Separator />
                   {account.page && <DropdownMenu.Item asChild><Link href={account.page.href} data-ui="account-page" onClick={follow(account.page.href, go)}><CircleUserRound aria-hidden="true" /><span>{account.page.label}</span></Link></DropdownMenu.Item>}
                   <ThemeItem />
+                  <DropdownMenu.Separator />
+                  <DropdownMenu.Item data-ui="sign-out" disabled={account.signingOut} onSelect={() => { close?.(); account.signOut() }}><LogOut aria-hidden="true" /><span>Sign out</span></DropdownMenu.Item>
                 </DropdownMenu.Content>
               </DropdownMenu.Portal>
             </DropdownMenu.Root>
-            <Hint label="Sign out" show={!drawer}>
-              <button type="button" data-side-icon="" aria-label="Sign out" disabled={account.signingOut} onClick={() => { close?.(); account.signOut() }}><LogOut aria-hidden="true" /></button>
-            </Hint>
           </div>
         )}
         {workspace && <div data-side-brand=""><span data-ui="brand-mark" aria-hidden="true">{brand.mark}</span><span data-ui="brand-name" data-app-wordmark="">{brand.name}</span></div>}
@@ -220,8 +219,9 @@ export function AppShell(props: ShellProps) {
             <Dialog.Root open={open} onOpenChange={setOpen}>
               <Dialog.Trigger asChild><button type="button" data-side-icon="" data-ui="menu-button" aria-label="Open menu"><Menu aria-hidden="true" /></button></Dialog.Trigger>
               <Dialog.Portal>
-                <Dialog.Overlay data-side-overlay="" />
+                <Dialog.Overlay data-side-overlay="" onPointerDownCapture={event => { event.currentTarget.dataset.overMenu = String(!!document.querySelector('[data-side-drawer] [data-side-person][aria-expanded="true"]')) }} />
                 <Dialog.Content data-side-drawer="" data-ui="drawer" aria-describedby={undefined}
+                  onPointerDownOutside={event => { if (document.querySelector('[data-side-overlay][data-over-menu="true"]')) event.preventDefault() }}
                   onOpenAutoFocus={event => { event.preventDefault(); (event.currentTarget as HTMLElement).focus() }}>
                   <Dialog.Title className="sr-only">Workspace menu</Dialog.Title>
                   <Sidebar {...props} drawer close={() => setOpen(false)} />

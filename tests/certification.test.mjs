@@ -31,7 +31,7 @@ async function certify(t, { missingHost = false } = {}) {
     to: [{ address: reader === 'host-reader' ? host : guest }],
   });
   const slots = Array.from({ length: 12 }, (_, index) => new Date(Date.now() + index * 5 * 60_000).toISOString());
-  const code = 'c'.repeat(16), ballotCode = 'v'.repeat(22);
+  const code = '204816', ballotCode = 'v'.repeat(22);
   let verified = false, votes = [], photo, booked, title;
 
   function identity(action, body) {

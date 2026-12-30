@@ -123,7 +123,7 @@ export function EmailSettings({ ready, waiting }: { ready: boolean; waiting: num
     } catch (error) { setProblem(words(error)); } finally { setSending(false); }
   }
   return <SettingRows>
-    <SettingRow id="sending" label="Sending" help={ready ? "Guests get a code, their booking and every change by email." : "Guests need a code from an email to book, so nobody can book right now. Ask the person who runs this app to set up email."}>
+    <SettingRow id="sending" label="Sending" help={ready ? "Guests get their booking and every change by email." : "Guests can book, but nobody gets an email about it. Event types that ask for an email code, and votes in polls, have to wait. Ask the person who runs this app to set up email."}>
       <Status tone={ready ? "success" : "warning"}>{ready ? "Works" : "Not set up"}</Status></SettingRow>
     {ready && <SettingRow id="waiting" label="Waiting emails" error={problem} help={waiting ? "The app tries again by itself." : "Everything is sent."}>
       {waiting ? <Button type="button" variant="secondary" disabled={sending} onClick={() => void retry()}>{sending ? "Sending…" : `Send ${waiting} now`}</Button> : "None"}</SettingRow>}

@@ -29,7 +29,7 @@ export default async function HomePage() {
   const [next, upcoming, events, [hours], polls, failed, calendar] = await Promise.all([
     listBookings(host.id, { view: "upcoming" }, 5),
     countBookings(host.id, { view: "upcoming" }),
-    db.select({ id: eventType.id, name: eventType.name, slug: eventType.slug, durationMinutes: eventType.durationMinutes, active: eventType.active })
+    db.select({ id: eventType.id, name: eventType.name, slug: eventType.slug, durationMinutes: eventType.durationMinutes, active: eventType.active, requireEmailCode: eventType.requireEmailCode })
       .from(eventType).where(eq(eventType.userId, host.id)).orderBy(desc(eventType.isDefault), asc(eventType.createdAt)),
     db.select({ total: count() }).from(availabilityRange).where(eq(availabilityRange.userId, host.id)),
     db.select({ id: poll.id, title: poll.title, votes: db.$count(pollVote, eq(pollVote.pollId, poll.id)) }).from(poll)
@@ -40,7 +40,10 @@ export default async function HomePage() {
   ]);
   const active = events.filter(event => event.active);
   const tasks: Task[] = [];
-  if (!bookingEmailConfigured()) tasks.push({ icon: Mail, title: "Guests can’t book yet", text: "This app can’t send emails, and a guest needs one to confirm a meeting.", href: "/settings/email", action: "See why" });
+  if (!bookingEmailConfigured()) {
+    for (const event of active) if (event.requireEmailCode) tasks.push({ icon: Mail, title: `Guests can’t book ${event.name}`, text: "It asks for an email code, and this app can’t send emails.", href: `/dashboard/event-type?page=${event.id}`, action: "Open event type" });
+    tasks.push({ icon: Mail, title: "This app can’t send emails yet", text: "Guests can book, but nobody gets an email about it.", href: "/settings/email", action: "See why" });
+  }
   if (calendar.reconnect) tasks.push({ icon: CalendarX, title: "Google Calendar is disconnected", text: "Nobody can book until it works again.", href: "/settings/calendar", action: "Reconnect" });
   if (!host.username) tasks.push({ icon: Link2, title: "Choose your name in the link", text: "Your booking pages need it before you can share them.", href: "/settings/profile", action: "Choose name" });
   if (!hours.total) tasks.push({ icon: Clock, title: "You have no open hours", text: "Guests see no free time.", href: "/dashboard/availability", action: "Set hours" });

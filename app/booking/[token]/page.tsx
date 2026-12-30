@@ -4,6 +4,7 @@ import { BookingConfirmationActions } from "../../components/booking-confirmatio
 import { CalendarPlus } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { CopyButton } from "../../components/copy-button";
 import { Facts, Place } from "../../components/booking-detail";
 import { PublicPage } from "../../components/public-page";
 import { Status } from "../../components/ui";
@@ -19,12 +20,11 @@ export const metadata = { title: "Booking details", referrer: "no-referrer", rob
 
 const deliveryLabels = {
   pending: "We’ll email these details shortly. You can also save this page.",
-  accepted: "We’ve emailed these details to you.",
-  failed: "We couldn’t email you. Your booking is saved, so keep this page.",
-  unknown: "We’re not sure the email arrived. Your booking is saved, so keep this page.",
-  unconfigured: "We couldn’t email you. Your booking is saved, so keep this page.",
+  failed: "We couldn’t email you. Your meeting is booked. Keep the link to this page: you need it to change or cancel.",
+  unknown: "We’re not sure the email arrived. Your meeting is booked. Keep the link to this page: you need it to change or cancel.",
+  unconfigured: "You won’t get an email. Your meeting is booked. Keep the link to this page: you need it to change or cancel.",
   superseded: "Keep this page for your booking details.",
-  limited: "No email was sent. Your booking is saved, so keep this page.",
+  limited: "No email was sent. Your meeting is booked. Keep the link to this page: you need it to change or cancel.",
 };
 
 const reminderLabels = {
@@ -90,6 +90,9 @@ export default async function BookingConfirmationPage({ params }: { params: Prom
   const reminderLabel = reminder && confirmedBooking.status === "active" && !hasStarted ? reminderLabels[reminder.status] : null;
   const isOneOffBooking = confirmedBooking.bookingLinkKind === "one_off";
   const cancelled = confirmedBooking.status === "cancelled", { hostName, inviteeTimezone: zone, startUtc, endUtc } = confirmedBooking;
+  const deliveryNote = cancelled ? delivery === "accepted" ? `We emailed this to ${confirmedBooking.inviteeEmail}.` : "No email about this was sent."
+    : delivery === "accepted" ? `We emailed these details to ${confirmedBooking.inviteeEmail}. If that address is wrong, keep the link to this page.`
+      : delivery ? deliveryLabels[delivery] : "Keep the link to this page: you need it to change or cancel.";
   const status = cancelled ? <Status tone="critical">Cancelled</Status> : hasStarted ? <Status tone="neutral">Started</Status> : <Status tone="success">Confirmed</Status>;
 
   return (
@@ -106,8 +109,8 @@ export default async function BookingConfirmationPage({ params }: { params: Prom
           ["Earlier times", confirmedBooking.rescheduleHistory.length > 0 && <ul>{confirmedBooking.rescheduleHistory.map((previous, index) => <li key={index}>{formatInstant(new Date(previous.startUtc), zone)}</li>)}</ul>],
           ...answers.map(({ questionLabel, answer }): [string, string] => [questionLabel, answer]),
         ]} />
-        <p data-note="">{delivery ? deliveryLabels[delivery] : "Save this page to keep your booking details."}{reminderLabel && ` ${reminderLabel}`}</p>
-        {!cancelled && <div><Button asChild data-action="secondary"><a href={`/api/public/bookings/${token}/calendar`} download><CalendarPlus aria-hidden />Add to your calendar</a></Button></div>}
+        <p data-note="">{deliveryNote}{reminderLabel && ` ${reminderLabel}`}</p>
+        {!cancelled && <div data-receipt-actions=""><Button asChild data-action="secondary"><a href={`/api/public/bookings/${token}/calendar`} download><CalendarPlus aria-hidden />Add to your calendar</a></Button><CopyButton value={new URL(`/booking/${token}`, process.env.DAYMARK_APP_URL).href} label="Copy link to this page" /></div>}
         {!cancelled && !hasStarted && (isOneOffBooking || confirmedBooking.username) && (
           <BookingConfirmationActions
             token={token}

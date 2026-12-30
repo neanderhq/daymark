@@ -30,7 +30,7 @@ export function SettingsFrame({ section, children }: { section: SectionId; child
         <SlideMark className="" />
         {settingGroups.map(group => <div key={group.name} role="group" aria-label={group.name}>
           <p>{group.name}</p>
-          {group.ids.map(id => <Link key={id} href={`/settings/${id}`} aria-current={id === target ? "page" : undefined} onNavigate={() => setTarget(id)}>{sections[id].label}</Link>)}
+          {group.ids.map(id => { const { icon: Icon, label } = sections[id]; return <Link key={id} href={`/settings/${id}`} aria-current={id === target ? "page" : undefined} onNavigate={() => setTarget(id)}><Icon aria-hidden />{label}</Link>; })}
         </div>)}
       </nav>
       <section aria-labelledby="section-title">

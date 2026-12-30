@@ -7,7 +7,7 @@ import { changeUsername, isRetiredDemoEvent, UsernameTakenError } from "../../..
 import { ensureSchedulingDefaults, hasOnlyKeys, invalidEventDetailsMessage, isUniqueViolation, readJsonBody, validateEventInput } from "../../../server/scheduling";
 import { eventType, user } from "../../../server/schema";
 
-const fields = ["name", "description", "durationMinutes", "location", "slug", "active"];
+const fields = ["name", "description", "durationMinutes", "location", "slug", "active", "requireEmailCode"];
 const retiredEventResponse = () => Response.json({ error: "This link can’t be used any more. Choose another ending.", field: "slug" }, { status: 409 });
 
 async function save(request: Request, create: boolean) {

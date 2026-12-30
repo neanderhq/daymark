@@ -139,7 +139,10 @@ test('bookings, polls and password links reach the right mailbox once', { skip: 
     assert.equal(results.filter(({ status }) => status === 'fulfilled').length, 1);
     const cancelled = take();
     assert.equal(cancelled.length, 2);
-    for (const { text, file } of cancelled) { assert.match(text, /Cancelled by: Lena Vogt\nReason: Ill today/); assert.equal(file, undefined); }
+    assert.match(cancelled[0].text, /Cancelled by: You/);
+    assert.doesNotMatch(cancelled[0].text, /Ill today/, 'A guest’s own words are not mailed to the address they typed');
+    assert.match(cancelled[1].text, /Cancelled by: Lena Vogt\nReason: Ill today/);
+    for (const { file } of cancelled) assert.equal(file, undefined);
   });
 
   await t.test('a failed or missing email service never undoes the booking', async () => {
@@ -234,10 +237,11 @@ test('bookings, polls and password links reach the right mailbox once', { skip: 
         hostId: 'host', eventTypeId: 'event', publicLink: { username: 'maya', eventSlug: 'intro' },
         startUtc: start(days), endUtc: new Date(start(days).getTime() + 1_800_000),
         inviteeName: 'Noor', inviteeEmail: 'noor@example.invalid', inviteeTimezone: 'Europe/Berlin', answers: [],
-      }, code, resend);
+      }, { verificationCode: code, resendCode: resend });
       return { status: response.status, body: await response.json() };
     };
-    const code = () => take().find(({ to, subject }) => to.startsWith('noor') && /^Verify/.test(subject))?.text.match(/([\w-]{16})$/m)[1];
+    await db.query("UPDATE event_type SET require_email_code = true WHERE id = 'event'");
+    const code = () => take().find(({ to, subject }) => to.startsWith('noor') && /^Verify/.test(subject))?.text.match(/ (\d{6})$/m)[1];
     const later = () => db.query("UPDATE verification SET expires_at = expires_at - interval '31 seconds' WHERE id LIKE 'daymark.booking-recipient:%' AND value <> 'attempt'");
     assert.equal((await ask(30)).status, 202);
     const first = code();
@@ -256,6 +260,94 @@ test('bookings, polls and password links reach the right mailbox once', { skip: 
     assert.equal((await ask(32)).status, 202);
     await later();
     assert.equal((await ask(32, undefined, true)).status, 429, 'One address still gets a limited number of codes');
+
+    await db.query("DELETE FROM verification WHERE id LIKE 'daymark.booking-recipient:%'");
+    take();
+    assert.equal((await ask(32)).status, 202);
+    const right = code(), wrong = right === '000000' ? '111111' : '000000';
+    const guesses = await Promise.all(Array.from({ length: 12 }, () => ask(32, wrong)));
+    assert.ok(guesses.every(({ status }) => status === 422));
+    assert.equal((await ask(32, right)).status, 422, 'After five wrong codes the right one is closed too');
+    assert.equal((await ask(32, undefined, true)).status, 429, 'A new code needs a short wait');
+    const { rows: [{ value }] } = await db.query("SELECT value FROM verification WHERE id LIKE 'daymark.booking-recipient:%'");
+    assert.equal(value, 'locked');
+    await later();
+    assert.equal((await ask(32, undefined, true)).status, 202);
+    assert.equal((await ask(32, code())).status, 201);
+    take();
+    await db.query("UPDATE event_type SET require_email_code = false WHERE id = 'event'");
+  });
+
+  await t.test('without a code a guest books at once, and a typed address changes nothing that was there', async () => {
+    const { createPublicBooking } = bookings;
+    const { createContact } = await import('../server/contacts.ts');
+    const { validateBookingInput } = await import('../server/bookings.ts');
+    const fresh = () => db.query("DELETE FROM verification WHERE id LIKE 'daymark.open-booking:%'");
+    const open = async (days, guest = {}, options = {}) => {
+      const { hours = 0, ...details } = guest, startUtc = new Date(start(days).getTime() + hours * 3_600_000);
+      try {
+        const response = await createPublicBooking({
+          hostId: 'host', eventTypeId: 'event', publicLink: { username: 'maya', eventSlug: 'intro' },
+          startUtc, endUtc: new Date(startUtc.getTime() + 1_800_000),
+          inviteeName: 'Stranger', inviteeEmail: 'known@example.invalid', inviteeTimezone: 'Europe/Berlin', answers: [], ...details,
+        }, options);
+        return { status: response.status, body: await response.json() };
+      } catch (error) { return { status: error.name === 'Error' ? error.constructor.name : error.name }; }
+    };
+    await createContact('host', { name: 'Known Guest', email: 'known@example.invalid' });
+    const first = await open(33), second = await open(34);
+    assert.deepEqual([first.status, second.status], [201, 201], 'A normal second booking works');
+    assert.deepEqual(Object.keys(first.body).sort(), ['confirmationToken', 'id']);
+    assert.notEqual(first.body.confirmationToken, second.body.confirmationToken);
+    const { rows } = await db.query("SELECT name FROM contact WHERE email = 'known@example.invalid'");
+    assert.deepEqual(rows, [{ name: 'Known Guest' }]);
+    const sent = take();
+    assert.equal(sent.length, 4);
+    for (const { to, text, html } of sent) if (to.startsWith('known')) assert.doesNotMatch(text + html, /Stranger/, 'The typed name never reaches the typed address');
+
+    await fresh();
+    const race = await Promise.all(Array.from({ length: 6 }, (_, index) => open(35, { inviteeEmail: `race${index}@example.invalid` })));
+    assert.equal(race.filter(({ status }) => status === 201).length, 1, 'One time is booked once');
+    take();
+
+    await fresh();
+    const { createBookingLink } = await import('../server/booking-links.ts');
+    await createBookingLink('host', { kind: 'one_off', meetingName: 'Once', durationMinutes: 30, description: null, location: null, proposedStarts: [start(36), start(37)] });
+    const { rows: [link] } = await db.query("SELECT id FROM booking_link WHERE meeting_name = 'Once'");
+    const once = await Promise.all([36, 37].map(days => open(days, { eventTypeId: undefined, publicLink: undefined, bookingLinkId: link.id })));
+    assert.equal(once.filter(({ status }) => status === 201).length, 1, `A one-off link works once: ${JSON.stringify(once)}`);
+    await db.query('DELETE FROM booking_link');
+    take();
+
+    await fresh();
+    const tries = [];
+    for (let index = 0; index < 8; index++) tries.push((await open(38 + index, { inviteeEmail: 'eager@example.invalid' })).status);
+    assert.deepEqual(tries, [201, 201, 201, 201, 201, 429, 429, 429], 'One address');
+    await fresh();
+    const sender = [];
+    for (let index = 0; index < 14; index++) sender.push((await open(47 + Math.floor(index / 7), { hours: (index % 7) * 0.5, inviteeEmail: `s${index}@example.invalid` }, { sender: '192.0.2.7' })).status);
+    assert.equal(sender.filter(status => status === 201).length, 12, 'One sender: ' + sender);
+    assert.equal((await open(50, { inviteeEmail: 'neighbour@example.invalid' }, { sender: '192.0.2.8' })).status, 201, 'Somebody else still books');
+    const { rows: kept } = await db.query("SELECT value FROM verification WHERE id LIKE 'daymark.open-booking:%'");
+    assert.doesNotMatch(JSON.stringify(kept), /192\.0|@/, 'No address is stored readable');
+    take();
+
+    await fresh();
+    await db.query("DELETE FROM booking_notification_reservation");
+    let token = (await open(52, { inviteeEmail: 'target@example.invalid' })).body.confirmationToken;
+    for (let index = 0; index < 10; index++) await bookings.rescheduleBookingByConfirmationToken({ confirmationToken: token, startUtc: start(index % 2 ? 52 : 53) });
+    await assert.rejects(bookings.rescheduleBookingByConfirmationToken({ confirmationToken: token, startUtc: start(53) }), /many times/);
+    assert.equal(take().filter(({ to }) => to.startsWith('target')).length, 10, 'One address gets at most ten emails a day');
+
+    for (const name of ['Win https://bad.example', 'www.bad.example', 'Two\nlines']) assert.equal(validateBookingInput({ name, email: 'a@example.invalid', timezone: 'UTC', startUtc: start(55).toISOString(), answers: [] }, []).ok, false, name);
+    await fresh();
+    const mailFrom = process.env.NEANDER_EMAIL_FROM;
+    delete process.env.NEANDER_EMAIL_FROM;
+    const silent = await open(56, { inviteeEmail: 'silent@example.invalid' });
+    process.env.NEANDER_EMAIL_FROM = mailFrom;
+    assert.equal(silent.status, 201, 'Booking works without email');
+    assert.equal(take().length, 0);
+    await db.query("DELETE FROM booking WHERE invitee_name = 'Stranger'");
   });
 
   await t.test('a voter can change a vote, and a booked poll is not in its own way', async () => {

@@ -42,7 +42,7 @@ type PublicLinkBase = {
 };
 
 export type PublicBookingLink =
-  | (PublicLinkBase & { kind: "event_type"; eventTypeId: string; proposedStarts: null })
+  | (PublicLinkBase & { kind: "event_type"; eventTypeId: string; requireEmailCode: boolean; proposedStarts: null })
   | (PublicLinkBase & { kind: "one_off"; eventTypeId: null; proposedStarts: Date[] });
 
 function normalizeOptionalText(value: unknown, maxLength: number): string | null | undefined {
@@ -226,6 +226,7 @@ export async function getPublicBookingLink(token: string): Promise<PublicBooking
       eventTypeLocation: eventType.location,
       eventTypeDurationMinutes: eventType.durationMinutes,
       eventTypeActive: eventType.active,
+      requireEmailCode: eventType.requireEmailCode,
     })
     .from(bookingLink)
     .innerJoin(user, eq(bookingLink.hostId, user.id))
@@ -266,6 +267,7 @@ export async function getPublicBookingLink(token: string): Promise<PublicBooking
       description: record.eventTypeDescription,
       location: record.eventTypeLocation,
       eventTypeId: record.eventTypeId,
+      requireEmailCode: record.requireEmailCode === true,
       proposedStarts: null,
     };
   }

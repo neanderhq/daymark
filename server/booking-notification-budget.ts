@@ -1,6 +1,6 @@
-import { and, eq, gt, inArray, lt, lte, ne, notInArray, or, sql } from "drizzle-orm";
+import { and, eq, gt, inArray, like, lt, lte, ne, notInArray, notLike, or, sql } from "drizzle-orm";
 import type { DbTransaction } from "./db";
-import { bookingEmail, bookingNotificationReservation } from "./schema";
+import { booking, bookingEmail, bookingNotificationReservation } from "./schema";
 
 const windowMs = 24 * 60 * 60_000;
 const rollingExpiry = sql`(clock_timestamp() at time zone 'UTC') + ${windowMs}::double precision * interval '1 millisecond'`;
@@ -43,7 +43,7 @@ export async function retireSupersededReminderReservations(
 
 export async function reserveBookingNotifications(
   transaction: DbTransaction,
-  { hostId, recipient }: { hostId: string; recipient: string },
+  { hostId, recipient, pool }: { hostId: string; recipient: string; pool: "added" | "guest" },
   reservations: { id: string; scheduledFor?: Date }[],
 ) {
   if (!reservations.length) return true;
@@ -55,8 +55,13 @@ export async function reserveBookingNotifications(
   const now = new Date(nowMs);
   const table = bookingNotificationReservation;
   await transaction.delete(table).where(lte(table.expiresAt, now));
-  const host = eq(table.hostId, hostId);
-  const mailbox = eq(table.recipient, recipient);
+  // Guests who booked for themselves have their own, wider allowance. Reminders are left out of it: each follows an email
+  // that was counted, and a host with many meetings ahead would otherwise run out.
+  const guests = pool === "guest", guestMail = like(table.id, "guest:%");
+  const guestReminder = sql`exists (select 1 from ${bookingEmail} join ${booking} on ${booking.id} = ${bookingEmail.bookingId}
+    where 'reminder:' || ${bookingEmail.id} = ${table.id} and ${booking.pollId} is null)`;
+  const host = and(eq(table.hostId, hostId), guests ? guestMail : sql`not (${guestMail} or ${guestReminder})`);
+  const mailbox = and(eq(table.recipient, recipient), guests ? notLike(table.id, "reminder:%") : undefined);
   const [usage] = await transaction.select({
     host: sql<number>`count(*) filter (where ${host})`.mapWith(Number),
     recipient: sql<number>`count(*) filter (where ${mailbox})`.mapWith(Number),
@@ -65,9 +70,10 @@ export async function reserveBookingNotifications(
     or(host, mailbox),
     notInArray(table.id, reservations.map(({ id }) => id)),
   ));
-  const hostLimit = configuredLimit(process.env.DAYMARK_UNVERIFIED_BOOKING_HOST_LIMIT, 20);
-  const recipientLimit = configuredLimit(process.env.DAYMARK_UNVERIFIED_BOOKING_RECIPIENT_LIMIT, 4);
-  if (usage.host + reservations.length > hostLimit || usage.recipient + reservations.length > recipientLimit) return false;
+  const hostLimit = guests ? 300 : configuredLimit(process.env.DAYMARK_UNVERIFIED_BOOKING_HOST_LIMIT, 20);
+  const recipientLimit = guests ? 10 : configuredLimit(process.env.DAYMARK_UNVERIFIED_BOOKING_RECIPIENT_LIMIT, 4);
+  const wanted = guests ? reservations.filter(({ scheduledFor }) => !scheduledFor).length : reservations.length;
+  if (usage.host + wanted > hostLimit || usage.recipient + wanted > recipientLimit) return false;
 
   // Keep outstanding reminders charged until a full window after their planned delivery.
   await transaction.insert(table).values(reservations.map(({ id, scheduledFor }) => ({

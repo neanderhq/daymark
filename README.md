@@ -1,6 +1,6 @@
 # Neander Meeting Booking · A Calendly clone you can customize
 
-Give each meeting its own booking link. A client picks an open time, verifies their email and gets a private receipt they can use to reschedule or cancel. You manage the bookings in a private dashboard.
+Give each meeting its own booking link. A client picks an open time and gets a private receipt they can use to reschedule or cancel. You manage the bookings in a private dashboard.
 
 [Try a sample booking](https://neander.ai/templates/calendly-clone#demo) · [Use Neander Meeting Booking in Neander](https://app.neander.ai/starter-templates/calendly)
 

@@ -2,6 +2,7 @@ import { asc, desc, eq } from "drizzle-orm";
 
 import { EventTypes } from "../../components/forms/event-types";
 import { WorkspaceHeader } from "../../components/workspace-header";
+import { bookingEmailConfigured } from "../../../server/booking-email";
 import { getDb } from "../../../server/db";
 import { requireHost } from "../../../server/host-page";
 import { ensureSchedulingDefaults, getQuestions } from "../../../server/scheduling";
@@ -19,8 +20,8 @@ export default async function EventTypesPage() {
   ]);
   return <>
     <WorkspaceHeader user={host} />
-    <EventTypes username={host.username} origin={new URL(process.env.DAYMARK_APP_URL!).origin}
-      events={events.map(({ id, name, description, durationMinutes, location, slug, active, isDefault, updatedAt }) => ({ id, name, description, durationMinutes, location, slug, active, isDefault, updatedAt: updatedAt.toISOString() }))}
+    <EventTypes canSendEmail={bookingEmailConfigured()} username={host.username} origin={new URL(process.env.DAYMARK_APP_URL!).origin}
+      events={events.map(({ id, name, description, durationMinutes, location, slug, active, requireEmailCode, isDefault, updatedAt }) => ({ id, name, description, durationMinutes, location, slug, active, requireEmailCode, isDefault, updatedAt: updatedAt.toISOString() }))}
       questions={questions.map(({ id, label, questionType, options, required }) => ({ id, label, questionType, options, required }))} />
   </>;
 }

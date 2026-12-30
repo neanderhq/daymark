@@ -40,10 +40,10 @@ export function emailText({ heading, title, rows, note, action }) {
   ].join("\n");
 }
 
-/** @param {string} value */
-function rowValue(value) {
+/** Only the place is made a link. Everything else may be typed by a stranger. @param {string} label @param {string} value */
+function rowValue(label, value) {
   const text = escapeHtml(value);
-  return /^https?:\/\/[^\s]+$/i.test(value) ? `<a href="${text}" style="color:#2563eb">${text}</a>` : text.replace(/\r\n|\r|\n/g, "<br>");
+  return label === "Where" && /^https?:\/\/[^\s]+$/i.test(value) ? `<a href="${text}" style="color:#2563eb">${text}</a>` : text.replace(/\r\n|\r|\n/g, "<br>");
 }
 
 /** @param {EmailMessage} message */
@@ -58,7 +58,7 @@ export function emailHtml({ heading, title, rows, note, action }) {
   const details = rows.map(({ label, value }) => `
             <tr>
               <td valign="top" style="padding:4px 16px 4px 0;color:#737373;font-size:14px;line-height:1.5;min-width:88px">${escapeHtml(label)}</td>
-              <td dir="auto" valign="top" style="padding:4px 0;color:#171717;font-size:14px;line-height:1.5;word-wrap:break-word;overflow-wrap:anywhere">${rowValue(value)}</td>
+              <td dir="auto" valign="top" style="padding:4px 0;color:#171717;font-size:14px;line-height:1.5;word-wrap:break-word;overflow-wrap:anywhere">${rowValue(label, value)}</td>
             </tr>`).join("");
 
   return `<!doctype html>

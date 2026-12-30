@@ -125,6 +125,7 @@
 [data-tick] > [data-slot="checkbox"] { margin-top: 2px; }
 [data-switch] { display: flex; align-items: center; justify-content: space-between; gap: 24px; cursor: pointer; }
 [data-switch] > span:first-child { font-weight: 500; }
+[data-receipt-actions] { display: flex; flex-wrap: wrap; gap: 8px; }
 [data-switch] small { display: block; font-size: 14px; font-weight: 400; color: var(--muted-foreground); }
 [data-link-box] { padding: 10px 12px; border-radius: 8px; background: var(--muted); overflow-wrap: anywhere; }
 [data-field] > p[data-link-box] { color: var(--foreground); }
@@ -231,11 +232,12 @@
 [data-ranges] > div { display: flex; align-items: center; gap: 8px; }
 
 /* Settings: its own menu beside one section. */
-[data-settings] { display: grid; gap: 24px 32px; grid-template-columns: 192px minmax(0, 1fr); align-items: start; }
+[data-settings] { display: grid; gap: 24px 32px; grid-template-columns: 200px minmax(0, 1fr); align-items: start; }
 [data-settings] > nav { display: grid; gap: 16px; }
 [data-settings] > nav > div { display: grid; gap: 2px; }
 [data-settings] > nav p { padding: 4px 12px; font-size: 12px; line-height: 16px; font-weight: 500; color: var(--muted-foreground); }
-[data-settings] > nav a { padding: 8px 12px; border-radius: 8px; font-weight: 500; color: var(--muted-foreground); }
+[data-settings] > nav a { display: flex; align-items: center; gap: 8px; height: 36px; padding-inline: 12px; border-radius: 8px; font-weight: 500; color: var(--muted-foreground); }
+[data-settings] > nav a > svg { width: 16px; height: 16px; flex: none; }
 [data-settings] > nav a:hover { color: var(--foreground); }
 [data-settings] > nav a[aria-current="page"] { background: var(--nav-active); color: var(--foreground); }
 [data-settings] > nav > [data-slide-mark] { border-radius: 8px; background: var(--nav-active); }
@@ -319,7 +321,7 @@ body [data-votes] > li:has(> label) { padding: 0; }
   [data-settings] > nav, [data-settings] > nav > div { display: flex; gap: 4px; }
   body [data-settings] > nav { position: relative; top: 0; margin-inline: -16px; padding-inline: 16px; overflow-x: auto; scrollbar-width: none; }
   [data-settings] > nav p { display: none; }
-  [data-settings] > nav a { padding-block: 12px; white-space: nowrap; }
+  [data-settings] > nav a { height: 44px; white-space: nowrap; }
   [data-public] { padding: 24px 16px 40px; }
   [data-form-actions] > button { flex: 1 1 auto; }
   [data-calendar-days] > button, [data-calendar-nav] > button { height: 44px; }

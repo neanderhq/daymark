@@ -29,7 +29,9 @@ type BookingWidgetProps = {
     kind: "event_type" | "one_off";
   };
   offeredStarts?: string[];
-  canSendCode?: boolean;
+  /** The host asks for a code from an email before the meeting is booked. */
+  requiresCode?: boolean;
+  canSendEmail?: boolean;
   hostName?: string;
   onBookingLinkUnavailable?: (message: "This link has already been used" | "This link is no longer available") => void;
   reschedule?: ({
@@ -97,7 +99,8 @@ export function BookingWidget({
   idPrefix = "booking",
   bookingLink,
   offeredStarts,
-  canSendCode = true,
+  requiresCode = false,
+  canSendEmail = true,
   hostName = "the host",
   onBookingLinkUnavailable,
   reschedule,
@@ -321,9 +324,10 @@ export function BookingWidget({
     ? { progress: "Step 2 of 2", heading: "Confirm your new time", submit: "Confirm new time", pending: "Moving…" }
     : verifyingEmail
       ? { progress: "Step 3 of 3", heading: "Check your email", submit: "Book meeting", pending: "Booking…" }
-      : { progress: "Step 2 of 3", heading: "Your details", submit: "Send email code", pending: "Sending code…" };
+      : requiresCode ? { progress: "Step 2 of 3", heading: "Your details", submit: "Send email code", pending: "Sending code…" }
+        : { progress: "Step 2 of 2", heading: "Your details", submit: "Book meeting", pending: "Booking…" };
 
-  if (!reschedule && !canSendCode) {
+  if (!reschedule && requiresCode && !canSendEmail) {
     return (
       <div data-widget="">
         <h2>Online booking is paused</h2>
@@ -334,7 +338,7 @@ export function BookingWidget({
 
   return (
     <div data-widget="">
-      <p>{selected ? formStep.progress : reschedule ? "Step 1 of 2" : "Step 1 of 3"}</p>
+      <p>{selected ? formStep.progress : reschedule || !requiresCode ? "Step 1 of 2" : "Step 1 of 3"}</p>
       <h2 ref={pickerHeading} tabIndex={-1} className={selected ? "sr-only" : undefined}>Choose a date and time</h2>
       {!selected && <>
         {mounted && (reschedule ? <p>Times are in {zoneName(timezone)}.</p>
@@ -365,7 +369,7 @@ export function BookingWidget({
           <p data-note=""><strong>{formatInstant(new Date(selected), timezone)}</strong><br />{zoneName(timezone, new Date(selected))} · {durationMinutes} minutes</p>
           {!reschedule && !verifyingEmail && <>
             <Input id={`${idPrefix}-name`} label="Your name" name="name" autoComplete="name" value={name} onChange={(event) => setName(event.target.value)} maxLength={80} required />
-            <Input id={`${idPrefix}-email`} label="Email" name="email" type="email" autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} maxLength={254} disabled={submitPending} required />
+            <Input id={`${idPrefix}-email`} label="Email" name="email" type="email" autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} maxLength={254} disabled={submitPending} hint={requiresCode || !canSendEmail ? undefined : "We send the booking to this address."} required />
             {questions.map((question) => {
               const inputId = `${idPrefix}-question-${question.id}`;
               const value = answers[question.id] ?? "";
@@ -381,7 +385,7 @@ export function BookingWidget({
           </>}
           {verifyingEmail && <>
             <p>We sent a code to {email}. It works for 10 minutes. Your time is booked when you enter it.</p>
-            <Input id={`${idPrefix}-verification-code`} label="Email code" autoComplete="one-time-code" autoCapitalize="none" spellCheck={false} value={verificationCode} onChange={(event) => setVerificationCode(event.target.value)} required />
+            <Input id={`${idPrefix}-verification-code`} label="Email code" hint="Six digits" autoComplete="one-time-code" inputMode="numeric" maxLength={12} spellCheck={false} value={verificationCode} onChange={(event) => setVerificationCode(event.target.value)} required />
             <p>No email? Check your spam folder.{" "}
               <button type="button" data-link="" disabled={submitPending || resendWait > 0} onClick={() => void submitBooking(undefined, true)}>
                 {resendWait > 0 ? `Send again in ${resendWait} s` : "Send again"}

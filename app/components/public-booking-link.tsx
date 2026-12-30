@@ -17,7 +17,8 @@ type LinkQuestion = {
 type PublicLink = {
   kind: "event_type" | "one_off";
   bookingHorizonDays: number;
-  canSendCode: boolean;
+  requiresCode: boolean;
+  canSendEmail: boolean;
   host: { name: string; timezone: string; username: string | null };
   meeting: { name: string; durationMinutes: number; description: string | null; location: string | null };
   questions: LinkQuestion[];
@@ -89,6 +90,6 @@ export function PublicBookingLink({ token }: { token: string }) {
 
   const { link } = state;
   return <PublicBooking host={link.host} meeting={link.meeting} note={link.kind === "one_off" ? "You can cancel this meeting later, but not move it to another time." : undefined}
-    questions={link.questions} horizonDays={link.bookingHorizonDays} canSendCode={link.canSendCode} idPrefix="booking-link"
+    questions={link.questions} horizonDays={link.bookingHorizonDays} requiresCode={link.requiresCode} canSendEmail={link.canSendEmail} idPrefix="booking-link"
     bookingLink={{ token, kind: link.kind }} offeredStarts={link.kind === "one_off" ? link.proposedStarts : undefined} onBookingLinkUnavailable={handleLinkUnavailable} />;
 }

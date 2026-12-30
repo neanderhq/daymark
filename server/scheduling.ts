@@ -15,6 +15,8 @@ export type EventTypeInput = {
   location: string | null;
   slug: string;
   active: boolean;
+  /** Left out by older callers, which leaves it as it is. */
+  requireEmailCode?: boolean;
 };
 
 export type QuestionInput = {
@@ -125,7 +127,8 @@ export function validateEventInput(body: Record<string, unknown>): Validated<Eve
     !Number.isInteger(body.durationMinutes) ||
     body.durationMinutes < 5 ||
     body.durationMinutes > 480 ||
-    typeof body.active !== "boolean"
+    typeof body.active !== "boolean" ||
+    (body.requireEmailCode !== undefined && typeof body.requireEmailCode !== "boolean")
   ) {
     return { ok: false, error: invalidEventDetailsMessage };
   }
@@ -146,6 +149,7 @@ export function validateEventInput(body: Record<string, unknown>): Validated<Eve
       location,
       slug,
       active: body.active,
+      ...(typeof body.requireEmailCode === "boolean" ? { requireEmailCode: body.requireEmailCode } : {}),
     },
   };
 }

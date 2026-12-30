@@ -3,6 +3,7 @@ import {
   BookingNotAvailableError,
   BookingNotFoundError,
   OneOffBookingCannotRescheduleError,
+  TooManyMovesError,
   SlotTakenError,
   StaleBookingDetailsError,
 } from "../../../server/bookings";
@@ -25,7 +26,7 @@ export function bookingActionErrorResponse(error: unknown) {
   if (error instanceof BookingNotAvailableError) {
     return Response.json({ error: "This booking can no longer be changed." }, { status: 409 });
   }
-  if (error instanceof OneOffBookingCannotRescheduleError) {
+  if (error instanceof OneOffBookingCannotRescheduleError || error instanceof TooManyMovesError) {
     return Response.json({ error: error.message }, { status: 409 });
   }
   if (error instanceof StaleBookingDetailsError) {

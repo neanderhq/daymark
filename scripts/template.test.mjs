@@ -248,8 +248,9 @@ test('availability and booking writes honor elapsed meeting time across a clock 
     export const googleBusyForDates = (hostId, dates) => { busyRequests.push({ hostId, dates }); return []; };
     export const calendarErrorResponse = () => null;
     export const recordCalendarFailure = () => {};
-    export const snapshotBookingCalendar = () => { throw new Error("Proof issuance must not call Google"); };
-    export const requireCurrentBookingCalendar = () => { throw new Error("Proof issuance must not enter a booking write"); };
+    export const bookingChecks = [];
+    export const snapshotBookingCalendar = hostId => { bookingChecks.push(hostId); throw new Error("This test stops before the booking is written"); };
+    export const requireCurrentBookingCalendar = () => { throw new Error("This test must not enter a booking write"); };
   `);
   const fixtures = new Map([
     ['./db', database],
@@ -286,7 +287,7 @@ test('availability and booking writes honor elapsed meeting time across a clock 
   const { POST: submitLinkBooking } = await import(linkBookingRoute.href);
   const { createBooking, rescheduleBookingAsHost, StaleBookingDetailsError } = await import('../server/bookings.ts');
   const { setDb } = await import(database);
-  const { busyRequests } = await import(calendar);
+  const { busyRequests, bookingChecks } = await import(calendar);
   const hostId = 'fixture-host';
   const eventTypeId = 'fixture-event';
   const bookingId = 'fixture-booking';
@@ -478,8 +479,10 @@ test('availability and booking writes honor elapsed meeting time across a clock 
     }),
   }), { params: Promise.resolve({ token }) });
   assert.equal((await submit(blockedStart)).status, 409);
-  const unconfigured = await submit(availableStart);
-  assert.equal(unconfigured.status, 503);
+  assert.deepEqual(bookingChecks, [], 'A blocked time is refused before anything else');
+  // Without a code to wait for, a free time goes straight on to the booking.
+  assert.equal((await submit(availableStart)).status, 500);
+  assert.deepEqual(bookingChecks, [hostId]);
   assert.equal(inserted.length, writes);
   assert.equal(oneOff.status, 'active');
 

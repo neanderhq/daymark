@@ -134,6 +134,13 @@
       "when": 1798598905323,
       "tag": "0018_booking_email_recipients",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1798603911082,
+      "tag": "0019_booking_email_code",
+      "breakpoints": true
     }
   ]
 }
