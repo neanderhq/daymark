@@ -4,7 +4,7 @@ export const reservedUsernameMessage = "The app uses this name itself. Choose an
 export const invalidTimezoneMessage = "Choose a time zone from the list.";
 export const invalidSlugMessage = "Use only small letters, numbers and single hyphens, such as maya-chen.";
 
-const reservedUsernames = new Set(["api", "booking", "booking-links", "dashboard", "link", "login", "polls", "settings", "signup"]);
+const reservedUsernames = new Set(["api", "booking", "booking-links", "confirm-email", "dashboard", "forgot-password", "invite", "link", "login", "polls", "ready", "reset-password", "settings", "setup", "signup"]);
 
 export function normalizeUserName(value: unknown): string | null {
   if (typeof value !== "string") return null;

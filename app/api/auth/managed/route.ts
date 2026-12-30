@@ -5,8 +5,9 @@ import { and, count, desc, eq, gt, gte, inArray, like, lt, lte, ne, notInArray, 
 import { authConfiguration, sessionCookie, sessionCookieName, sessionId, tenantAuth } from "../../../../server/auth";
 import { getDb, type DbTransaction } from "../../../../server/db";
 import { session as sessions, user, verification } from "../../../../server/auth-schema";
-import { normalizeUserName, normalizeWorkspaceName } from "../../../../server/profile-validation";
-import { claimAvailableUsername, claimUsername, UsernameTakenError } from "../../../../server/public-usernames";
+import { InvitationError, join, readInvitation } from "../../../../server/invitations";
+import { normalizeUserName } from "../../../../server/profile-validation";
+import { claimUsername, UsernameTakenError } from "../../../../server/public-usernames";
 import { isIanaTimezone } from "../../../../server/timezone";
 
 const expiresIn = 5 * 24 * 60 * 60 * 1000;
@@ -175,7 +176,19 @@ export async function POST(request: Request) {
     const account = await auth.getUser(identity.uid);
     const revokedBefore = Date.parse(account.tokensValidAfterTime ?? "");
     if (account.disabled || authenticatedAt.getTime() < revokedBefore) return Response.json({ error: "Sign in again." }, { status: 401 });
-    if (identity.email_verified !== true || account.emailVerified !== true || account.email?.toLowerCase() !== email.toLowerCase()) {
+    const [known] = await getDb().select({ left: user.deactivatedAt, unconfirmed: user.emailUnconfirmed }).from(user).where(eq(user.id, identity.uid)).limit(1);
+    if (known?.left) return Response.json({ error: "Your account was deactivated. Ask an admin of your workspace.", code: "DEACTIVATED" }, { status: 403 });
+    // Nobody gets in by opening an account alone. The invitation, or setting up the app, makes somebody a person here.
+    const invitation = known ? null : await readInvitation(input.invitation);
+    if (!known && !invitation) return Response.json({ error: "There is no account for this email address. Ask an admin to invite you.", code: "NO_ACCOUNT" }, { status: 403 });
+    const sameEmail = account.email?.toLowerCase() === email.toLowerCase();
+    let verified = sameEmail && identity.email_verified === true && account.emailVerified === true;
+    if (sameEmail && !verified && invitation?.state === "open" && invitation.proven && invitation.email === email.toLowerCase()) {
+      // The invitation reached this mailbox, so it also proves the address.
+      await auth.updateUser(identity.uid, { emailVerified: true });
+      verified = true;
+    }
+    if (!sameEmail || (!verified && !invitation && !known?.unconfirmed)) {
       return Response.json({ error: "Verify your email address before signing in.", code: "EMAIL_VERIFICATION_REQUIRED" }, { status: 403 });
     }
     const revocationCutoff = Number.isFinite(revokedBefore) ? new Date(revokedBefore) : undefined;
@@ -212,8 +225,9 @@ export async function POST(request: Request) {
         return { kind: "signed-out" as const };
       }
       // Calendar disconnect locks the host before dropping pending authorizations linked to sessions.
-      const [profile] = await transaction.select({ username: user.username }).from(user)
+      const [profile] = await transaction.select({ username: user.username, left: user.deactivatedAt, unconfirmed: user.emailUnconfirmed }).from(user)
         .where(eq(user.id, identity.uid)).for("no key update");
+      if (profile?.left) return { kind: "signed-out" as const };
       const forUser = eq(sessions.userId, identity.uid);
       // Remember this browser's same-account lease before removing expired or revoked leases.
       const [predecessor] = previousSessionId
@@ -248,7 +262,7 @@ export async function POST(request: Request) {
           }
           const [lease] = await transaction.select({ expiresAt: sessions.expiresAt }).from(sessions)
             .where(and(forUser, eq(sessions.id, recoveredId)));
-          if (lease) return { kind: "session" as const, cookie, expiresAt: lease.expiresAt, unnamed: false };
+          if (lease) return { kind: "session" as const, cookie, expiresAt: lease.expiresAt };
           // A consumed device ID remains bound to its original lease, including
           // when the browser missed the cookie and the original lease rotated.
           if (deviceId) return { kind: "stale-exchange" as const };
@@ -325,13 +339,9 @@ export async function POST(request: Request) {
           try { await claimUsername(transaction, profile.username, identity.uid); }
           catch (error) { if (!(error instanceof UsernameTakenError)) throw error; }
         }
+        if (verified && profile.unconfirmed) await transaction.update(user).set({ emailVerified: true, emailUnconfirmed: false }).where(eq(user.id, identity.uid));
       } else {
-        const username = await claimAvailableUsername(transaction, identity.uid);
-        await transaction.insert(user).values({
-          id: identity.uid, name, email: email.toLowerCase(),
-          emailVerified: true, timezone: input.timezone, username,
-          workspaceName: normalizeWorkspaceName(input.workspace) ?? undefined,
-        }).onConflictDoNothing({ target: user.id });
+        await join(transaction, input.invitation, { id: identity.uid, email: email.toLowerCase(), name, timezone: input.timezone, verified });
       }
       const nonce = randomBytes(32).toString("base64url");
       const recoverable = recoveryProof && (replaced.length > 0 || predecessorOwned || deviceId);
@@ -389,7 +399,7 @@ export async function POST(request: Request) {
         id, identifier, value: authenticatedAt.toISOString(), expiresAt: new Date(now.getTime() + issuanceWindow),
         createdAt: now, updatedAt: now,
       });
-      return { kind: "session" as const, cookie, expiresAt, unnamed: !profile && !normalizeWorkspaceName(input.workspace) };
+      return { kind: "session" as const, cookie, expiresAt };
     }, { isolationLevel: "read committed" }));
     if (session === exchangeBusy) return Response.json({ error: "Sign-in is busy. Try again shortly." }, { status: 503 });
     if (!session) return Response.json({ error: "Too many recent sign-ins. Try again shortly." }, { status: 429 });
@@ -409,13 +419,14 @@ export async function POST(request: Request) {
           : `Sign out on another device or replace the ${oldest}.`,
       }, { status: 429 });
     }
-    const response = NextResponse.json({ ok: true, unnamed: session.unnamed });
+    const response = NextResponse.json({ ok: true });
     response.cookies.set(sessionCookieName(), session.cookie, {
       httpOnly: true, sameSite: "lax", secure: new URL(process.env.DAYMARK_APP_URL!).protocol === "https:",
       path: "/", maxAge: Math.max(0, Math.ceil((session.expiresAt.getTime() - Date.now()) / 1000)),
     });
     return response;
   } catch (error) {
+    if (error instanceof InvitationError) return Response.json({ error: error.message, code: error.code }, { status: 403 });
     const code = (error as { code?: string }).code ?? "unavailable";
     const invalid = ["auth/argument-error", "auth/invalid-id-token", "auth/id-token-expired", "auth/id-token-revoked", "auth/user-disabled", "auth/user-not-found", "auth/tenant-id-mismatch"].includes(code);
     console.error("Managed sign-in failed", { code });

@@ -2,7 +2,7 @@ import { and, asc, eq } from "drizzle-orm";
 
 import { invalidSlugMessage, normalizeSlug, slugProblem } from "./profile-validation";
 import { getDb } from "./db";
-import { availabilityRange, bookingQuestion, eventType } from "./schema";
+import { availabilityRange, bookingQuestion, eventType, handedPage } from "./schema";
 
 export const invalidEventDetailsMessage = "Check the event details.";
 export const invalidQuestionDetailsMessage = "Check the question.";
@@ -377,6 +377,8 @@ export async function getOrCreateEventType(userId: string) {
   const existing = await database.select().from(eventType).where(and(eq(eventType.userId, userId), eq(eventType.isDefault, true))).limit(1);
   if (existing[0]) return existing[0];
 
+  // Somebody who left may have handed their first page over. Its address keeps leading there.
+  const [handed] = await database.select({ slug: handedPage.slug }).from(handedPage).where(and(eq(handedPage.userId, userId), eq(handedPage.slug, "30min"))).limit(1);
   const inserted = await database
     .insert(eventType)
     .values({
@@ -386,7 +388,7 @@ export async function getOrCreateEventType(userId: string) {
       description: null,
       durationMinutes: 30,
       location: null,
-      slug: "30min",
+      slug: handed ? "30min-new" : "30min",
       active: false,
       isDefault: true,
     })

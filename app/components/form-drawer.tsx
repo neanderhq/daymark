@@ -58,7 +58,7 @@ export function FormDrawer({ open, close, title, save, unsaved, action, pending 
 }
 
 /** One to three fields in a small window. */
-export function FormWindow({ open, close, title, description, save, unsaved, action, pending = "Saving…", shown = [], children }: Parameters<typeof FormDrawer>[0] & { description?: string }) {
+export function FormWindow({ open, close, title, description, save, unsaved, action, pending = "Saving…", shown = [], only = false, children }: Parameters<typeof FormDrawer>[0] & { description?: string; /** Nothing is left to cancel. */ only?: boolean }) {
   const [asking, setAsking] = useState(false);
   const general = save.problem && !(save.problem.field && shown.includes(save.problem.field)) ? save.problem.text : "";
   useWarn(open && unsaved);
@@ -72,7 +72,7 @@ export function FormWindow({ open, close, title, description, save, unsaved, act
         {children}
         {general && <ErrorField>{general}</ErrorField>}
         <DialogFooter>
-          <Button type="button" variant="secondary" disabled={save.saving} onClick={leave}>Cancel</Button>
+          {!only && <Button type="button" variant="secondary" disabled={save.saving} onClick={leave}>Cancel</Button>}
           <Button type="submit" disabled={save.saving}>{save.saving ? pending : action}</Button>
         </DialogFooter>
       </form>

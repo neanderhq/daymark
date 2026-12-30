@@ -1,10 +1,12 @@
 contract_version: 1
-minimum_neander_release: "2026.12.1797191902"
+minimum_neander_release: "2026.12.1797524831"
 id: calendly
 title: Neander Meeting Booking
 description: >-
   Share reusable booking pages, one-off links and meeting polls with your
-  availability. Neander provisions managed sign-in, private profile photos,
+  availability. Whoever publishes the app sets up the workspace and invites
+  colleagues, who each have their own pages, hours and bookings. Neander
+  provisions managed sign-in, private profile photos,
   booking emails and scheduled meeting reminders. Invitees can download a
   calendar file and manage their booking from its private receipt.
 category: Scheduling
@@ -15,6 +17,8 @@ features:
   - Meeting polls
   - One-off booking links
   - Contacts
+  - Colleagues join by invitation, as admin or member
+  - Private by default, with work handed over when somebody leaves
   - Calendar file downloads
   - Managed sign-in and private profile photos
   - Booking confirmation and change emails

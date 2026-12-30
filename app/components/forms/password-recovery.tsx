@@ -5,7 +5,6 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState, type FormEvent } from "react";
 import { authClient } from "../auth-client";
 import { AuthFrame, AuthMessage, PasswordField } from "../auth-frame";
-import { NameWorkspace } from "./auth-forms";
 
 const offline = "We couldn’t connect. Check your connection and try again.";
 const waitSeconds = 60;
@@ -80,7 +79,6 @@ export function ResetPassword() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [changed, setChanged] = useState(false);
-  const [naming, setNaming] = useState(false);
   const go = () => { router.replace("/dashboard"); router.refresh(); };
 
   useEffect(() => {
@@ -107,12 +105,11 @@ export function ResetPassword() {
       }
       const signedIn = await authClient.signIn.email({ email: result.email!, password }).catch(() => null);
       if (!signedIn || signedIn.error) { setChanged(true); return; }
-      if (signedIn.unnamed) setNaming(true); else go();
+      go();
     } catch { setError(offline); }
     finally { setBusy(false); }
   }
 
-  if (naming) return <NameWorkspace done={go} />;
   if (token === null) return <AuthFrame title="Choose a new password" description="Checking your link…">{null}</AuthFrame>;
   if (changed) {
     return <AuthFrame title="Your password is changed" description="Sign in with your new password."><Link data-action="primary" href="/login">Sign in</Link></AuthFrame>;

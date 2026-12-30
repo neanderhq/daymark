@@ -11,7 +11,7 @@ import { PublicReceipt } from "../../components/public-receipt";
 import { Status } from "../../components/ui";
 import { bookingEmailStatus } from "../../../server/booking-email";
 import { getDb } from "../../../server/db";
-import { booking, bookingAnswer, bookingLink, bookingReminder, eventType, poll, user } from "../../../server/schema";
+import { booking, bookingAnswer, bookingLink, bookingReminder, eventType, poll, user, workspace } from "../../../server/schema";
 import { meetingFields, meetingLocation } from "../../../server/meeting-details";
 import { publicPictures } from "../../../server/public-pictures";
 import { getAvailabilityRules } from "../../../server/slots";
@@ -65,11 +65,12 @@ export default async function BookingConfirmationPage({ params }: { params: Prom
       hostName: user.name,
       username: user.username,
       image: user.image,
-      workspaceLogo: user.workspaceLogo,
+      workspaceLogo: workspace.logo,
     })
     .from(booking)
     .leftJoin(eventType, eq(booking.eventTypeId, eventType.id))
     .innerJoin(user, eq(booking.hostId, user.id))
+    .leftJoin(workspace, eq(workspace.id, user.workspaceId))
     .leftJoin(poll, eq(booking.pollId, poll.id))
     .leftJoin(bookingLink, eq(booking.bookingLinkId, bookingLink.id))
     .where(eq(booking.confirmationToken, token))

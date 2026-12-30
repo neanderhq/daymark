@@ -4,7 +4,7 @@ import { redirect } from "next/navigation";
 
 import { getAuth } from "./auth";
 import { getDb } from "./db";
-import { user } from "./schema";
+import { user, workspace } from "./schema";
 import { isIanaTimezone } from "./timezone";
 import { wantedPage, wantedPageHeader } from "./wanted-page";
 
@@ -17,9 +17,9 @@ export async function requireHost() {
   }
   const [host] = await getDb().select({
     id: user.id, name: user.name, email: user.email, image: user.image, timezone: user.timezone, username: user.username, bookingEmails: user.bookingEmails,
-    workspaceName: user.workspaceName, workspaceLogo: user.workspaceLogo,
-  }).from(user).where(eq(user.id, session.user.id)).limit(1);
+    role: user.role, teamEmails: user.teamEmails, emailUnconfirmed: user.emailUnconfirmed, workspaceId: workspace.id, workspaceName: workspace.name, workspaceLogo: workspace.logo,
+  }).from(user).innerJoin(workspace, eq(workspace.id, user.workspaceId)).where(eq(user.id, session.user.id)).limit(1);
   if (!host) redirect("/login");
-  const { workspaceName, workspaceLogo, ...person } = host;
-  return { ...person, workspace: { name: workspaceName, logo: workspaceLogo }, image: host.image ?? undefined, timezone: isIanaTimezone(host.timezone) ? host.timezone : "UTC" };
+  const { workspaceId, workspaceName, workspaceLogo, ...person } = host;
+  return { ...person, workspace: { id: workspaceId, name: workspaceName, logo: workspaceLogo }, image: host.image ?? undefined, timezone: isIanaTimezone(host.timezone) ? host.timezone : "UTC" };
 }

@@ -8,7 +8,7 @@ import { SlideMark } from "./motion";
 import { PageLoader } from "./page-loader";
 import { sections, settingGroups, type SectionId } from "./settings-sections";
 
-export function SettingsFrame({ section, children }: { section: SectionId; children: ReactNode }) {
+export function SettingsFrame({ section, admin, children }: { section: SectionId; admin: boolean; children: ReactNode }) {
   const path = usePathname(), menu = useRef<HTMLElement>(null);
   const [target, setTarget] = useState(section);
   useEffect(() => setTarget(section), [section, path]);
@@ -29,7 +29,7 @@ export function SettingsFrame({ section, children }: { section: SectionId; child
     <div data-settings="">
       <nav ref={menu} aria-label="Settings" data-stick="" data-slide-track="">
         <SlideMark className="" />
-        {settingGroups.map(group => <div key={group.name} role="group" aria-label={group.name}>
+        {settingGroups.filter(group => admin || !group.admins).map(group => <div key={group.name} role="group" aria-label={group.name}>
           <p>{group.name}</p>
           {group.ids.map(id => { const { icon: Icon, label } = sections[id]; return <Link key={id} href={`/settings/${id}`} aria-current={id === target ? "page" : undefined} onNavigate={() => setTarget(id)}><Icon aria-hidden />{label}</Link>; })}
         </div>)}

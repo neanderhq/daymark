@@ -91,10 +91,10 @@ export async function sendPicture(file: ReturnType<typeof storedPicture>, cache 
 }
 
 export const profilePhoto = (userId: string) => storedPicture("profile-photos", userId);
-export const workspaceLogo = (userId: string) => storedPicture("workspace-logos", userId);
+export const workspaceLogo = (workspaceId: string) => storedPicture("workspace-logos", workspaceId);
 
-function storedPicture(folder: string, userId: string) {
+function storedPicture(folder: string, id: string) {
   if (!process.env.NEANDER_STORAGE_BUCKET) throw new Error("Picture storage is still being provisioned.");
-  const key = folder + "/" + createHash("sha256").update(userId).digest("hex");
+  const key = folder + "/" + createHash("sha256").update(id).digest("hex");
   return new Storage({ projectId: process.env.GOOGLE_CLOUD_PROJECT }).bucket(process.env.NEANDER_STORAGE_BUCKET).file(key);
 }

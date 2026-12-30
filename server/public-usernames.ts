@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 import { and, eq, isNull, ne, sql } from "drizzle-orm";
 
 import { getDb, type DbTransaction } from "./db";
-import { eventType, user, verification } from "./schema";
+import { isReservedUsername, normalizeSlug } from "./profile-validation";
+import { eventType, handedPage, user, verification, workspace } from "./schema";
 
 const claimNamespace = "public-username";
 export const retiredUsernameMessage = "This booking link has been retired. Contact the host for a new one.";
@@ -66,10 +67,30 @@ export async function claimAvailableUsername(transaction: DbTransaction, ownerId
   throw new UsernameTakenError();
 }
 
+/** Starts from the person's own name, because colleagues and guests see it in every link. */
+export async function claimNamedUsername(transaction: DbTransaction, ownerId: string, name: string) {
+  const wanted = normalizeSlug(name.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 60).replace(/^-+|-+$/g, ""));
+  for (let number = 1; wanted && !isReservedUsername(wanted) && number <= 5; number++) {
+    const username = number === 1 ? wanted : `${wanted}-${number}`;
+    try {
+      await claimUsername(transaction, username, ownerId);
+      return username;
+    } catch (error) {
+      if (!(error instanceof UsernameTakenError)) throw error;
+    }
+  }
+  return claimAvailableUsername(transaction, ownerId);
+}
+
 export async function getPublicEvent(username: string, eventSlug: string, executor: Pick<DbTransaction, "select"> = getDb()) {
+  // A page keeps the address it was shared with, also when a colleague took it over.
+  const [handed] = await executor.select({ hostId: eventType.userId, eventId: eventType.id }).from(handedPage)
+    .innerJoin(user, eq(user.id, handedPage.userId)).innerJoin(eventType, eq(eventType.id, handedPage.eventTypeId))
+    .where(and(eq(user.username, username), eq(handedPage.slug, eventSlug), isNull(eventType.deletedAt))).limit(1);
   const [result] = await executor.select({
     claimedBy: verification.value,
-    host: { id: user.id, name: user.name, timezone: user.timezone, image: user.image, workspaceLogo: user.workspaceLogo },
+    host: { id: user.id, name: user.name, username: user.username, timezone: user.timezone, image: user.image },
+    workspaceLogo: workspace.logo,
     event: {
       id: eventType.id,
       name: eventType.name,
@@ -83,12 +104,13 @@ export async function getPublicEvent(username: string, eventSlug: string, execut
     // Keep a result row for a claim even when the corresponding profile is gone.
     .from(sql`(select 1) as requested`)
     .leftJoin(verification, usernameClaim(username)!)
-    .leftJoin(user, and(eq(user.username, username), eq(user.id, verification.value))!)
-    .leftJoin(eventType, and(eq(eventType.userId, user.id), eq(eventType.slug, eventSlug), isNull(eventType.deletedAt))!)
+    .leftJoin(user, handed ? eq(user.id, handed.hostId) : and(eq(user.username, username), eq(user.id, verification.value))!)
+    .leftJoin(workspace, eq(workspace.id, user.workspaceId))
+    .leftJoin(eventType, and(eq(eventType.userId, user.id), handed ? eq(eventType.id, handed.eventId) : eq(eventType.slug, eventSlug), isNull(eventType.deletedAt))!)
     .limit(1);
 
   if (result.claimedBy && !result.host) return { kind: "retired" } as const;
   if (isRetiredDemoEvent(username, eventSlug, result.claimedBy)) return { kind: "retired" } as const;
   if (!result.host || !result.event) return { kind: "missing" } as const;
-  return { kind: "event", host: result.host, event: result.event } as const;
+  return { kind: "event", host: { ...result.host, workspaceLogo: result.workspaceLogo }, event: result.event } as const;
 }

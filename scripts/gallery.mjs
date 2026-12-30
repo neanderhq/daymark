@@ -68,9 +68,9 @@ async function json(response, status, step) {
   return response.json();
 }
 
-async function prepareWorkspace(owner, visitor, origin, provider) {
+async function prepareWorkspace(owner, visitor, origin, provider, databaseUrl) {
   const write = { headers: { origin: origin.origin } };
-  await nativeLogin(owner, origin.origin, host, true);
+  await nativeLogin(owner, origin.origin, { ...host, databaseUrl }, true);
   await json(await owner.patch('/api/workspace', { ...write, data: { name: 'Fernbank Studio' } }), 200, 'Name the workspace');
   await json(await owner.patch('/api/event-type', { ...write, data: { ...discussion, username } }), 200, 'Set up the default booking page');
   await json(await owner.post('/api/event-type', { ...write, data: {
@@ -252,7 +252,7 @@ const images = await (async () => {
     browser = await chromium.launch();
     const context = await browser.newContext({ baseURL: origin.origin });
     const visitor = await browser.newContext({ baseURL: origin.origin });
-    const workspace = await prepareWorkspace(context.request, visitor.request, origin, provider);
+    const workspace = await prepareWorkspace(context.request, visitor.request, origin, provider, database);
     await pinBookingDates(db, workspace.booking.id);
     const frozen = once(app, 'message', { signal: AbortSignal.timeout(5000) });
     app.send(instant);

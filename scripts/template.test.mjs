@@ -16,11 +16,11 @@ import { requireCurrentPublicBooking, RetiredPublicBookingLinkError, runLockedBo
 
 test('credential forms require client readiness and use POST', async () => {
   const source = await readFile(new URL('../app/components/forms/auth-forms.tsx', import.meta.url), 'utf8');
-  const [readiness, signup, login] = source.split(/export function (?:SignupForm|LoginForm)\(/);
+  const [readiness, setup, login] = source.split(/export function (?:SetupForm|LoginForm)\(/);
   assert.match(readiness, /const \[ready, setReady\] = useState\(false\)/);
   assert.match(readiness, /useEffect\(\(\) => setReady\(true\), \[\]\)/);
   assert.match(login, /const busy = !ready \|\| pending;/);
-  for (const form of [signup, login]) {
+  for (const form of [setup, login]) {
     assert.match(form, /const ready = useClientReady\(\)/);
     assert.match(form, /<form\b[^>]*\bmethod="post"[^>]*\bonSubmit=\{submit\}/);
     assert.match(form, /<button\b[^>]*\btype="submit"[^>]*\bdisabled=\{(?:!ready \|\| pending|busy)\}/);
@@ -35,7 +35,7 @@ test('public usernames retain their claim and use one booking lookup', async () 
   const files = [
     'server/public-usernames.ts',
     'app/api/event-type/route.ts',
-    'app/api/auth/managed/route.ts',
+    'server/invitations.ts',
     'app/[username]/[eventSlug]/page.tsx',
     'app/api/public/availability/route.ts',
     'app/api/public/bookings/route.ts',
@@ -46,11 +46,11 @@ test('public usernames retain their claim and use one booking lookup', async () 
   assert.match(claims, /'infinity'::timestamp/);
   assert.match(claims, /onConflictDoNothing\(\{ target: verification.id \}\)/);
   assert.match(claims, /if \(claim\?\.ownerId !== ownerId\) throw new UsernameTakenError/);
-  assert.match(claims, /leftJoin\(user, and\(eq\(user.username, username\), eq\(user.id, verification.value\)\)/);
+  assert.match(claims, /leftJoin\(user, handed \? eq\(user.id, handed.hostId\) : and\(eq\(user.username, username\), eq\(user.id, verification.value\)\)/);
   assert.match(claims, /if \(result.claimedBy && !result.host\) return \{ kind: "retired" \}/);
   assert.match(rename, /transaction\(async \(transaction\)[\s\S]*changeUsername\(transaction, hostId, owner.username, username\)/);
   assert.match(claims, /function changeUsername[\s\S]*claimUsername\(transaction, from, hostId\)[\s\S]*claimUsername\(transaction, to, hostId\)[\s\S]*transaction.update\(user\)/);
-  assert.match(signup, /transaction\(async \(transaction\)[\s\S]*claimAvailableUsername\(transaction, identity.uid\)[\s\S]*transaction.insert\(user\)/);
+  assert.match(signup, /claimNamedUsername\(transaction, person.id, person.name\)[\s\S]*transaction.insert\(user\)/);
   assert.match(page, /await getPublicEvent\(publicUsername, publicEventSlug\)/);
   assert.match(page, /result\?\.kind === "retired"/);
   for (const route of [availability, bookings]) {
@@ -281,7 +281,7 @@ test('availability and booking writes honor elapsed meeting time across a clock 
   });
   t.after(() => hooks.deregister());
 
-  const { availabilityRange, availabilityOverride, availabilityRule, blockedTime, booking, bookingLink, eventType, user } = await import('../server/schema.ts');
+  const { availabilityRange, availabilityOverride, availabilityRule, blockedTime, booking, bookingLink, eventType, handedPage, user } = await import('../server/schema.ts');
   const { getAvailableSlots, getAvailableProposedStarts } = await import('../server/slots.ts');
   const { GET: monthAvailability } = await import(publicRoute.href);
   const { GET: linkAvailability } = await import(linkRoute.href);
@@ -301,6 +301,7 @@ test('availability and booking writes honor elapsed meeting time across a clock 
     startUtc: new Date('2030-03-11T12:00:00Z'), endUtc: new Date('2030-03-11T13:00:00Z'),
   };
   const rows = new Map([
+    [handedPage, []],
     [user, [{ id: hostId, timezone: hostTimezone }]],
     [eventType, [{ id: eventTypeId, userId: hostId, hostId, hostTimezone, active: true, durationMinutes }]],
     [availabilityRange, [{ weekday: 0, startMinute: 0, endMinute: 210 }]],
@@ -589,9 +590,10 @@ test('availability and booking writes honor elapsed meeting time across a clock 
       const { days } = await current.json();
       assert.deepEqual(days['2030-11-01'], [], 'An October booking counts in the same host-local week');
       assert.deepEqual(days['2030-11-04'], ['2030-11-04T14:00:00.000Z']);
-      assert.equal(reads.length, 7, 'One lookup, four configuration reads and two booking reads');
-      if (request === requestEventLink) assert.equal(reads[0], bookingLink);
-      assert.deepEqual(reads.slice(1), [availabilityRule, availabilityRange, availabilityOverride, blockedTime, booking, booking]);
+      // A page's address may lead to a colleague who took it over; a link names its page already.
+      const lookups = request === requestEventLink ? [bookingLink] : [handedPage, reads[1]];
+      assert.equal(reads.length, lookups.length + 6, 'The lookups, four configuration reads and two booking reads');
+      assert.deepEqual(reads, [...lookups, availabilityRule, availabilityRange, availabilityOverride, blockedTime, booking, booking]);
       assert.equal(busyRequests.length, 1);
       assert.equal(meetingLimitQueries.length, 1);
       const [{ sql, params }] = meetingLimitQueries;

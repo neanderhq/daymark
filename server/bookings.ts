@@ -565,6 +565,8 @@ async function getLockedBooking(transaction: BookingTransaction, selector: Booki
   await lockBookingHost(transaction, owner.hostId);
   const [record] = await transaction.select().from(booking).where(condition).for("update");
   if (!record) throw new BookingNotFoundError();
+  // A colleague got the meeting while this waited, so the wrong host is locked.
+  if (record.hostId !== owner.hostId) throw new BookingNotAvailableError();
   return record;
 }
 

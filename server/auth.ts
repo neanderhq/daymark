@@ -4,6 +4,7 @@ import { getAuth as firebaseAuth } from "firebase-admin/auth";
 import { and, eq, gt } from "drizzle-orm";
 import { getDb } from "./db";
 import { session, user } from "./schema";
+import { openOwnWorkspace } from "./workspaces";
 
 export function authConfiguration() {
   const config = {
@@ -34,6 +35,16 @@ export function tenantAuth() {
   return firebaseAuth(app).tenantManager().authForTenant(config.tenantId);
 }
 
+/** Google's sign-in service, asked as the browser would ask it. */
+export function identityRequest(action: string, body: Record<string, unknown>) {
+  const { apiKey, tenantId } = authConfiguration(), emulator = process.env.FIREBASE_AUTH_EMULATOR_HOST;
+  const host = "identitytoolkit.googleapis.com";
+  return fetch(`${emulator ? `http://${emulator}/${host}` : `https://${host}`}/v1/accounts:${action}?key=${encodeURIComponent(apiKey)}`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...body, tenantId }),
+    redirect: "error", cache: "no-store", signal: AbortSignal.timeout(8000),
+  });
+}
+
 export function sessionCookieName() {
   return "daymark." + authConfiguration().tenantId + ".session";
 }
@@ -57,12 +68,22 @@ async function getSession({ headers }: { headers: Headers }) {
     const identity = await tenantAuth().getUser(lease.userId);
     if (identity.disabled || lease.createdAt.getTime() < Date.parse(identity.tokensValidAfterTime ?? "")) return null;
     const [profile] = await getDb().select().from(user).where(eq(user.id, identity.uid)).limit(1);
-    return profile ? { user: profile, session: lease } : null;
+    // Somebody who left is out at once, on every page and every request.
+    if (!profile || profile.deactivatedAt) return null;
+    return { user: { ...profile, ...(profile.workspaceId ? { workspaceId: profile.workspaceId } : await openOwnWorkspace(profile)) }, session: lease };
   } catch (error) {
     const code = (error as { code?: string }).code;
     if (code === "auth/user-not-found") return null;
     throw error;
   }
+}
+
+/** The signed-in admin of a request, or the answer for everybody else. */
+export async function requireAdmin(request: Request) {
+  const session = await getSession({ headers: request.headers });
+  if (!session) return Response.json({ error: "Sign in required." }, { status: 401 });
+  if (session.user.role !== "admin") return Response.json({ error: "Only an admin can do this." }, { status: 403 });
+  return session.user;
 }
 
 // Existing pages and domain routes share this authoritative native session reader.

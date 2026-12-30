@@ -7,12 +7,13 @@ import { mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { initializeApp as adminApp, deleteApp as deleteAdminApp } from 'firebase-admin/app';
 import { getAuth as adminAuth } from 'firebase-admin/auth';
 import { initializeApp, deleteApp } from 'firebase/app';
 import { getAuth, connectAuthEmulator, signInWithEmailAndPassword, signOut } from 'firebase/auth';
+import { Client } from 'pg';
 
 const require = createRequire(import.meta.url);
 async function unusedPort() {
@@ -49,7 +50,7 @@ export async function startAuthEmulator() {
     const prior = process.env.FIREBASE_AUTH_EMULATOR_HOST;
     process.env.FIREBASE_AUTH_EMULATOR_HOST = '127.0.0.1:' + ports[0];
     const app = adminApp({ projectId }, projectId);
-    const tenant = await adminAuth(app).tenantManager().createTenant({ displayName: 'Daymark isolated verification', emailSignInConfig: { enabled: true, passwordRequired: true } });
+    const tenant = await adminAuth(app).tenantManager().createTenant({ displayName: 'Daymark isolated verification', emailSignInConfig: { enabled: true, passwordRequired: false } });
     const environment = { NEANDER_AUTH_PROJECT_ID: projectId, NEANDER_AUTH_TENANT_ID: tenant.tenantId,
       NEANDER_AUTH_API_KEY: 'daymark-emulator-api-key', NEANDER_AUTH_DOMAIN: projectId + '.firebaseapp.com',
       FIREBASE_AUTH_EMULATOR_HOST: '127.0.0.1:' + ports[0], DAYMARK_TEST_AUTH_EMULATOR_URL: origin,
@@ -65,6 +66,18 @@ export async function startAuthEmulator() {
   } catch (error) { await closeProcess(); throw error; }
 }
 
+/** People join by invitation. Tests about something else put a person straight into the database, with a workspace of their own. */
+export async function addPerson(id, { name = 'Fixture host', email, timezone = 'UTC', databaseUrl = process.env.DATABASE_URL }) {
+  const db = new Client({ connectionString: databaseUrl });
+  await db.connect();
+  try {
+    const username = 'host-' + createHash('sha256').update(id).digest('hex').slice(0, 12);
+    await db.query("INSERT INTO verification (id,identifier,value,expires_at) VALUES ($1,'public-username',$2,'infinity')", ['public-username:' + username, id]);
+    await db.query("INSERT INTO workspace (id,name) VALUES ($1,'My workspace')", [id]);
+    await db.query(`INSERT INTO "user" (id,name,email,email_verified,timezone,username,workspace_id,role) VALUES ($1,$2,$3,true,$4,$5,$1,'admin')`, [id, name, email.toLowerCase(), timezone, username]);
+  } finally { await db.end(); }
+}
+
 export async function nativeLogin(context, origin, credentials, create = false) {
   const response = await context.get(origin + '/api/auth/managed');
   assert.equal(response.status(), 200, await response.text());
@@ -76,7 +89,8 @@ export async function nativeLogin(context, origin, credentials, create = false) 
     const fixture = adminApp({ projectId: config.projectId }, randomUUID());
     try {
       const tenant = adminAuth(fixture).tenantManager().authForTenant(config.tenantId);
-      await tenant.createUser({ email: credentials.email, password: credentials.password, emailVerified: true });
+      const { uid } = await tenant.createUser({ email: credentials.email, password: credentials.password, emailVerified: true });
+      await addPerson(uid, credentials);
     } finally { await deleteAdminApp(fixture); }
   }
   const app = initializeApp(config, randomUUID());
@@ -86,7 +100,7 @@ export async function nativeLogin(context, origin, credentials, create = false) 
     const signed = await signInWithEmailAndPassword(auth, credentials.email, credentials.password);
     const result = await context.post(origin + '/api/auth/managed', { headers: { origin }, data: {
       idToken: await signed.user.getIdToken(), name: credentials.name, timezone: credentials.timezone ?? 'UTC',
-      deviceRecoveryId: credentials.deviceRecoveryId, browserId: credentials.browserId,
+      deviceRecoveryId: credentials.deviceRecoveryId, browserId: credentials.browserId, invitation: credentials.invitation,
     } });
     assert.equal(result.status(), credentials.expectedStatus ?? 200, await result.text());
     if ((credentials.expectedStatus ?? 200) !== 200) assert.equal(result.headers()['set-cookie'], undefined);

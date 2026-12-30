@@ -5,7 +5,7 @@ import { getDb } from "../../../server/db";
 import { invalidSlugMessage, isReservedUsername, normalizeSlug, reservedUsernameMessage } from "../../../server/profile-validation";
 import { changeUsername, isRetiredDemoEvent, UsernameTakenError } from "../../../server/public-usernames";
 import { ensureSchedulingDefaults, hasOnlyKeys, invalidEventDetailsMessage, isUniqueViolation, readJsonBody, validateEventInput } from "../../../server/scheduling";
-import { bookingLink, eventType, user } from "../../../server/schema";
+import { bookingLink, eventType, handedPage, user } from "../../../server/schema";
 
 const fields = ["name", "description", "durationMinutes", "location", "slug", "active", "requireEmailCode"];
 const onlyEventMessage = "This is your only event type. Add another one first, or pause this one.";
@@ -44,7 +44,10 @@ async function save(request: Request, create: boolean) {
       const [owner] = await transaction.select({ username: user.username }).from(user)
         .where(eq(user.id, hostId)).for("no key update");
       if (!owner) return Response.json({ error: "Sign in to manage your booking pages." }, { status: 401 });
+      // A page that was handed over keeps its address, so it can't get a second meaning.
+      const [handed] = await transaction.select({ slug: handedPage.slug }).from(handedPage).where(and(eq(handedPage.userId, hostId), eq(handedPage.slug, validated.value.slug))).limit(1);
       if (create) {
+        if (handed) return retiredEventResponse();
         if (!owner.username) return Response.json({ error: "Choose your name in the link first: Settings, then Profile." }, { status: 409 });
         if (isRetiredDemoEvent(owner.username, validated.value.slug, hostId)) return retiredEventResponse();
         const [page] = await transaction.insert(eventType).values({
@@ -66,6 +69,7 @@ async function save(request: Request, create: boolean) {
       if (!existing.isDefault && username !== undefined) {
         return Response.json({ error: "Change your name in the link under Settings, then Profile." }, { status: 400 });
       }
+      if (handed && validated.value.slug !== existing.slug) return retiredEventResponse();
       const nextUsername = username ?? owner.username;
       if ((existing.slug !== validated.value.slug || nextUsername !== owner.username)
           && isRetiredDemoEvent(nextUsername, validated.value.slug, hostId)) return retiredEventResponse();

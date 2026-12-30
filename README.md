@@ -44,7 +44,7 @@ Each project has its own bindings. Preview and published data stay separate. The
 
 Neander Meeting Booking uses Next.js, React, TypeScript, PostgreSQL and Drizzle. Use the Node and pnpm versions pinned in `mise.toml`. Start with the [development guide](docs/development.md), [test instructions](docs/testing.md) and [auth and provider coverage](docs/native-service-test-mapping.md).
 
-Use local emulators and disposable databases for verification only. Never run seeds or tests against a customer database. The repository includes versioned migrations and fictional sample data. The SQL seed creates no login credentials. Hosts sign up through managed authentication.
+Use local emulators and disposable databases for verification only. Never run seeds or tests against a customer database. The repository includes versioned migrations and fictional sample data. The SQL seed creates no login credentials. Whoever publishes the app sets up its workspace with a link from their email and invites everybody else.
 
 `.neander/template.yaml` defines the catalog metadata, sample data initialization and verification commands. Neander’s publisher verifies a pinned Git commit and registers the tested images. Source changes go through review and publication. To update an existing app, publish it again from its project.
 

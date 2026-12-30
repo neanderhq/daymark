@@ -21,7 +21,7 @@ import { Button, SearchSelect, Status } from "../ui";
 import { zonesWith } from "../zones";
 import { guestsSeePhoto } from "../../../server/public-pictures";
 
-type Host = { id: string; name: string; email: string; timezone: string; username: string | null; image?: string };
+type Host = { id: string; name: string; email: string; timezone: string; username: string | null; image?: string; emailUnconfirmed: boolean };
 
 /** The photo or the logo. Without storage it says who can help instead of offering a button that fails. */
 function Picture({ address, storage, help, ...setting }: Omit<ComponentProps<typeof PictureSetting>, "onSave"> & { address: string; storage: boolean }) {
@@ -46,7 +46,7 @@ export function GeneralSettings({ workspace, storage }: { workspace: { name: str
   </SettingRows>;
 }
 
-export function ProfileSettings({ host, storage, origin }: { host: Host; storage: boolean; origin: string }) {
+export function ProfileSettings({ host, storage, origin, canEmail }: { host: Host; storage: boolean; origin: string; canEmail: boolean }) {
   const router = useRouter();
   const [unsaved, setUnsaved] = useState<Record<string, boolean>>({}), [zone, setZone] = useState(host.timezone), [problem, setProblem] = useState("");
   const dirty = (key: string) => (value: boolean) => setUnsaved(now => ({ ...now, [key]: value }));
@@ -65,11 +65,24 @@ export function ProfileSettings({ host, storage, origin }: { host: Host; storage
     <InlineText id="name" label="Name" help="Guests see it when they book." value={host.name} maxLength={80} autoComplete="name" onDirty={dirty("name")} onSave={name => save({ name })} />
     <InlineText id="link-name" label="Name in your links" help={host.username ? `Your pages start with ${origin}/${host.username}. Links you already shared stop working when you change it.` : `Not chosen yet. Your pages will start with ${origin}/ and this name.`} value={host.username ?? ""} maxLength={64} onDirty={dirty("link")}
       onSave={async username => { await send("/api/profile/link-name", "PUT", { username }); router.refresh(); }} />
-    <SettingRow id="email" label="Email" help="You sign in with this address, so it can’t be changed here.">{host.email}</SettingRow>
+    <OwnEmail email={host.email} unconfirmed={host.emailUnconfirmed} ready={canEmail} />
     <SettingRow id="zone" control="field" label="Time zone" help="Your hours and all times in this app use it. Meetings that are booked keep their moment." error={problem}>
       <SearchSelect id="zone" label="Time zone" value={zone} options={zonesWith(zone)} onChange={value => void chooseZone(value)} />
     </SettingRow>
   </SettingRows>;
+}
+
+/** Somebody who joined with a copied link shows here that the address is theirs. */
+function OwnEmail({ email, unconfirmed, ready }: { email: string; unconfirmed: boolean; ready: boolean }) {
+  const [sending, setSending] = useState(false), [sent, setSent] = useState(false), [problem, setProblem] = useState("");
+  async function ask() {
+    setSending(true); setProblem("");
+    try { await send("/api/auth/confirm-email", "POST", undefined, "The email could not be sent. Try again shortly."); setSent(true); } catch (error) { setProblem(words(error)); } finally { setSending(false); }
+  }
+  const open = unconfirmed && ready;
+  return <SettingRow id="email" label="Email" error={problem} help={!open ? "You sign in with this address, so it can’t be changed here." : sent ? "Open the link in the email to confirm this address." : "Confirm this address, so you get emails about your meetings."}>
+    <div data-inline="">{email}{open && <Button type="button" variant="secondary" disabled={sending || sent} onClick={() => void ask()}>{sent ? "Link sent" : sending ? "Sending…" : "Confirm address"}</Button>}</div>
+  </SettingRow>;
 }
 
 /** Hidden again on each visit. */
@@ -128,15 +141,20 @@ export function AppearanceSettings() {
   return <SettingRows><SettingRow id="look" control="wide" label="Colors"><ChoiceCards legend="Colors" options={looks} value={look} onChange={choose} /></SettingRow></SettingRows>;
 }
 
-export function NotificationSettings({ enabled, ready }: { enabled: boolean; ready: boolean }) {
-  const router = useRouter(), [on, setOn] = useState(enabled), [problem, setProblem] = useState("");
-  async function change(bookingEmails: boolean) {
-    setOn(bookingEmails); setProblem("");
-    try { await send("/api/settings/booking-emails", "PATCH", { bookingEmails }); notify("Saved."); router.refresh(); } catch (error) { setOn(!bookingEmails); setProblem(words(error)); }
+export function NotificationSettings({ enabled, team, ready, unconfirmed }: { enabled: boolean; team: boolean; ready: boolean; unconfirmed: boolean }) {
+  const router = useRouter(), [on, setOn] = useState({ bookingEmails: enabled, teamEmails: team }), [problem, setProblem] = useState<Partial<Record<keyof typeof on, string>>>({});
+  async function change(key: keyof typeof on, next: boolean) {
+    setOn(now => ({ ...now, [key]: next })); setProblem({});
+    try { await send("/api/settings/booking-emails", "PATCH", { [key]: next }); notify("Saved."); router.refresh(); } catch (error) { setOn(now => ({ ...now, [key]: !next })); setProblem({ [key]: words(error) }); }
   }
-  return <SettingRows><SettingRow id="booking-emails" control="switch" label="Meetings" error={problem} help={`Email me when somebody books, moves or cancels.${ready ? "" : " This app can’t send emails yet, so nothing arrives for now."}`}>
-    <Switch id="booking-emails" aria-describedby="booking-emails-help" checked={on} onCheckedChange={next => void change(next)} />
-  </SettingRow></SettingRows>;
+  const later = !ready ? " This app can’t send emails yet, so nothing arrives for now." : unconfirmed ? " Confirm your email address under Profile first." : "";
+  const row = (key: keyof typeof on, id: string, label: string, help: string) => <SettingRow id={id} control="switch" label={label} error={problem[key]} help={help + later}>
+    <Switch id={id} aria-describedby={`${id}-help`} checked={on[key]} onCheckedChange={next => void change(key, next)} />
+  </SettingRow>;
+  return <SettingRows>
+    {row("bookingEmails", "booking-emails", "Meetings", "Email me when somebody books, moves or cancels.")}
+    {row("teamEmails", "team-emails", "Team", "Email me when I get the work of a colleague who left.")}
+  </SettingRows>;
 }
 
 export function EmailSettings({ ready, waiting }: { ready: boolean; waiting: number }) {

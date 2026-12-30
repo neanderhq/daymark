@@ -7,15 +7,14 @@ import { setTimeout as delay } from 'node:timers/promises';
 const origin = new URL(process.env.NEANDER_CERTIFICATION_ORIGIN);
 assert.equal(origin.protocol, 'https:');
 assert.equal(origin.href, origin.origin + '/');
-const mailboxToken = process.env.NEANDER_CERTIFICATION_MAIL_TOKEN;
-const mailbox = process.env.NEANDER_CERTIFICATION_INBOX;
-assert.ok(mailboxToken && mailbox);
-// The runner makes a separate inbox for the host, so host and guest mail never mix.
-const host = {
-  address: process.env.NEANDER_CERTIFICATION_OWNER_INBOX,
-  token: process.env.NEANDER_CERTIFICATION_OWNER_MAIL_TOKEN,
-};
-assert.ok(host.address && host.token, 'Require the run-scoped host inbox');
+// Whoever published the app sets it up. The runner makes separate inboxes for a guest and for a colleague,
+// so their mail never mixes.
+const host = { address: process.env.NEANDER_CERTIFICATION_INBOX, token: process.env.NEANDER_CERTIFICATION_MAIL_TOKEN };
+const colleague = { address: process.env.NEANDER_CERTIFICATION_MEMBER_INBOX, token: process.env.NEANDER_CERTIFICATION_MEMBER_MAIL_TOKEN };
+const mailbox = process.env.NEANDER_CERTIFICATION_GUEST_INBOX;
+const mailboxToken = process.env.NEANDER_CERTIFICATION_GUEST_MAIL_TOKEN;
+assert.ok(host.address && host.token, 'Require the publisher inbox');
+assert.ok(colleague.address && colleague.token && mailbox && mailboxToken, 'Require the run-scoped guest and colleague inboxes');
 
 async function web(url, options = {}) {
   return fetch(url, { redirect: 'error', signal: AbortSignal.timeout(20_000), ...options });
@@ -26,7 +25,7 @@ async function data(response, expected, operation) {
   return response.json();
 }
 
-let cookie;
+let cookie, member;
 const edgeRetryDelays = [1000, 2000, 4000, 8000, 15000, 15000];
 
 function isEdgeFallback(response) {
@@ -34,11 +33,11 @@ function isEdgeFallback(response) {
     /^neutral-edge-[a-z0-9-]+-v1$/.test(response.headers.get('x-neander-route-proof') ?? '');
 }
 
-async function app(path, method = 'GET', body, authenticated = false) {
+async function app(path, method = 'GET', body, authenticated = false, as = cookie) {
   const headers = { Origin: origin.origin };
   if (authenticated) {
-    assert.ok(cookie, 'Missing test app session');
-    headers.Cookie = cookie;
+    assert.ok(as, 'Missing test app session');
+    headers.Cookie = as;
   }
   if (body !== undefined && !Buffer.isBuffer(body)) {
     headers['Content-Type'] = 'application/json';
@@ -57,33 +56,45 @@ async function app(path, method = 'GET', body, authenticated = false) {
   return response;
 }
 
-// Each certification publishes into a fresh Identity Platform tenant, so no host account exists
-// until this run creates one and verifies the address in the host inbox.
-async function hostMail(path) {
-  return data(await web('https://api.mail.tm' + path, { headers: { Authorization: 'Bearer ' + host.token } }),
-    200, 'Read the host inbox');
-}
-
-// Identity Platform action links name their tenant and API key; accept only this tenant's code.
-async function verificationCode(config) {
+/** Waits for a message that holds the link somebody needs, and returns what `find` reads from it. */
+async function mailedLink(reader, seen, find, failure) {
+  const read = path => web('https://api.mail.tm' + path, { headers: { Authorization: 'Bearer ' + reader.token } })
+    .then(response => data(response, 200, 'Read a run-scoped inbox'));
   const deadline = Date.now() + 150_000;
   while (Date.now() < deadline) {
-    for (const listed of (await hostMail('/messages'))['hydra:member']) {
-      const message = await hostMail('/messages/' + encodeURIComponent(listed.id));
+    for (const listed of (await read('/messages'))['hydra:member']) {
+      if (seen.has(listed.id)) continue;
+      const message = await read('/messages/' + encodeURIComponent(listed.id));
       // The default Identity Platform email may have no plain-text part.
       const content = [message.text ?? '', ...(message.html ?? [])].join('\n');
       for (const raw of content.match(/https:\/\/[^\s<>"']+/g) || []) {
-        const outer = URL.parse(raw.replaceAll('&amp;', '&'));
-        const action = outer && (URL.parse(outer.searchParams.get('link') ?? '') ?? outer);
-        if (action?.searchParams.get('mode') !== 'verifyEmail' || !action.searchParams.get('oobCode')) continue;
-        if (action.searchParams.get('tenantId') !== config.tenantId
-          || action.searchParams.get('apiKey') !== config.apiKey) continue;
-        return action.searchParams.get('oobCode');
+        const url = URL.parse(raw.replaceAll('&amp;', '&'));
+        const found = url && find(url);
+        if (found) return found;
       }
     }
     await delay(3_000);
   }
-  assert.fail('The verification email for the new host did not arrive');
+  assert.fail(failure);
+}
+
+/** The link in the publisher's email has to belong to this tenant and lead back to this app. */
+function setupCode(config) {
+  return url => {
+    const action = URL.parse(url.searchParams.get('link') ?? '') ?? url;
+    const next = URL.parse(action.searchParams.get('continueUrl') ?? '');
+    if (action.searchParams.get('mode') !== 'signIn' || next?.origin !== origin.origin || next.pathname !== '/setup') return null;
+    if (action.searchParams.get('tenantId') !== config.tenantId || action.searchParams.get('apiKey') !== config.apiKey) return null;
+    return action.searchParams.get('oobCode');
+  };
+}
+
+const invitationToken = url => url.origin === origin.origin && url.pathname === '/invite' ? new URLSearchParams(url.hash.slice(1)).get('token') : null;
+
+async function session(idToken, name, invitation) {
+  const opened = await app('/api/auth/managed', 'POST', { idToken, name, timezone: 'UTC', invitation });
+  assert.equal(opened.status, 200, 'Exchange the real Firebase token');
+  return opened.headers.getSetCookie()[0]?.split(';', 1)[0];
 }
 
 async function signIn() {
@@ -94,28 +105,36 @@ async function signIn() {
     { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ...fields, tenantId: config.tenantId }) },
   );
-  const name = 'Daymark staging certification';
-  const password = 'Daymark-cert-' + randomUUID();
-  const created = await data(await send('signUp', { email: host.address, password, returnSecureToken: true }),
-    200, 'Create the host account in this tenant');
-  const unverified = await data(await app('/api/auth/managed', 'POST', {
-    idToken: created.idToken, name, timezone: 'UTC',
-  }), 403, 'An unverified address cannot open a session');
-  assert.equal(unverified.code, 'EMAIL_VERIFICATION_REQUIRED');
-  await data(await send('sendOobCode', { requestType: 'VERIFY_EMAIL', idToken: created.idToken }),
-    200, 'Send the verification email');
-  await data(await send('update', { oobCode: await verificationCode(config) }), 200, 'Verify the host address');
+  // A fresh app has nobody in it. Its publisher sets it up with a link from the email.
+  assert.equal((await data(await app('/api/setup'), 200, 'Read whether the app is set up')).setupRequired, true);
+  const older = new Set((await data(await web('https://api.mail.tm/messages', { headers: { Authorization: 'Bearer ' + host.token } }),
+    200, 'Read the publisher inbox'))['hydra:member'].map(message => message.id));
+  await data(await app('/api/setup', 'POST', { email: host.address }), 200, 'Ask for the setup link');
+  const name = 'Daymark staging certification', password = 'Daymark-cert-' + randomUUID();
+  await data(await app('/api/setup', 'PUT', {
+    email: host.address, code: await mailedLink(host, older, setupCode(config), 'The setup email did not arrive'),
+    workspace: 'Certification Studio', name, password, timezone: 'UTC',
+  }), 201, 'Set up the workspace');
+  assert.equal((await app('/api/setup', 'POST', { email: host.address })).status, 409, 'An app is set up once');
   const native = await data(await send('signInWithPassword', { email: host.address, password, returnSecureToken: true }),
-    200, 'Sign in with the verified host');
-  assert.equal(native.localId, created.localId);
-  const account = await data(await send('lookup', { idToken: native.idToken }), 200, 'Read the host account');
-  assert.ok(account.users?.some(user => user.localId === native.localId && user.emailVerified === true),
-    'The host must have a verified email in the active tenant');
-  const session = await app('/api/auth/managed', 'POST', { idToken: native.idToken, name, timezone: 'UTC' });
-  assert.equal(session.status, 200, 'Exchange the real Firebase token');
-  cookie = session.headers.getSetCookie()[0]?.split(';', 1)[0];
+    200, 'Sign in as the first person');
+  cookie = await session(native.idToken, name);
   const profile = await data(await app('/api/me', 'GET', undefined, true), 200, 'Read the persisted app session');
   assert.equal(profile.id, native.localId, 'The app session must belong to the native account');
+
+  // An account alone opens nothing. The invitation from the email does.
+  const created = await data(await send('signUp', { email: colleague.address, password, returnSecureToken: true }),
+    200, 'Create an account for the colleague');
+  const refused = await data(await app('/api/auth/managed', 'POST', { idToken: created.idToken, name: 'Certification colleague', timezone: 'UTC' }),
+    403, 'Nobody joins without an invitation');
+  assert.equal(refused.code, 'NO_ACCOUNT');
+  const { invited } = await data(await app('/api/people/invitations', 'POST', { emails: [colleague.address], role: 'member' }, true),
+    201, 'Invite a colleague');
+  assert.equal(invited[0].sent, true, 'The invitation goes out by email');
+  member = await session(created.idToken, 'Certification colleague',
+    await mailedLink(colleague, new Set(), invitationToken, 'The invitation did not arrive'));
+  assert.equal((await app('/api/people/invitations', 'POST', { emails: [mailbox], role: 'admin' }, true, member)).status, 403,
+    'Only an admin invites people');
   return profile.id;
 }
 
@@ -243,6 +262,8 @@ const path = '/api/public/bookings/' + encodeURIComponent(booking.confirmationTo
 try {
   assert.equal((await app('/booking/' + encodeURIComponent(booking.confirmationToken))).status, 200,
     'Reload the persisted booking');
+  assert.equal((await app('/api/bookings/' + encodeURIComponent(booking.id) + '/cancel', 'POST', { reason: 'Not mine' }, true, member)).status, 404,
+    'A colleague reaches no booking that is not theirs');
   const date = start.slice(0, 10);
   const nearby = new Date(Date.parse(start) + 5 * 60_000).toISOString();
   const availability = new URLSearchParams({ username: event.username, eventSlug: slug, tz: 'UTC', date });
@@ -277,5 +298,6 @@ try {
 } finally {
   await data(await app(path + '/cancel', 'POST', { reason: 'Staging certification completed' }), 200,
     'Clean up the certification booking');
+  await data(await app('/api/auth/managed', 'DELETE', undefined, true, member), 200, 'Close the session of the colleague');
   await data(await app('/api/auth/managed', 'DELETE', undefined, true), 200, 'Close the test session');
 }

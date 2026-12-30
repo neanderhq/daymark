@@ -1,8 +1,8 @@
 "use client";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState, type FormEvent } from "react";
-import { authClient, rememberWorkspace } from "../auth-client";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { authClient } from "../auth-client";
 import { send, words } from "../send";
 import { AuthFrame, AuthMessage, PasswordField } from "../auth-frame";
 
@@ -12,76 +12,118 @@ function useClientReady() {
   return ready;
 }
 
-export function SignupForm() {
+const browserZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+const NewPassword = () => <PasswordField autoComplete="new-password" minLength={8} maxLength={128} aria-describedby="password-hint"><p data-auth-hint="" id="password-hint">Use at least 8 characters.</p></PasswordField>;
+const signInLink = <Link data-action="secondary" href="/login">Sign in</Link>;
+
+/** The first person of a new app. The link in the email proves that they published it. */
+export function SetupForm({ email }: { email: string }) {
   const ready = useClientReady();
-  const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
-  const [pending, setPending] = useState(false);
+  const [code, setCode] = useState(""), [sentTo, setSentTo] = useState(""), [error, setError] = useState(""), [pending, setPending] = useState(false);
+  useEffect(() => {
+    const url = new URL(window.location.href), given = url.searchParams.get("oobCode");
+    if (!given) return;
+    window.history.replaceState(null, "", url.pathname);
+    setCode(given);
+  }, []);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setPending(true);
-    setError("");
-    try {
-      const values = new FormData(event.currentTarget);
-      const name = String(values.get("name")).trim();
-      if (!name) {
-        setError("Enter your name to create your account.");
-        return;
-      }
-      const result = await authClient.signUp.email({
-        name,
-        email: String(values.get("email")).trim().toLowerCase(),
-        password: String(values.get("password")),
-      });
-      if (result.error) {
-        setError(result.error.message?.toLowerCase().includes("already exists") ? "An account already uses that email address." : result.error.message || "We couldn’t create your account. Please try again.");
-        return;
-      }
-      rememberWorkspace(String(values.get("email")).trim().toLowerCase(), String(values.get("workspace")).trim());
-      setNotice(result.notice ?? "");
-    } catch {
-      setError("We couldn’t create your account. Check your connection and try again.");
-    } finally {
-      setPending(false);
-    }
-  }
-
-  return (
-    <AuthFrame title={notice ? "Check your email" : "Create your account"} description={notice ? "One step left before you can sign in." : "Set your hours and share a link people can use to book time with you."}
-      options={<Link data-action="secondary" href="/login">Sign in</Link>}>
-      <form data-auth-form="" method="post" onSubmit={submit}>
-        {notice ? <AuthMessage kind="notice">{notice}</AuthMessage> : <>
-          <div data-auth-field=""><label htmlFor="name">Your name</label><input id="name" name="name" autoComplete="name" maxLength={80} required /></div>
-          <div data-auth-field=""><label htmlFor="workspace">Workspace name</label><input id="workspace" name="workspace" autoComplete="organization" maxLength={80} required aria-describedby="workspace-hint" /><p data-auth-hint="" id="workspace-hint">Your company or team. You can change it later.</p></div>
-          <div data-auth-field=""><label htmlFor="email">Email address</label><input id="email" name="email" type="email" autoComplete="username" maxLength={254} required /></div>
-          <PasswordField autoComplete="new-password" minLength={8} maxLength={128} aria-describedby="password-hint"><p data-auth-hint="" id="password-hint">Use at least 8 characters.</p></PasswordField>
-          {error && <AuthMessage>{error}</AuthMessage>}
-          <button type="submit" data-action="primary" disabled={!ready || pending} aria-busy={pending}>{pending ? "Creating your account…" : "Create account"}</button>
-        </>}
-      </form>
-    </AuthFrame>
-  );
-}
-
-/** Asked once, when the name from the sign-up did not reach this browser. */
-export function NameWorkspace({ done }: { done: () => void }) {
-  const [error, setError] = useState(""), [pending, setPending] = useState(false);
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+    const values = new FormData(event.currentTarget), read = (name: string) => String(values.get(name) ?? "").trim();
+    const address = read("email").toLowerCase(), password = String(values.get("password") ?? "");
     setPending(true); setError("");
     try {
-      await send("/api/workspace", "PATCH", { name: String(new FormData(event.currentTarget).get("workspace")).trim() });
-      done();
-    } catch (failure) { setError(words(failure)); setPending(false); }
+      if (!code) { await send("/api/setup", "POST", { email: address }); setSentTo(address); return; }
+      await send("/api/setup", "PUT", { email: address, code, workspace: read("workspace"), name: read("name"), password, timezone: browserZone() });
+      const signedIn = await authClient.signIn.email({ email: address, password }).catch(() => null);
+      window.location.replace(signedIn && !signedIn.error ? "/dashboard" : "/login");
+    } catch (failure) { setError(words(failure)); }
+    finally { setPending(false); }
   }
-  return <AuthFrame title="Name your workspace" description="It stands at the top of the side panel. You can change it later." options={<button type="button" data-action="secondary" onClick={done}>Not now</button>}>
+
+  if (sentTo) return <AuthFrame title="Check your email" description={`If this app was published with ${sentTo}, a link is on its way. Open it to go on.`}>
+    <button type="button" data-action="secondary" onClick={() => setSentTo("")}>Use another email address</button>
+  </AuthFrame>;
+  return <AuthFrame title="Set up your workspace" description={code ? "You become its first admin. Your colleagues join by invitation." : "First show that this app is yours. We’ll send a link to the email address you published it with in Neander."}>
     <form data-auth-form="" method="post" onSubmit={submit}>
-      <div data-auth-field=""><label htmlFor="workspace">Workspace name</label><input id="workspace" name="workspace" autoComplete="organization" maxLength={80} required autoFocus aria-describedby="workspace-hint" /><p data-auth-hint="" id="workspace-hint">Your company or team.</p></div>
+      {code && <>
+        <div data-auth-field=""><label htmlFor="workspace">Company or team</label><input id="workspace" name="workspace" autoComplete="organization" maxLength={80} required aria-describedby="workspace-hint" /><p data-auth-hint="" id="workspace-hint">You can change it later.</p></div>
+        <div data-auth-field=""><label htmlFor="name">Your name</label><input id="name" name="name" autoComplete="name" maxLength={80} required /></div>
+      </>}
+      <div data-auth-field=""><label htmlFor="email">Email address</label><input id="email" name="email" type="email" autoComplete="username" maxLength={254} defaultValue={email} readOnly={!!code && !!email} required /></div>
+      {code && <NewPassword />}
       {error && <AuthMessage>{error}</AuthMessage>}
-      <button type="submit" data-action="primary" disabled={pending} aria-busy={pending}>{pending ? "Saving…" : "Save name"}</button>
+      <button type="submit" data-action="primary" disabled={!ready || pending} aria-busy={pending}>{code ? pending ? "Setting up…" : "Create workspace" : pending ? "Sending…" : "Send the link"}</button>
+      {code && error && <button type="button" data-action="secondary" disabled={pending} onClick={() => { setCode(""); setError(""); }}>Send a new link</button>}
     </form>
   </AuthFrame>;
+}
+
+type Invitation = { state: "open"; email: string; workspace: string } | { state: "used" | "ended"; workspace: string; invitedBy: string | null } | { state: "gone" };
+
+export function JoinForm() {
+  const [token, setToken] = useState<string | null>(null), [found, setFound] = useState<Invitation>(), [error, setError] = useState(""), [pending, setPending] = useState(false);
+  useEffect(() => {
+    const read = () => setToken(new URLSearchParams(window.location.hash.slice(1)).get("token") ?? "");
+    read();
+    window.addEventListener("hashchange", read);
+    return () => window.removeEventListener("hashchange", read);
+  }, []);
+  const look = useCallback(async () => {
+    if (token === null) return;
+    setError(""); setFound(undefined);
+    try { setFound(token ? await send<Invitation>("/api/invitations", "POST", { token }, "The invitation could not be opened. Try again.") : { state: "gone" }); } catch (failure) { setError(words(failure)); }
+  }, [token]);
+  useEffect(() => { void look(); }, [look]);
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (found?.state !== "open") return;
+    const values = new FormData(event.currentTarget), name = String(values.get("name")).trim();
+    if (!name) return setError("Enter your name.");
+    setPending(true); setError("");
+    try {
+      const joined = await authClient.join({ email: found.email, password: String(values.get("password")), name, invitation: token!, timezone: browserZone() });
+      if (joined.error) { setError(joined.error.message); return; }
+      window.location.replace("/dashboard");
+    } catch { setError("There is no connection right now. Check it and try again."); }
+    finally { setPending(false); }
+  }
+
+  if (!found) return error ? <AuthFrame title="Your invitation" description="It could not be opened."><AuthMessage>{error}</AuthMessage><button type="button" data-action="primary" onClick={() => void look()}>Try again</button></AuthFrame>
+    : <AuthFrame title="Your invitation" description="Opening your link…">{null}</AuthFrame>;
+  if (found.state === "gone") return <AuthFrame title="This invitation no longer works" description="It was cancelled, or the link is not complete. Ask the person who invited you for a new one." options={signInLink}>{null}</AuthFrame>;
+  if (found.state !== "open") {
+    const who = found.invitedBy ?? `an admin of ${found.workspace}`;
+    return found.state === "used" ? <AuthFrame title="This invitation was already used" description={`If that was you, sign in. If not, ask ${who} for a new one.`} options={signInLink}>{null}</AuthFrame>
+      : <AuthFrame title="This invitation has ended" description={`It worked for seven days. Ask ${who} to send it again.`} options={signInLink}>{null}</AuthFrame>;
+  }
+  return <AuthFrame title={`Join ${found.workspace}`} description="Set your hours and share a link people can use to book time with you.">
+    <form data-auth-form="" method="post" onSubmit={submit}>
+      <div data-auth-field=""><label htmlFor="email">Email address</label><input id="email" name="email" type="email" autoComplete="username" value={found.email} readOnly /></div>
+      <div data-auth-field=""><label htmlFor="name">Your name</label><input id="name" name="name" autoComplete="name" maxLength={80} required /></div>
+      <NewPassword />
+      {error && <AuthMessage>{error}</AuthMessage>}
+      <button type="submit" data-action="primary" disabled={pending} aria-busy={pending}>{pending ? "Joining…" : "Join"}</button>
+    </form>
+  </AuthFrame>;
+}
+
+/** Behind the link that a person gets who joined with a copied invitation. */
+export function ConfirmEmail() {
+  const [state, setState] = useState<"checking" | "done" | "gone" | "failed">("checking");
+  const confirm = useCallback(async () => {
+    setState("checking");
+    try {
+      const { ok } = await send<{ ok: boolean }>("/api/auth/confirm-email", "PUT", { token: new URLSearchParams(window.location.hash.slice(1)).get("token") });
+      setState(ok ? "done" : "gone");
+    } catch { setState("failed"); }
+  }, []);
+  useEffect(() => { void confirm(); }, [confirm]);
+  if (state === "checking") return <AuthFrame title="Confirm your email address" description="One moment…">{null}</AuthFrame>;
+  if (state === "failed") return <AuthFrame title="Confirm your email address" description="This did not work. Check your connection and try again."><button type="button" data-action="primary" onClick={() => void confirm()}>Try again</button></AuthFrame>;
+  return state === "done" ? <AuthFrame title="Your address is confirmed" description="You now get emails about your meetings."><Link data-action="primary" href="/dashboard">Open the app</Link></AuthFrame>
+    : <AuthFrame title="This link no longer works" description="A link works for one day. Send yourself a new one under Settings, then Profile."><Link data-action="primary" href="/settings/profile">Open settings</Link></AuthFrame>;
 }
 
 /** `next` is the page somebody wanted, for example from an email. */
@@ -94,7 +136,6 @@ export function LoginForm({ next = "/dashboard" }: { next?: string }) {
   const [showResend, setShowResend] = useState(false);
   const [pending, setPending] = useState(false);
   const [replacementCount, setReplacementCount] = useState(0);
-  const [naming, setNaming] = useState(false);
   const go = () => { router.replace(next); router.refresh(); };
   const recoveryId = useRef<string>(null);
 
@@ -136,7 +177,6 @@ export function LoginForm({ next = "/dashboard" }: { next?: string }) {
         setError(result.error.message || "We couldn’t sign you in. Please try again.");
         return;
       }
-      if (result.unnamed) return setNaming(true);
       go();
     } catch {
       setError("We couldn’t sign you in. Check your connection and try again.");
@@ -146,10 +186,9 @@ export function LoginForm({ next = "/dashboard" }: { next?: string }) {
   }
 
   const busy = !ready || pending;
-  if (naming) return <NameWorkspace done={go} />;
   return (
     <AuthFrame title="Welcome back" description="Sign in to manage your hours and bookings."
-      options={<Link data-action="secondary" href="/signup">Create an account</Link>}>
+      footer="Invited? Open the link in your email. No invitation yet? Ask an admin of your company.">
       <form data-auth-form="" method="post" onSubmit={submit} onChange={clearRecovery}>
         <div data-auth-field=""><label htmlFor="email">Email address</label><input id="email" name="email" type="email" autoComplete="username" maxLength={254} required /></div>
         <PasswordField autoComplete="current-password"><Link data-auth-link="" href="/forgot-password">Forgot password?</Link></PasswordField>
