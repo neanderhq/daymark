@@ -13,7 +13,7 @@ import { Input, Status, type Tone } from "./ui";
 
 export type { BookingRecord };
 
-function ChangePlace({ record, close }: { record: BookingRecord; close: () => void }) {
+function ChangePlace({ record, canSendEmail, close }: { record: BookingRecord; canSendEmail: boolean; close: () => void }) {
   const router = useRouter(), before = record.place ?? "", [place, setPlace] = useState(before), id = `place-${record.id}`;
   const people = record.attendees.length + 1;
   const save = useSave(async () => {
@@ -21,11 +21,12 @@ function ChangePlace({ record, close }: { record: BookingRecord; close: () => vo
     close(); notify("Place changed."); router.refresh();
   });
   return <FormWindow open close={close} title={before ? "Change the place" : "Add a place"} save={save} unsaved={place !== before} action="Save"
-    description={`Only for this meeting. ${people === 1 ? `${record.guest.name} gets` : `All ${people} guests get`} an email with a new calendar file.`}>
+    description={`Only for this meeting. ${!canSendEmail ? `This app can’t send emails yet, so tell ${people === 1 ? record.guest.name : `all ${people} guests`} yourself.`
+      : `${people === 1 ? `${record.guest.name} gets` : `All ${people} guests get`} an email with a new calendar file.`}`}>
     <Input id={id} label="Where" optional maxLength={500} autoComplete="off" hint="A video link, a phone number or an address." value={place} onChange={({ target }) => { save.clear(); setPlace(target.value); }} />
   </FormWindow>;
 }
-export type BookingRules = { username: string | null; horizonDays: number };
+export type BookingRules = { username: string | null; horizonDays: number; canSendEmail: boolean };
 
 const states: Record<BookingRecord["state"], { tone: Tone; label: string }> = {
   upcoming: { tone: "success", label: "Confirmed" }, now: { tone: "info", label: "Happening now" },
@@ -67,7 +68,7 @@ export function BookingDetail({ record, timezone, rules, mode }: { record: Booki
     ]} />
     {record.state === "upcoming" && <BookingActions key={mode} initial={mode} authorization={{ kind: "host", bookingId: record.id }} username={record.source === "one-off" ? null : rules.username}
       eventSlug={record.eventSlug ?? ""} durationMinutes={Math.round((end.getTime() - start.getTime()) / 60_000)} timezone={timezone} horizonDays={record.source === "poll" ? null : rules.horizonDays} />}
-    {placing && record.state === "upcoming" && <ChangePlace record={record} close={() => setPlacing(false)} />}
+    {placing && record.state === "upcoming" && <ChangePlace record={record} canSendEmail={rules.canSendEmail} close={() => setPlacing(false)} />}
     {record.answers.length > 0 && <section><h3>Answers</h3><Facts items={record.answers.map(({ question, answer }) => [question, answer])} /></section>}
     {record.attendees.length > 0 && <section><h3>Also attending</h3>{record.attendees.map(person => <Person key={person.email} {...person} />)}</section>}
     {record.emails.length > 0 && <section><h3>Emails about this meeting</h3><Facts items={record.emails.map(({ audience, recipient, status }) => [audience === "host" ? "You" : recipient, sent[status]])} /></section>}

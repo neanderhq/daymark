@@ -6,6 +6,7 @@ import { BookingsList } from "../../components/bookings-list";
 import { WorkspaceHeader } from "../../components/workspace-header";
 import { countBookings, listBookings, type BookingView } from "../../../server/booking-records";
 import { getDb } from "../../../server/db";
+import { bookingEmailConfigured } from "../../../server/booking-email";
 import { requireHost } from "../../../server/host-page";
 import { eventType } from "../../../server/schema";
 import { getAvailabilityRules } from "../../../server/slots";
@@ -33,6 +34,6 @@ export default async function BookingsPage({ searchParams }: { searchParams: Pro
     <WorkspaceHeader user={host} />
     <PageHeading title="Bookings" description={`Meetings guests booked with you, in ${zoneName(host.timezone)}.`} />
     <BookingsList rows={rows} extra={extra} total={total} page={page} pageSize={pageSize} view={view} search={search} meetings={meetings} options={options}
-      timezone={host.timezone} rules={{ username: host.username, horizonDays: rules.bookingHorizonDays }} />
+      timezone={host.timezone} rules={{ username: host.username, horizonDays: rules.bookingHorizonDays, canSendEmail: bookingEmailConfigured() }} />
   </>;
 }

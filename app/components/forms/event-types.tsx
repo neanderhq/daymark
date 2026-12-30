@@ -62,7 +62,7 @@ export function EventTypes({ events, questions, username, origin, canSendEmail }
             event.isDefault && event.active && { label: "Make a link for one booking", href: "/dashboard/links?new=once" },
             { label: "Make a copy", onSelect: () => show(`new&copy=${encodeURIComponent(event.id)}`) },
             { label: event.active ? "Pause booking" : "Open for booking", onSelect: () => void change(event) },
-            { label: "Delete event type", destructive: true, onSelect: () => events.length > 1 ? setRemoving(event) : notify("This is your only event type. Add another one first, or pause it.") },
+            { label: "Delete event type", destructive: true, onSelect: () => events.length > 1 ? setRemoving(event) : notify("This is your only event type. Add another one first, or pause it.", "info") },
           ]} /></td>
         </tr>)}</tbody>
       </table>

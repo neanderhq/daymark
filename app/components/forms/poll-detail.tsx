@@ -84,7 +84,7 @@ function BookTime({ poll, result, when, timezone, everyone, close }: { poll: Pol
   return <FormDrawer open close={close} title="Book this time" save={save} unsaved={!done && (location !== (poll.location ?? "") || extra.some(person => person.name || person.email))} action="Book meeting" pending="Booking…">
     <Facts items={[["Meeting", poll.title], ["When", <>{when}<small>{zoneName(timezone, new Date(result.startUtc))}</small></>]]} />
     {result.conflictsWithBooking && <p data-note="">You already have a meeting around this time.</p>}
-    <Input id="book-location" label="Where" optional maxLength={500} hint="A video link, a phone number or an address. Everybody gets it by email." value={location} onChange={({ target }) => { save.clear(); setLocation(target.value); }} />
+    <Input id="book-location" label="Where" optional maxLength={500} hint="A video link, a phone number or an address." value={location} onChange={({ target }) => { save.clear(); setLocation(target.value); }} />
     <section data-field=""><span>Who is invited</span>
       <p>{everyone.length ? "Everybody who voted, also for other times." : "Nobody voted yet, so add at least one person."}</p>
       {everyone.map(person => <Person key={person.email} {...person} />)}</section>
