@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { Check, Copy } from "lucide-react";
 import { Button as IconButton } from "../../components/ui/button";
 import { notify } from "./notices";
+import { Tip } from "./tip";
 import { Button } from "./ui";
 
 export async function copyText(value: string) {
@@ -34,7 +35,7 @@ export function CopyButton({ value, disabled = false, label = "Copy link", name,
   const press = { type: "button" as const, disabled: disabled || !value, "aria-label": name ? `${label} for ${name}` : icon ? label : undefined, onClick: () => void copyText(value).then(() => setState("copied"), () => setState("failed")) };
   const mark = state === "copied" ? <Check aria-hidden /> : <Copy aria-hidden />;
   return <>
-    {icon ? <IconButton {...press} variant="ghost" size="icon" title={label}>{mark}</IconButton> : <Button {...press} variant="secondary">{mark}{state === "copied" ? "Copied" : label}</Button>}
+    {icon ? <Tip label={state === "copied" ? "Copied" : label}><IconButton {...press} variant="ghost" size="icon">{mark}</IconButton></Tip> : <Button {...press} variant="secondary">{mark}{state === "copied" ? "Copied" : label}</Button>}
     <span role="status" className={state === "failed" ? "text-sm" : "sr-only"}>{state === "copied" ? "Copied" : state === "failed" ? `Copying did not work. The link is ${value}` : ""}</span>
   </>;
 }

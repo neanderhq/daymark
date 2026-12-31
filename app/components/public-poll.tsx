@@ -2,8 +2,9 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 
-import { Clock } from "lucide-react";
+import { Clock, MapPin } from "lucide-react";
 import { Checkbox } from "../../components/ui/checkbox";
+import { Place } from "./booking-detail";
 import { PublicLoader } from "./page-loader";
 import { PublicPage } from "./public-page";
 import { Button, ErrorField, Field, Input, SearchSelect, Status } from "./ui";
@@ -23,6 +24,7 @@ type PublicPollVote = {
 type PublicPollData = {
   title: string;
   description: string | null;
+  location: string | null;
   durationMinutes: number;
   showVotes: boolean;
   status: "open" | "closed";
@@ -49,6 +51,8 @@ export function PublicPoll({ token, logo }: { token: string; logo?: string | nul
   const [email, setEmail] = useState("");
   const [code, setCode] = useState("");
   const [codeRequested, setCodeRequested] = useState(false);
+  const [codeNote, setCodeNote] = useState("");
+  const [resendWait, setResendWait] = useState(0);
   const [voteError, setVoteError] = useState("");
   const [votePending, setVotePending] = useState(false);
   const [submitted, setSubmitted] = useState(false);
@@ -92,6 +96,12 @@ export function PublicPoll({ token, logo }: { token: string; logo?: string | nul
     return () => controller.abort();
   }, [retryKey, token]);
 
+  useEffect(() => {
+    if (resendWait <= 0) return;
+    const timer = setTimeout(() => setResendWait(resendWait - 1), 1000);
+    return () => clearTimeout(timer);
+  }, [resendWait]);
+
   function toggleOption(optionId: string) {
     setSelectedOptionIds((current) => current.includes(optionId)
       ? current.filter((selectedId) => selectedId !== optionId)
@@ -99,8 +109,9 @@ export function PublicPoll({ token, logo }: { token: string; logo?: string | nul
     setVoteError("");
   }
 
-  async function requestCode() {
+  async function requestCode(again = false) {
     setVotePending(true);
+    setCodeNote("");
     setVoteError("");
     try {
       const response = await fetch(`/api/public/polls/${encodeURIComponent(token)}/vote/request`, {
@@ -113,6 +124,8 @@ export function PublicPoll({ token, logo }: { token: string; logo?: string | nul
         return;
       }
       setCodeRequested(true);
+      setResendWait(30);
+      if (again) { setCode(""); setCodeNote("We sent a new code. Older codes no longer work."); }
     } catch {
       setVoteError("The confirmation code couldn’t be requested. Check your connection and try again.");
     } finally {
@@ -148,6 +161,8 @@ export function PublicPoll({ token, logo }: { token: string; logo?: string | nul
       setSubmitted(true);
       setCode("");
       setCodeRequested(false);
+      setCodeNote("");
+      setResendWait(0);
       setRetryKey((current) => current + 1);
     } catch {
       setVoteError("Your vote couldn’t be submitted. Check your connection and try again.");
@@ -175,7 +190,7 @@ export function PublicPoll({ token, logo }: { token: string; logo?: string | nul
   };
 
   return <PublicPage title={poll.title} status={!isOpen && <Status tone="neutral">Voting is closed</Status>} facts={<>
-    <ul data-public-facts=""><li><Clock aria-hidden />{poll.durationMinutes} minutes</li></ul>
+    <ul data-public-facts=""><li><Clock aria-hidden />{poll.durationMinutes} minutes</li>{poll.location && <li><MapPin aria-hidden /><Place place={poll.location} /></li>}</ul>
     {poll.description && <p data-prewrap="">{poll.description}</p>}
   </>}>
     {submitted && <section data-panel="" data-widget="" aria-label="Your vote">
@@ -196,13 +211,17 @@ export function PublicPoll({ token, logo }: { token: string; logo?: string | nul
       {voting && <>
         <Input id="poll-invitee-name" label="Your name" autoComplete="name" maxLength={80} required value={name} onChange={(event) => setName(event.target.value)} />
         <Input id="poll-invitee-email" label="Email address" type="email" autoComplete="email" maxLength={254} required value={email} readOnly={votePending}
-          onChange={(event) => { setEmail(event.target.value); setCode(""); setCodeRequested(false); setVoteError(""); }} />
-        {codeRequested && <Input id="poll-vote-code" label="Confirmation code" autoComplete="one-time-code" autoCapitalize="none" spellCheck={false} required value={code} onChange={(event) => setCode(event.target.value)}
-          hint={`We sent a code to ${email}. Use the newest one. If nothing arrives, check your spam folder and ask again in 15 minutes.`} />}
+          onChange={(event) => { setEmail(event.target.value); setCode(""); setCodeRequested(false); setCodeNote(""); setResendWait(0); setVoteError(""); }} />
+        {codeRequested && <>
+          <Input id="poll-vote-code" label="Email code" autoComplete="one-time-code" inputMode="numeric" maxLength={12} spellCheck={false} required value={code} onChange={(event) => setCode(event.target.value)}
+            hint={`Six digits. We sent them to ${email}. They work for 15 minutes.`} />
+          <p>No email? Check your spam folder.{" "}
+            <button type="button" data-link="" disabled={votePending || resendWait > 0} onClick={() => void requestCode(true)}>{resendWait > 0 ? `Send again in ${resendWait} s` : "Send again"}</button></p>
+          <p role="status">{codeNote}</p>
+        </>}
         {voteError && <ErrorField>{voteError}</ErrorField>}
         <div data-form-actions="">
           <Button type="submit" disabled={votePending}>{codeRequested ? "Submit vote" : "Email me a code"}</Button>
-          {codeRequested && <Button type="button" variant="secondary" onClick={requestCode} disabled={votePending}>Send again</Button>}
         </div>
       </>}
     </form>

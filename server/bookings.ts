@@ -1,4 +1,5 @@
 import { reserveOpenBooking, tooManyBookings } from "./booking-limits";
+import { meetingFields, meetingLocation } from "./meeting-details";
 import {
   googleBusyTimes,
   recordCalendarFailure,
@@ -230,6 +231,8 @@ type NewBooking = {
   durationMinutes?: number;
   pollId?: string;
   attendees?: Attendee[];
+  /** A place for this meeting alone. */
+  location?: string;
 };
 
 export async function createBooking(input: Omit<NewBooking, "publicLink" | "bookingLinkId">) {
@@ -238,7 +241,7 @@ export async function createBooking(input: Omit<NewBooking, "publicLink" | "book
   return { id: result.id, confirmationToken: result.confirmationToken };
 }
 
-type PublicBooking = Omit<NewBooking, "pollId" | "attendees" | "durationMinutes"> & (
+type PublicBooking = Omit<NewBooking, "pollId" | "attendees" | "durationMinutes" | "location"> & (
   | { publicLink: NonNullable<NewBooking["publicLink"]>; eventTypeId: string; bookingLinkId?: never }
   | { bookingLinkId: string; publicLink?: never }
 );
@@ -472,6 +475,7 @@ async function writeBooking(input: NewBooking, publicChecks?: { proof?: BookingR
       endUtc,
       status: "active",
       confirmationToken,
+      location: input.location,
       pollId: input.pollId ?? null,
     });
 
@@ -701,6 +705,23 @@ async function rescheduleBooking(selector: BookingActionSelector, startUtc: Date
   await deliverBookingEmails(result.deliveryIds);
   await reconcileSavedBookingReminder(result.updated.id);
   return result.updated;
+}
+
+/** For one meeting. Everybody in it gets an email, unless the place is the same as before. */
+export async function changeBookingPlace({ hostId, bookingId, place }: { hostId: string; bookingId: string; place: string | null }) {
+  const deliveryIds = await getDb().transaction(async (transaction) => {
+    const existing = await getLockedBooking(transaction, { kind: "host", hostId, bookingId });
+    if (existing.status !== "active" || existing.startUtc.getTime() <= Date.now()) throw new BookingNotAvailableError();
+    const [meeting] = await transaction.select(meetingFields).from(booking)
+      .leftJoin(eventType, eq(booking.eventTypeId, eventType.id))
+      .leftJoin(bookingLink, eq(booking.bookingLinkId, bookingLink.id))
+      .leftJoin(poll, eq(booking.pollId, poll.id)).where(eq(booking.id, existing.id));
+    if (meetingLocation(meeting) === place) return [];
+    await transaction.update(booking).set({ location: place ?? "", placeChanges: existing.placeChanges + 1, updatedAt: new Date() }).where(eq(booking.id, existing.id));
+    return queueBookingEmails(transaction, existing.id, "place");
+  });
+  await deliverBookingEmails(deliveryIds);
+  if (deliveryIds.length) await reconcileSavedBookingReminder(bookingId);
 }
 
 export function rescheduleBookingAsHost(input: { hostId: string; bookingId: string; startUtc: Date }) {

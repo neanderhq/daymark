@@ -155,13 +155,12 @@ try {
     assert.equal(response.status(), 202);
     assert.deepEqual(await response.json(), { ok: true });
     const repeated = await anonymous.post(`/api/public/polls/${poll.token}/vote/request`, { data: { email } });
-    assert.equal(repeated.status(), 202);
-    assert.deepEqual(await repeated.json(), { ok: true });
+    assert.equal(repeated.status(), 429, 'A second code has to wait a moment');
     assert.equal(provider.state.attempts.filter(isPollCode).length, 1,
       'The recipient cooldown allows only one attempt');
     const deliveries = [...provider.state.deliveries.values()].filter(isPollCode);
     assert.equal(deliveries.length, 1);
-    const code = deliveries[0].payload.text.match(/^([A-Za-z0-9_-]{22})$/m)?.[1];
+    const code = deliveries[0].payload.text.match(/^Neander Meeting Booking poll code: (\d{6})$/m)?.[1];
     assert.ok(code, 'The test mailbox must receive a confirmation code');
     return code;
   }

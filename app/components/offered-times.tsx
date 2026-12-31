@@ -4,6 +4,7 @@ import { Plus, X } from "lucide-react";
 import { addDaysToDateString, formatDay, getDateInTimezone, getWeekdayOfDateString, zoneName, zonedWallTimeToUtc } from "../../server/timezone";
 import { Button as IconButton } from "../../components/ui/button";
 import { DatePicker } from "./date-picker";
+import { Tip } from "./tip";
 import { Button, TimeChoice } from "./ui";
 
 export type Offer = { date: string; minute: number };
@@ -41,7 +42,7 @@ export function OfferedTimes({ offers, onChange, timezone, least, most }: { offe
     <ul data-rows="">{offers.map((offer, index) => <li key={index}>
       <DatePicker label={`Day ${index + 1}`} value={offer.date} min={today} format={formatDay} onChange={date => set(index, { date })} />
       <TimeChoice label={`Time ${index + 1}`} value={offer.minute} onChange={minute => set(index, { minute })} />
-      <IconButton type="button" variant="ghost" size="icon" aria-label={`Remove time ${index + 1}`} disabled={offers.length <= least} onClick={() => onChange(offers.filter((_, at) => at !== index))}><X aria-hidden /></IconButton>
+      <Tip label="Remove"><IconButton type="button" variant="ghost" size="icon" aria-label={`Remove time ${index + 1}`} disabled={offers.length <= least} onClick={() => onChange(offers.filter((_, at) => at !== index))}><X aria-hidden /></IconButton></Tip>
     </li>)}</ul>
     <Button type="button" variant="secondary" disabled={offers.length >= most} onClick={() => { const last = offers.at(-1)!; onChange([...offers, { ...last, date: workday(last.date) }]); }}><Plus aria-hidden />Add a time</Button>
   </fieldset>;

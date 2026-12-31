@@ -6,8 +6,9 @@ import { getDb } from "./db";
 import {
   findPollVoteProof,
   findVotingPoll,
-  invalidVoteCodeMessage,
   pollVoteCodePattern,
+  checkPollVoteCode,
+  wrongCodeMessage,
   runPublicPollTransaction,
   usePollVoteProof,
 } from "./poll-vote-proof";
@@ -23,6 +24,7 @@ import {
   pollVoteOption,
   user,
 } from "./schema";
+import { normalizePlace } from "./scheduling";
 import { bufferedInterval, intervalsOverlap, normalizeAvailabilityRules } from "./slots";
 import { isIanaTimezone } from "./timezone";
 
@@ -48,6 +50,7 @@ type Validated<T> = { ok: true; value: T } | { ok: false; error: string };
 export type PollInput = {
   title: string;
   description: string | null;
+  location: string | null;
   durationMinutes: number;
   showVotes: boolean;
   options: string[];
@@ -66,6 +69,7 @@ const hostPollFields = {
   title: poll.title,
   description: poll.description,
   durationMinutes: poll.durationMinutes,
+  location: poll.location,
   token: poll.token,
   showVotes: poll.showVotes,
   status: poll.status,
@@ -78,6 +82,7 @@ const publicPollFields = {
   title: poll.title,
   description: poll.description,
   durationMinutes: poll.durationMinutes,
+  location: poll.location,
   showVotes: poll.showVotes,
   status: poll.status,
 };
@@ -97,7 +102,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 export function validatePollInput(body: unknown): Validated<PollInput> {
   if (!isRecord(body)) return { ok: false, error: invalidPollDetailsMessage };
 
-  const allowedKeys = new Set(["title", "description", "durationMinutes", "showVotes", "options"]);
+  const allowedKeys = new Set(["title", "description", "location", "durationMinutes", "showVotes", "options"]);
   if (
     Object.keys(body).some((key) => !allowedKeys.has(key)) ||
     !Object.hasOwn(body, "title") ||
@@ -119,6 +124,9 @@ export function validatePollInput(body: unknown): Validated<PollInput> {
     if (description.length > 500) return { ok: false, error: invalidPollDetailsMessage };
     if (description.length === 0) description = null;
   }
+
+  const location = normalizePlace(body.location);
+  if (location === undefined) return { ok: false, error: invalidPollDetailsMessage };
 
   if (
     typeof body.durationMinutes !== "number" ||
@@ -153,6 +161,7 @@ export function validatePollInput(body: unknown): Validated<PollInput> {
     value: {
       title,
       description,
+      location,
       durationMinutes: body.durationMinutes,
       showVotes: body.showVotes,
       options: options.map((option) => option.value),
@@ -191,6 +200,7 @@ export async function createPoll(hostId: string, body: unknown) {
         hostId,
         title: validated.value.title,
         description: validated.value.description,
+        location: validated.value.location,
         durationMinutes: validated.value.durationMinutes,
         token: randomBytes(24).toString("base64url"),
         showVotes: validated.value.showVotes,
@@ -354,23 +364,24 @@ export function validateVoteInput(body: unknown): Validated<PollVoteInput> {
 }
 
 export async function submitPollVote(token: string, body: unknown): Promise<{ status: number; error?: string }> {
-  const invalid = { status: 403, error: invalidVoteCodeMessage };
+  const invalid = { status: 403, error: wrongCodeMessage };
   if (!isRecord(body)) return invalid;
-  const { code, ...input } = body;
-  if (typeof code !== "string" || !pollVoteCodePattern.test(code)) return invalid;
+  const { code: typed, ...input } = body;
+  const code = typeof typed === "string" ? typed.replace(/\s/g, "") : "";
+  if (!pollVoteCodePattern.test(code)) return invalid;
   const validated = validateVoteInput(input);
   if (!validated.ok) return invalid;
   const ballot = validated.value;
 
-  return runPublicPollTransaction(async (transaction) => {
-    // Reject an invalid proof without acquiring either row lock. Recheck
-    // after locking the poll, since a concurrent vote may have used it.
-    const candidate = await findVotingPoll(transaction, token, false);
-    if (!candidate || !await findPollVoteProof(transaction, candidate, ballot.email, code, false)) return invalid;
+  // A wrong code never reaches the poll's own lock. A right one is looked up again
+  // after locking the poll, since a concurrent vote may have used it.
+  const refused = await checkPollVoteCode(token, ballot.email, code);
+  if (refused) return { status: 403, error: refused };
 
+  return runPublicPollTransaction(async (transaction) => {
     const record = await findVotingPoll(transaction, token, true);
     if (!record) return invalid;
-    const proof = await findPollVoteProof(transaction, record, ballot.email, code, true);
+    const proof = await findPollVoteProof(transaction, record, ballot.email, code);
     if (!proof) return invalid;
     if (record.status !== "open") return { status: 400, error: "Voting for this poll has closed." };
 
@@ -471,11 +482,14 @@ export async function bookPollOption({
   pollId,
   startUtc,
   extraAttendees,
+  location,
 }: {
   hostId: string;
   pollId: string;
   startUtc: Date;
   extraAttendees?: { name: string; email: string }[];
+  /** Left out by pages opened before an update. Then the place of the poll counts. */
+  location?: string;
 }) {
   const [record] = await getDb()
     .select({
@@ -529,5 +543,6 @@ export async function bookPollOption({
     durationMinutes: record.durationMinutes,
     pollId: record.id,
     attendees: extraAttendees,
+    location,
   });
 }

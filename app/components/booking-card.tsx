@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import { CalendarCheck, Clock, MapPin } from "lucide-react";
 import { Place } from "./booking-detail";
 import { InitialsAvatar, PeoplePictures } from "./initials-avatar";
+import { Tip } from "./tip";
 
 export type About = {
   host: { name: string; username: string | null; photo?: string | null };
@@ -43,6 +44,9 @@ export function Pair<Value extends string>({ label, value, onChange, options }: 
   label: string; value: Value; onChange: (value: Value) => void; options: readonly { value: Value; label: ReactNode; name?: string }[];
 }) {
   return <div role="group" aria-label={label} data-pair-switch="">
-    {options.map(option => <button key={option.value} type="button" aria-label={option.name} title={option.name} aria-pressed={option.value === value} onClick={() => onChange(option.value)}>{option.label}</button>)}
+    {options.map(option => {
+      const button = <button key={option.value} type="button" aria-label={option.name} aria-pressed={option.value === value} onClick={() => onChange(option.value)}>{option.label}</button>;
+      return option.name ? <Tip key={option.value} label={option.name}>{button}</Tip> : button;
+    })}
   </div>;
 }

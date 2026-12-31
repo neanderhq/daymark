@@ -6,11 +6,11 @@ import { pendingReminderTime, reminderConfigured } from "./booking-reminders";
 import { getDb, type DbTransaction } from "./db";
 import { providerEndpoint } from "./provider-endpoints";
 import { calendarFile } from "./calendar-file";
-import { meetingFields, meetingLocation, meetingTitle } from "./meeting-details";
+import { bookingRevision, meetingFields, meetingLocation, meetingTitle } from "./meeting-details";
 import { booking, bookingAnswer, bookingAttendee, bookingEmail, bookingLink, eventType, poll, pollVote, user, type BookingEmailAudience } from "./schema";
 
-const sendLabels = { confirmed: "Booking confirmed", rescheduled: "Booking rescheduled", cancelled: "Booking cancelled" };
-const hostLabels = { confirmed: "New booking", rescheduled: "Booking moved", cancelled: "Booking cancelled" };
+const sendLabels = { confirmed: "Booking confirmed", rescheduled: "Booking rescheduled", place: "New place for your meeting", cancelled: "Booking cancelled" };
+const hostLabels = { confirmed: "New booking", rescheduled: "Booking moved", place: "Place changed", cancelled: "Booking cancelled" };
 
 export function bookingEmailConfigured(): boolean {
   return Boolean(process.env.AWS_REGION && process.env.NEANDER_EMAIL_FROM && process.env.AWS_SES_CONFIGURATION_SET && process.env.DAYMARK_APP_URL);
@@ -22,12 +22,11 @@ function bookingMailClient() {
 }
 
 export function sendBookingVerificationEmail(recipient: string, code: string) {
+  const title = "Enter it on the booking page within 10 minutes. Then your meeting is booked.";
+  const note = "If you did not ask for this code, you can ignore this email.";
   return sendSecurityEmail(recipient, "Verify your email for Neander Meeting Booking", {
-    text: [
-      "Neander Meeting Booking booking code: " + code,
-      "Enter this code on the booking page within 10 minutes to finish booking.",
-      "If you did not request this code, you can ignore this message.",
-    ].join("\n"),
+    text: ["Neander Meeting Booking booking code: " + code, title, note].join("\n"),
+    html: emailHtml({ heading: "Your booking code", title, code, rows: [], note, action: null }),
   });
 }
 
@@ -64,7 +63,7 @@ export async function queueBookingEmails(transaction: DbTransaction, bookingId: 
     recipient: booking.inviteeEmail, guestName: booking.inviteeName, timezone: booking.inviteeTimezone,
     start: booking.startUtc, end: booking.endUtc, updatedAt: booking.updatedAt,
     hostId: booking.hostId, limitNotifications: booking.limitNotifications,
-    token: booking.confirmationToken, history: booking.rescheduleHistory,
+    token: booking.confirmationToken, history: booking.rescheduleHistory, placeChanges: booking.placeChanges, linkKind: bookingLink.kind,
     actor: booking.cancellationActor, reason: booking.cancellationReason,
     pollId: booking.pollId, pollToken: poll.token, ...meetingFields,
     hostName: user.name, hostEmail: user.email, hostTimezone: user.timezone, hostWantsEmail: user.bookingEmails,
@@ -96,7 +95,7 @@ export async function queueBookingEmails(transaction: DbTransaction, bookingId: 
   const title = meetingTitle(record);
   const location = meetingLocation(record);
   const origin = process.env.DAYMARK_APP_URL;
-  const revision = record.history.length + (kind === "cancelled" ? 1 : 0);
+  const revision = bookingRevision({ ...record, cancelled: kind === "cancelled" });
   const others = attendees.length === 0 ? "" : attendees.length === 1 ? " and 1 other" : ` and ${attendees.length} others`;
   const before = kind === "rescheduled" ? record.history.at(-1) : undefined;
   await transaction.update(bookingEmail).set({ status: "superseded" }).where(and(eq(bookingEmail.bookingId, bookingId), eq(bookingEmail.status, "pending")));
@@ -109,7 +108,7 @@ export async function queueBookingEmails(transaction: DbTransaction, bookingId: 
     const heading = forHost ? hostLabels[kind] : sendLabels[kind];
     const [path, label] = forHost ? ["/dashboard/bookings/" + bookingId, "Open the booking"]
       : record.pollToken ? ["/polls/" + record.pollToken, "View poll result"]
-        : ["/booking/" + record.token, kind === "cancelled" ? "Open your booking" : "View, change or cancel your booking"];
+        : ["/booking/" + record.token, kind === "cancelled" ? "Open your booking" : record.linkKind === "one_off" ? "View or cancel your booking" : "View, change or cancel your booking"];
     const byGuest = record.actor !== "host";
     const cancelledBy = !byGuest ? record.hostName : recipient.audience === "guest" ? "You" : guestName;
     // What a guest typed goes to the host. Nobody proved the guest's address, so it is never mailed there.
@@ -125,6 +124,7 @@ export async function queueBookingEmails(transaction: DbTransaction, bookingId: 
         ...(kind === "cancelled" && reason ? [{ label: "Reason", value: reason }] : []),
         ...(forHost ? answers.map(({ label, value }) => ({ label, value: value.length > 500 ? value.slice(0, 500) + "… (open the booking to read all of it)" : value })) : []),
       ],
+      ...(kind === "cancelled" ? { note: "The attached file takes the meeting out of calendars that support it. If you still see it in yours, delete it there." } : {}),
       action: origin ? { label, url: new URL(path, origin).href } : null,
     };
     // Only the guest gets a reminder, so only the guest's message reserves one.
@@ -140,9 +140,9 @@ export async function queueBookingEmails(transaction: DbTransaction, bookingId: 
       status: !allowed ? "limited" : emailConfigured ? "pending" : "unconfigured", sender: process.env.NEANDER_EMAIL_FROM,
       subject: heading + ": " + (title + (forHost ? " with " + guestName : "")).replace(/[\r\n]+/g, " "),
       message: emailText(message), htmlMessage: emailHtml(message),
-      calendarFile: kind === "cancelled" ? null : calendarFile({
+      calendarFile: calendarFile({
         id: bookingId, start: record.start, end: record.end, stamp: record.updatedAt, revision,
-        name: forHost ? `${title} with ${guestName}` : title, location,
+        name: forHost ? `${title} with ${guestName}` : title, location, cancelled: kind === "cancelled",
       }),
     });
   }

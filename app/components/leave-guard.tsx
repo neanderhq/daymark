@@ -3,12 +3,14 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 
+import { useBackGuard } from "./back-guard";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 
-// Ask before a link, a reload or closing the tab throws away what somebody typed.
+// Ask before a link, the browser's Back button, a reload or closing the tab throws away what somebody typed.
 export function LeaveGuard({ unsaved }: { unsaved: boolean }) {
   const router = useRouter();
-  const [target, setTarget] = useState("");
+  const [target, setTarget] = useState(""), [back, setBack] = useState(false);
+  const guard = useBackGuard(unsaved, () => setBack(true));
 
   useEffect(() => {
     if (!unsaved) return;
@@ -31,7 +33,7 @@ export function LeaveGuard({ unsaved }: { unsaved: boolean }) {
   }, [unsaved]);
 
   return (
-    <AlertDialog open={Boolean(target)} onOpenChange={open => { if (!open) setTarget(""); }}>
+    <AlertDialog open={Boolean(target) || back} onOpenChange={open => { if (!open) { setTarget(""); setBack(false); guard.stay(); } }}>
       <AlertDialogContent data-motion="dialog">
         <AlertDialogHeader>
           <AlertDialogTitle>Discard what you typed?</AlertDialogTitle>
@@ -39,7 +41,7 @@ export function LeaveGuard({ unsaved }: { unsaved: boolean }) {
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel autoFocus>Keep editing</AlertDialogCancel>
-          <AlertDialogAction onClick={() => router.push(target)}>Discard</AlertDialogAction>
+          <AlertDialogAction onClick={() => { if (!guard.leave()) router.push(target); }}>Discard</AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>

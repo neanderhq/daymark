@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useState, type ComponentProps, type ReactNode } from "react";
 import "../auth.css";
 import { BrandMark } from "./brand-mark";
+import { Tip } from "./tip";
 
 // One frame for every signed-out account screen. Products change the words and
 // the options, never the layout. Render it at the protected route's entry point.
@@ -38,7 +39,7 @@ export function PasswordField({ label = "Password", id = "password", children, .
     <div data-auth-field="">
       <label htmlFor={id}>{label}</label>
       <input id={id} name={id} required {...input} type={shown ? "text" : "password"} autoCapitalize="none" spellCheck={false} />
-      <button type="button" data-auth-reveal="" aria-controls={id} aria-label={shown ? "Hide password" : "Show password"} onClick={() => setShown(!shown)}><Icon aria-hidden /></button>
+      <Tip label={shown ? "Hide password" : "Show password"}><button type="button" data-auth-reveal="" aria-controls={id} aria-label={shown ? "Hide password" : "Show password"} onClick={() => setShown(!shown)}><Icon aria-hidden /></button></Tip>
       {children}
     </div>
   )

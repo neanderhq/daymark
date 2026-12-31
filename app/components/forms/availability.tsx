@@ -16,6 +16,7 @@ import { notify } from "../notices";
 import { RowMenu } from "../row-menu";
 import { send, SendError } from "../send";
 import { SettingRow, SettingRows } from "../setting-row";
+import { Tip } from "../tip";
 import { Button, Choice, EmptyState, Field, Input, Tick, TimeChoice, type Option } from "../ui";
 
 type Range = { startMinute: number; endMinute: number };
@@ -32,9 +33,9 @@ function Ranges({ day, ranges, onChange, single }: { day: string; ranges: Range[
     <TimeChoice label={`${day}, start${index ? ` ${index + 1}` : ""}`} value={range.startMinute} onChange={startMinute => set(index, { startMinute })} />
     <span aria-hidden>–</span>
     <TimeChoice end label={`${day}, end${index ? ` ${index + 1}` : ""}`} value={range.endMinute} onChange={endMinute => set(index, { endMinute })} />
-    {ranges.length > 1 && <IconButton type="button" variant="ghost" size="icon" aria-label={`Remove ${spoken(range)} on ${day}`} onClick={() => onChange(ranges.filter((_, at) => at !== index))}><X aria-hidden /></IconButton>}
-    {index === ranges.length - 1 && room && <IconButton type="button" variant="ghost" size="icon" aria-label={`Add hours on ${day}`} title="Add hours"
-      onClick={() => { const startMinute = Math.min(last.endMinute + 60, 1380); onChange([...ranges, { startMinute, endMinute: Math.min(startMinute + 60, 1439) }]); }}><Plus aria-hidden /></IconButton>}
+    {ranges.length > 1 && <Tip label="Remove these hours"><IconButton type="button" variant="ghost" size="icon" aria-label={`Remove ${spoken(range)} on ${day}`} onClick={() => onChange(ranges.filter((_, at) => at !== index))}><X aria-hidden /></IconButton></Tip>}
+    {index === ranges.length - 1 && room && <Tip label="Add hours"><IconButton type="button" variant="ghost" size="icon" aria-label={`Add hours on ${day}`}
+      onClick={() => { const startMinute = Math.min(last.endMinute + 60, 1380); onChange([...ranges, { startMinute, endMinute: Math.min(startMinute + 60, 1439) }]); }}><Plus aria-hidden /></IconButton></Tip>}
   </div>)}</div>;
 }
 
@@ -69,10 +70,11 @@ export function WeeklyHours({ saved }: { saved: (Range & { weekday: number })[] 
   useNewer(saved, unsaved, () => { const next = byDay(saved); setDays(next); setKept(JSON.stringify(next)); });
   const set = (weekday: number, change: Partial<typeof days[number]>) => { save.clear(); setDays(now => now.map((day, at) => at === weekday ? { ...day, ...change } : day)); };
   const save = useSave(async () => {
-    const ranges = days.flatMap((day, weekday) => day.on ? day.ranges.map(range => ({ weekday, ...range })) : []);
+    const open = (all: typeof days) => all.flatMap((day, weekday) => day.on ? day.ranges.map(range => ({ weekday, ...range })) : []);
+    const ranges = open(days);
     if (!ranges.length) throw new SendError("Turn on at least one day. To stop bookings, pause your event types instead.");
     days.forEach((day, weekday) => { if (day.on) checkRanges(names[weekday], day.ranges); });
-    await send("/api/availability", "PUT", { ranges });
+    await send("/api/availability", "PUT", { ranges, before: open(JSON.parse(kept)) });
     setKept(JSON.stringify(days)); notify("Weekly hours saved."); router.refresh();
   });
   return <form data-panel="" aria-labelledby="week-title" onSubmit={save.submit}>
@@ -148,7 +150,7 @@ export function BlockedTimes({ blocks, timezone }: { blocks: Block[]; timezone: 
     </PanelHeading>
     {blocks.length ? <ul data-panel-list="">{(all ? blocks : blocks.slice(0, 5)).map(block => <li key={block.id}>
       <div data-grow=""><strong>{formatDay(block.date)}</strong><span>{spoken(block)}{block.note && ` · ${block.note}`}</span></div>
-      <IconButton type="button" variant="ghost" size="icon" aria-label={`Open ${spoken(block)} on ${formatDay(block.date)} for booking again`} title="Remove" onClick={() => setRemoving(block)}><X aria-hidden /></IconButton>
+      <Tip label="Remove"><IconButton type="button" variant="ghost" size="icon" aria-label={`Open ${spoken(block)} on ${formatDay(block.date)} for booking again`} onClick={() => setRemoving(block)}><X aria-hidden /></IconButton></Tip>
     </li>)}</ul> : <EmptyState icon={<CalendarOff aria-hidden="true" />} title="Nothing blocked" description="Block a time for an appointment or a long lunch." />}
     <More shown={all} count={blocks.length} onPress={() => setAll(true)} />
     {adding && <BlockForm timezone={timezone} close={() => setAdding(false)} />}
@@ -189,7 +191,7 @@ export function BookingRules({ saved }: { saved: Rules }) {
   const unsaved = JSON.stringify(rules) !== kept;
   useNewer(saved, unsaved, () => { setRules(saved); setKept(JSON.stringify(saved)); });
   const set = (change: Partial<Rules>) => { save.clear(); setRules(now => ({ ...now, ...change })); };
-  const save = useSave(async () => { await send("/api/availability/rules", "PUT", rules); setKept(JSON.stringify(rules)); notify("Booking rules saved."); router.refresh(); });
+  const save = useSave(async () => { await send("/api/availability/rules", "PUT", { ...rules, before: JSON.parse(kept) }); setKept(JSON.stringify(rules)); notify("Booking rules saved."); router.refresh(); });
   const pick = (key: keyof Rules, label: string, help: string, list: [number | null, string][], unit: string) => <SettingRow id={key} control="field" label={label} help={help}>
     <Choice id={key} className="" value={String(rules[key])} options={choices(list, rules[key], unit)} onChange={value => set({ [key]: value === "null" ? null : Number(value) })} />
   </SettingRow>;

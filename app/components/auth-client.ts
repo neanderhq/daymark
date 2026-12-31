@@ -4,7 +4,7 @@ import { getApps, initializeApp } from "firebase/app";
 import { createUserWithEmailAndPassword, getAuth, inMemoryPersistence, sendEmailVerification, setPersistence, signInWithEmailAndPassword, signOut, updatePassword, updateProfile, type Auth } from "firebase/auth";
 
 type Credentials = { email: string; password: string; name?: string; timezone?: string; deviceRecoveryId?: string };
-type AuthResult = { error: { message: string; code?: string; replacementCount?: number; deviceRecoveryId?: string } | null; notice?: string };
+type AuthResult = { error: { message: string; code?: string; replacementCount?: number; deviceRecoveryId?: string } | null; notice?: string; /** The account is new and its workspace has no name yet. */ unnamed?: boolean };
 
 const replacementKey = "daymark.confirmed-device-replacement";
 
@@ -38,7 +38,7 @@ function confirmedReplacement(uid: string, replacement?: string | null) {
 const workspaceKey = "daymark.new-workspace";
 
 /** The account only exists here after the first sign-in, so this browser keeps the name until then.
- *  Someone who signs in elsewhere starts with "My workspace" and can rename it. */
+ *  Someone who signs in elsewhere first is asked for it. */
 export function rememberWorkspace(email: string, name: string) {
   try { window.localStorage.setItem(workspaceKey, JSON.stringify({ email, name })); } catch { /* The name can be set later. */ }
 }
@@ -116,7 +116,7 @@ async function authenticate(input: Credentials, action: "signup" | "login" | "re
       if (result.ok) {
         confirmedReplacement(uid, null);
         if (newWorkspace(input.email)) window.localStorage.removeItem(workspaceKey);
-        return { error: null };
+        return { error: null, unnamed: (await result.json().catch(() => null))?.unnamed === true };
       }
       const { error: message, code, replacementCount, deviceRecoveryId } = await result.json();
       if (code === "DEVICE_RECOVERY_EXPIRED" || code === "DEVICE_LIMIT" || code === "DEVICE_RECOVERY_UNUSABLE") {

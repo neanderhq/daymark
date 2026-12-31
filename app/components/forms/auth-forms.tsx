@@ -3,6 +3,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { authClient, rememberWorkspace } from "../auth-client";
+import { send, words } from "../send";
 import { AuthFrame, AuthMessage, PasswordField } from "../auth-frame";
 
 function useClientReady() {
@@ -63,7 +64,28 @@ export function SignupForm() {
   );
 }
 
-export function LoginForm() {
+/** Asked once, when the name from the sign-up did not reach this browser. */
+export function NameWorkspace({ done }: { done: () => void }) {
+  const [error, setError] = useState(""), [pending, setPending] = useState(false);
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setPending(true); setError("");
+    try {
+      await send("/api/workspace", "PATCH", { name: String(new FormData(event.currentTarget).get("workspace")).trim() });
+      done();
+    } catch (failure) { setError(words(failure)); setPending(false); }
+  }
+  return <AuthFrame title="Name your workspace" description="It stands at the top of the side panel. You can change it later." options={<button type="button" data-action="secondary" onClick={done}>Not now</button>}>
+    <form data-auth-form="" method="post" onSubmit={submit}>
+      <div data-auth-field=""><label htmlFor="workspace">Workspace name</label><input id="workspace" name="workspace" autoComplete="organization" maxLength={80} required autoFocus aria-describedby="workspace-hint" /><p data-auth-hint="" id="workspace-hint">Your company or team.</p></div>
+      {error && <AuthMessage>{error}</AuthMessage>}
+      <button type="submit" data-action="primary" disabled={pending} aria-busy={pending}>{pending ? "Saving…" : "Save name"}</button>
+    </form>
+  </AuthFrame>;
+}
+
+/** `next` is the page somebody wanted, for example from an email. */
+export function LoginForm({ next = "/dashboard" }: { next?: string }) {
   const router = useRouter();
   const ready = useClientReady();
   const [error, setError] = useState("");
@@ -72,6 +94,8 @@ export function LoginForm() {
   const [showResend, setShowResend] = useState(false);
   const [pending, setPending] = useState(false);
   const [replacementCount, setReplacementCount] = useState(0);
+  const [naming, setNaming] = useState(false);
+  const go = () => { router.replace(next); router.refresh(); };
   const recoveryId = useRef<string>(null);
 
   function clearRecovery() {
@@ -112,8 +136,8 @@ export function LoginForm() {
         setError(result.error.message || "We couldn’t sign you in. Please try again.");
         return;
       }
-      router.replace("/dashboard");
-      router.refresh();
+      if (result.unnamed) return setNaming(true);
+      go();
     } catch {
       setError("We couldn’t sign you in. Check your connection and try again.");
     } finally {
@@ -122,6 +146,7 @@ export function LoginForm() {
   }
 
   const busy = !ready || pending;
+  if (naming) return <NameWorkspace done={go} />;
   return (
     <AuthFrame title="Welcome back" description="Sign in to manage your hours and bookings."
       options={<Link data-action="secondary" href="/signup">Create an account</Link>}>

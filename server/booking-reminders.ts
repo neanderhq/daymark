@@ -2,7 +2,7 @@ import { createHash, createHmac } from "node:crypto";
 import { CreateScheduleCommand, DeleteScheduleCommand, SchedulerClient, UpdateScheduleCommand } from "@aws-sdk/client-scheduler";
 import { and, eq, gt, gte, isNull, sql } from "drizzle-orm";
 import { getDb, type DbTransaction } from "./db";
-import { meetingFields, meetingLocation, meetingTitle } from "./meeting-details";
+import { bookingRevision, meetingFields, meetingLocation, meetingTitle } from "./meeting-details";
 import { booking, bookingEmail, bookingLink, bookingNotificationReservation, bookingReminder, eventType, poll, user, type BookingReminderStatus } from "./schema";
 import { reminderReservationId, retireReminderReservation, retireSupersededReminderReservations } from "./booking-notification-budget";
 import { providerEndpoint } from "./provider-endpoints";
@@ -46,7 +46,7 @@ function activeReservation(database: DbTransaction, bookingId: string, revision:
 
 async function reconcileReminder(database: DbTransaction, bookingId: string) {
   const [record] = await database.select({
-    status: booking.status, history: booking.rescheduleHistory, startsAt: booking.startUtc,
+    status: booking.status, history: booking.rescheduleHistory, placeChanges: booking.placeChanges, startsAt: booking.startUtc,
     recipient: booking.inviteeEmail, token: booking.confirmationToken, limited: booking.limitNotifications,
     timezone: booking.inviteeTimezone, hostName: user.name, ...meetingFields,
   }).from(booking).innerJoin(user, eq(booking.hostId, user.id)).leftJoin(eventType, eq(booking.eventTypeId, eventType.id))
@@ -54,7 +54,7 @@ async function reconcileReminder(database: DbTransaction, bookingId: string) {
     .where(eq(booking.id, bookingId)).for("update", { of: booking });
   if (!record) return;
   const Name = reminderName(bookingId);
-  const revision = record.history.length + (record.status === "cancelled" ? 1 : 0);
+  const revision = bookingRevision({ ...record, cancelled: record.status === "cancelled" });
   const scheduledFor = new Date(record.startsAt.getTime() - 5 * 60_000);
   const persist = async (status: BookingReminderStatus, installation?: {
     installedRevision: number | null; claimKey: string | null; claimedAt: null;
@@ -154,14 +154,14 @@ export function claimBookingReminder(event: {
   return getDb().transaction(async (transaction) => {
     const now = sql`clock_timestamp() at time zone 'UTC'`;
     const [current] = await transaction.select({
-      limited: booking.limitNotifications, history: booking.rescheduleHistory,
+      limited: booking.limitNotifications, history: booking.rescheduleHistory, placeChanges: booking.placeChanges,
     }).from(booking).where(and(
       eq(booking.id, event.bookingId), eq(booking.confirmationToken, event.token),
       eq(booking.inviteeEmail, event.recipient), eq(booking.status, "active"),
       eq(booking.startUtc, new Date(event.startsAt)), gt(booking.startUtc, now),
     )).for("update");
     if (!current) return false;
-    const revision = current.history.length;
+    const revision = bookingRevision(current);
     if (current.limited && !(await activeReservation(transaction, event.bookingId, revision)).length) return false;
     const capability = event.claimKey ? eq(bookingReminder.claimKey, event.claimKey) : and(
       isNull(bookingReminder.claimKey),

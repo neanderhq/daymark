@@ -1,13 +1,14 @@
-import { and, eq } from "drizzle-orm";
+import { and, asc, count, desc, eq, isNull } from "drizzle-orm";
 
 import { getAuth } from "../../../server/auth";
 import { getDb } from "../../../server/db";
 import { invalidSlugMessage, isReservedUsername, normalizeSlug, reservedUsernameMessage } from "../../../server/profile-validation";
 import { changeUsername, isRetiredDemoEvent, UsernameTakenError } from "../../../server/public-usernames";
 import { ensureSchedulingDefaults, hasOnlyKeys, invalidEventDetailsMessage, isUniqueViolation, readJsonBody, validateEventInput } from "../../../server/scheduling";
-import { eventType, user } from "../../../server/schema";
+import { bookingLink, eventType, user } from "../../../server/schema";
 
 const fields = ["name", "description", "durationMinutes", "location", "slug", "active", "requireEmailCode"];
+const onlyEventMessage = "This is your only event type. Add another one first, or pause this one.";
 const retiredEventResponse = () => Response.json({ error: "This link can’t be used any more. Choose another ending.", field: "slug" }, { status: 409 });
 
 async function save(request: Request, create: boolean) {
@@ -52,7 +53,7 @@ async function save(request: Request, create: boolean) {
         return Response.json(page, { status: 201 });
       }
 
-      const condition = and(eq(eventType.userId, hostId), id ? eq(eventType.id, id) : eq(eventType.isDefault, true));
+      const condition = and(eq(eventType.userId, hostId), isNull(eventType.deletedAt), id ? eq(eventType.id, id) : eq(eventType.isDefault, true));
       const [existing] = await transaction.select().from(eventType).where(condition).for("update");
       if (!existing) return Response.json({ error: "Booking page not found." }, { status: 404 });
       // Pages opened before an update do not send when they were loaded.
@@ -83,6 +84,30 @@ async function save(request: Request, create: boolean) {
     }
     throw error;
   }
+}
+
+/** Its links stop. Meetings that are booked stay, with the name and place they had. */
+export async function DELETE(request: Request) {
+  const session = await getAuth().api.getSession({ headers: request.headers });
+  if (!session) return Response.json({ error: "Sign in to manage your booking pages." }, { status: 401 });
+  const body = await readJsonBody(request);
+  if (!body || !hasOnlyKeys(body, ["id"]) || typeof body.id !== "string") return Response.json({ error: "Booking page not found." }, { status: 404 });
+  const hostId = session.user.id, mine = and(eq(eventType.userId, hostId), isNull(eventType.deletedAt)), wanted = eq(eventType.id, body.id);
+  return getDb().transaction(async (transaction) => {
+    await transaction.select({ id: user.id }).from(user).where(eq(user.id, hostId)).for("no key update");
+    const [existing] = await transaction.select({ isDefault: eventType.isDefault }).from(eventType).where(and(mine, wanted)).for("update");
+    if (!existing) return Response.json({ error: "This event type was deleted already." }, { status: 404 });
+    const [all] = await transaction.select({ total: count() }).from(eventType).where(mine);
+    if (all.total < 2) return Response.json({ error: onlyEventMessage }, { status: 409 });
+    await transaction.update(eventType).set({ deletedAt: new Date(), active: false, isDefault: false }).where(wanted);
+    if (existing.isDefault) {
+      // Links for one booking and polls belong to the first event type, so another one takes its place.
+      const [next] = await transaction.select({ id: eventType.id }).from(eventType).where(mine).orderBy(desc(eventType.active), asc(eventType.createdAt), asc(eventType.id)).limit(1);
+      await transaction.update(eventType).set({ isDefault: true }).where(eq(eventType.id, next.id));
+    }
+    await transaction.update(bookingLink).set({ status: "deleted" }).where(and(eq(bookingLink.eventTypeId, body.id as string), eq(bookingLink.status, "active")));
+    return Response.json({ ok: true });
+  });
 }
 
 export const POST = (request: Request) => save(request, true);

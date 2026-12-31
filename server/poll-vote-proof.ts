@@ -1,24 +1,26 @@
-import { and, count, eq, gt, gte, inArray, like, lte, sql } from "drizzle-orm";
-import { createHash, createHmac, randomBytes } from "node:crypto";
-import { SESv2Client, SendEmailCommand } from "@aws-sdk/client-sesv2";
+import { and, count, desc, eq, gt, inArray, like, lte, ne, sql } from "drizzle-orm";
+import { createHash, createHmac, randomInt, randomUUID } from "node:crypto";
 
+import { emailHtml } from "../lambda/email-layout.mjs";
 import { verification } from "./auth-schema";
-import { bookingEmailConfigured } from "./booking-email";
+import { bookingEmailConfigured, sendSecurityEmail } from "./booking-email";
 import { getDb, type DbTransaction } from "./db";
 import { normalizeEmail, invalidEmailMessage } from "./profile-validation";
-import { providerEndpoint } from "./provider-endpoints";
 import { poll } from "./schema";
 
-export const invalidVoteCodeMessage = "That code is wrong or no longer works. Use the code from the newest email.";
-export const pollVoteCodePattern = /^[A-Za-z0-9_-]{22}$/;
+export const wrongCodeMessage = "That code is wrong or no longer works. Use the code from the newest email.";
+const closedCodeMessage = "That was one wrong code too many. Choose “Send again” to get a new one.";
+export const pollVoteCodePattern = /^\d{6}$/;
+// Six digits are only safe with few guesses, so a code closes after this many wrong ones.
+const codeTries = 5;
 const namespace = "daymark.poll-vote:";
 const codeLifetime = 15 * 60_000;
-const recipientCooldown = 2 * 60_000;
+const recipientCooldown = 30_000;
 const hostSendLimit = 100;
 // Leave room for other polls when this poll reaches its allowance.
 const pollSendLimit = 80;
 const deploymentSendLimit = 300;
-const destinationSendLimit = 2;
+const destinationSendLimit = 4;
 
 type PollScope = { hostId: string; id: string };
 type CodeResponse = { status: number; error?: string };
@@ -59,35 +61,23 @@ function pollSendScope(record: PollScope) {
   return hostSendScope(record.hostId) + digest(record.id) + ":";
 }
 
-function recipientIdentifiers(record: PollScope, scope: string, email: string, secret: string) {
+function recipientIdentifier(record: PollScope, email: string, secret: string) {
   const recipient = createHmac("sha256", secret).update(JSON.stringify([record.id, email])).digest("hex");
-  const destination = createHmac("sha256", secret).update(namespace + email).digest("hex");
-  const destinationSuffix = ":to:" + destination;
-  const legacy = scope + recipient;
-  return { current: legacy + destinationSuffix, legacy, destinationSuffix };
+  const destinationSuffix = ":to:" + createHmac("sha256", secret).update(namespace + email).digest("hex");
+  return { identifier: pollSendScope(record) + recipient + destinationSuffix, destinationSuffix };
 }
 
-async function sendPollVoteCode(email: string, code: string) {
-  const endpoint = providerEndpoint("", "/ses");
-  const client = new SESv2Client({ region: process.env.AWS_REGION, maxAttempts: 1, ...(endpoint ? { endpoint } : {}) });
-  try {
-    await client.send(new SendEmailCommand({
-      FromEmailAddress: process.env.NEANDER_EMAIL_FROM,
-      ConfigurationSetName: process.env.AWS_SES_CONFIGURATION_SET,
-      Destination: { ToAddresses: [email] },
-      Content: { Simple: {
-        Subject: { Data: "Confirm your Neander Meeting Booking poll vote", Charset: "UTF-8" },
-        Body: { Text: {
-          Data: `Enter this code on the poll page to record your vote:\n\n${code}\n\nThe code expires in 15 minutes. If you did not request it, ignore this email.`,
-          Charset: "UTF-8",
-        } },
-      } },
-    }), { abortSignal: AbortSignal.timeout(10_000) });
-  } catch {
-    // An uncertain SES response still counts against the send budget.
-  } finally {
-    client.destroy();
-  }
+// A code that can still be entered: "open", the wrong tries so far, and what it must match.
+const openCode = like(verification.value, "open:%");
+const codeHash = (secret: string, identifier: string, code: string) => createHmac("sha256", secret).update(identifier + ":" + code).digest("hex");
+
+function sendPollVoteCode(email: string, code: string) {
+  const title = "Enter it on the poll page within 15 minutes. Then your vote counts.";
+  const note = "If you did not ask for this code, you can ignore this email.";
+  return sendSecurityEmail(email, "Confirm your Neander Meeting Booking poll vote", {
+    text: ["Neander Meeting Booking poll code: " + code, title, note].join("\n"),
+    html: emailHtml({ heading: "Your poll code", title, code, rows: [], note, action: null }),
+  });
 }
 
 export async function requestPollVoteCode(token: string, body: Record<string, unknown> | null): Promise<CodeResponse> {
@@ -98,7 +88,7 @@ export async function requestPollVoteCode(token: string, body: Record<string, un
     return { status: 503, error: "We can’t send you a code right now, so you can’t vote yet. Try again later." };
   }
 
-  const code = randomBytes(16).toString("base64url");
+  const code = String(randomInt(1_000_000)).padStart(6, "0");
   const result = await runPublicPollTransaction(async (transaction) => {
     const record = await findVotingPoll(transaction, token, true);
     if (!record) return { status: 404, error: "Poll not found." };
@@ -109,51 +99,77 @@ export async function requestPollVoteCode(token: string, body: Record<string, un
     // Serialize poll mail reservations across app instances. SES runs after commit.
     await transaction.execute(sql`select pg_advisory_xact_lock(hashtextextended(${namespace}, 0))`);
     const now = new Date();
-    const identifiers = recipientIdentifiers(record, pollScope, email, secret);
-    const [recent] = await transaction.select({ id: verification.id }).from(verification)
-      .where(and(inArray(verification.identifier, [identifiers.current, identifiers.legacy]),
-        // A used code cannot be entered again, so somebody changing their vote needs a new one.
-        eq(verification.value, "pending"),
-        gte(verification.createdAt, new Date(now.getTime() - recipientCooldown)))).limit(1);
-    if (recent) return { status: 202, send: false };
+    const { identifier, destinationSuffix } = recipientIdentifier(record, email, secret);
+    const [newest] = await transaction.select({ createdAt: verification.createdAt }).from(verification)
+      // A used code cannot be entered again, so somebody changing their vote needs a new one.
+      .where(and(eq(verification.identifier, identifier), ne(verification.value, "used")))
+      .orderBy(desc(verification.createdAt)).limit(1);
+    if (newest && newest.createdAt.getTime() > now.getTime() - recipientCooldown) {
+      return { status: 429, error: "We just sent you a code. Wait a moment before asking for another." };
+    }
 
     const [active] = await transaction.select({
       deploymentTotal: count(),
       hostTotal: sql<number>`count(*) filter (where ${like(verification.identifier, hostScope + "%")})`.mapWith(Number),
       pollTotal: sql<number>`count(*) filter (where ${like(verification.identifier, pollScope + "%")})`.mapWith(Number),
-      destinationTotal: sql<number>`count(*) filter (where ${like(verification.identifier, "%" + identifiers.destinationSuffix)})`.mapWith(Number),
+      destinationTotal: sql<number>`count(*) filter (where ${like(verification.identifier, "%" + destinationSuffix)})`.mapWith(Number),
     }).from(verification)
       .where(and(like(verification.identifier, namespace + "%"), gt(verification.expiresAt, now)));
-    if (active.deploymentTotal >= deploymentSendLimit || active.destinationTotal >= destinationSendLimit ||
-        active.hostTotal >= hostSendLimit || active.pollTotal >= pollSendLimit) return { status: 202, send: false };
+    if (active.destinationTotal >= destinationSendLimit) {
+      return { status: 429, error: "We sent several codes to this address already. Check your inbox and spam folder, or try again in 15 minutes." };
+    }
+    if (active.deploymentTotal >= deploymentSendLimit || active.hostTotal >= hostSendLimit || active.pollTotal >= pollSendLimit) {
+      return { status: 429, error: "Too many people are voting right now. Try again in 15 minutes." };
+    }
 
     const expired = transaction.select({ id: verification.id }).from(verification)
       .where(and(like(verification.identifier, namespace + "%"), lte(verification.expiresAt, now)))
       .limit(hostSendLimit).for("update", { skipLocked: true });
     await transaction.delete(verification).where(inArray(verification.id, expired));
+    // Only the newest code works. The earlier ones still count toward the limits.
+    await transaction.update(verification).set({ value: "replaced" }).where(and(eq(verification.identifier, identifier), openCode));
     await transaction.insert(verification).values({
-      id: namespace + digest(code), identifier: identifiers.current, value: "pending",
+      id: namespace + randomUUID(), identifier, value: `open:0:${codeHash(secret, identifier, code)}`,
       createdAt: now, expiresAt: new Date(now.getTime() + codeLifetime),
     });
     return { status: 202, send: true };
   });
 
-  if ("send" in result && result.send) await sendPollVoteCode(email, code);
-  return result;
+  if (!("send" in result)) return result;
+  const outcome = await sendPollVoteCode(email, code);
+  // An uncertain answer may still arrive, and it counts against the limits.
+  return outcome === "accepted" || outcome === "unknown" ? { status: 202 }
+    : { status: 503, error: "We can’t send you a code right now, so you can’t vote yet. Try again later." };
 }
 
-export async function findPollVoteProof(transaction: DbTransaction, record: PollScope, email: string, code: string, lock: boolean) {
+async function newestCode(transaction: DbTransaction, record: PollScope, email: string, secret: string) {
+  const { identifier } = recipientIdentifier(record, email, secret);
+  const [row] = await transaction.select({ id: verification.id, value: verification.value }).from(verification)
+    .where(and(eq(verification.identifier, identifier), openCode, gt(verification.expiresAt, new Date()))).for("update");
+  if (!row) return;
+  const [, tries, hash] = row.value.split(":");
+  return { id: row.id, tries: Number(tries), hash, matches: (code: string) => codeHash(secret, identifier, code) === hash };
+}
+
+/** What is wrong with this code, if anything. Every wrong one counts, also when many arrive at the same moment. */
+export function checkPollVoteCode(token: string, email: string, code: string): Promise<string | undefined> {
+  return getDb().transaction(async (transaction) => {
+    const secret = process.env.DAYMARK_APP_SECRET;
+    const record = secret && await findVotingPoll(transaction, token, false);
+    if (!record) return wrongCodeMessage;
+    const newest = await newestCode(transaction, record, email, secret);
+    if (!newest) return wrongCodeMessage;
+    if (newest.matches(code)) return;
+    const closed = newest.tries + 1 >= codeTries;
+    await transaction.update(verification).set({ value: closed ? "closed" : `open:${newest.tries + 1}:${newest.hash}` }).where(eq(verification.id, newest.id));
+    return closed ? closedCodeMessage : wrongCodeMessage;
+  });
+}
+
+export async function findPollVoteProof(transaction: DbTransaction, record: PollScope, email: string, code: string) {
   const secret = process.env.DAYMARK_APP_SECRET;
-  if (!secret) return undefined;
-  const identifiers = recipientIdentifiers(record, pollSendScope(record), email, secret);
-  // Pre-upgrade proofs retain their original poll and mailbox binding until expiry.
-  const query = transaction.select({ id: verification.id }).from(verification)
-    .where(and(eq(verification.id, namespace + digest(code)),
-      inArray(verification.identifier, [identifiers.current, identifiers.legacy]),
-      eq(verification.value, "pending"),
-      gt(verification.expiresAt, new Date())));
-  const [proof] = await (lock ? query.for("update") : query);
-  return proof;
+  const newest = secret && await newestCode(transaction, record, email, secret);
+  return newest && newest.matches(code) ? { id: newest.id } : undefined;
 }
 
 export async function usePollVoteProof(transaction: DbTransaction, id: string) {

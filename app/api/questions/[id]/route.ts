@@ -23,7 +23,7 @@ async function update(request: Request, context: RouteContext) {
     return Response.json({ error: invalidQuestionDetailsMessage }, { status: 400 });
   }
   const validatedQuestion = validateQuestionInput(body);
-  if (!validatedQuestion.ok) return Response.json({ error: validatedQuestion.error }, { status: 400 });
+  if (!validatedQuestion.ok) return Response.json({ error: validatedQuestion.error, field: validatedQuestion.field }, { status: 400 });
 
   const { id } = await context.params;
   const [updated] = await getDb()

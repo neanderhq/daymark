@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 
 import { getAuth } from "../../../../server/auth";
 import { getDb } from "../../../../server/db";
@@ -19,7 +19,7 @@ export async function PUT(request: Request) {
     return await getDb().transaction(async transaction => {
       const [owner] = await transaction.select({ username: user.username }).from(user).where(eq(user.id, hostId)).for("no key update");
       if (!owner) return Response.json({ error: "Sign in to change your link." }, { status: 401 });
-      const pages = await transaction.select({ slug: eventType.slug }).from(eventType).where(eq(eventType.userId, hostId));
+      const pages = await transaction.select({ slug: eventType.slug }).from(eventType).where(and(eq(eventType.userId, hostId), isNull(eventType.deletedAt)));
       if (pages.some(page => isRetiredDemoEvent(username, page.slug, hostId))) return taken();
       if (username !== owner.username) await changeUsername(transaction, hostId, owner.username, username);
       return Response.json({ username });

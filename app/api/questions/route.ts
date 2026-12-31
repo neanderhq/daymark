@@ -21,7 +21,7 @@ export async function POST(request: Request) {
     return Response.json({ error: invalidQuestionDetailsMessage }, { status: 400 });
   }
   const validatedQuestion = validateQuestionInput(body);
-  if (!validatedQuestion.ok) return Response.json({ error: validatedQuestion.error }, { status: 400 });
+  if (!validatedQuestion.ok) return Response.json({ error: validatedQuestion.error, field: validatedQuestion.field }, { status: 400 });
 
   const created = await getDb().transaction(async (transaction) => {
     await transaction.select({ id: user.id }).from(user).where(eq(user.id, session.user.id)).for("update");

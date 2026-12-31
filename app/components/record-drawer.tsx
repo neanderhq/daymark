@@ -2,6 +2,7 @@
 
 import { useRef, useState, type ReactNode } from "react"
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog"
+import { useBackGuard } from "./back-guard"
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 
 // The one drawer for records and long forms. The dimmed page, Escape and the close button all take the same way out:
@@ -20,6 +21,8 @@ export function RecordDrawer({ open, close, title, wide = false, unsaved = false
     if (unsaved) return setAsking(true)
     close()
   }
+  const back = useBackGuard(open && (unsaved || saving), leave)
+  const discard = () => { close(); back.leave() }
   return (
     <Dialog open={open} onOpenChange={next => { if (!next) leave() }}>
       <DialogContent data-drawer={wide ? "record" : "form"} data-motion="drawer" aria-describedby={undefined}>
@@ -31,7 +34,7 @@ export function RecordDrawer({ open, close, title, wide = false, unsaved = false
             {footer}
           </div>
         )}
-        <AlertDialog open={asking} onOpenChange={setAsking}>
+        <AlertDialog open={asking} onOpenChange={next => { setAsking(next); if (!next) back.stay() }}>
           <AlertDialogContent data-motion="dialog" onCloseAutoFocus={event => { event.preventDefault(); body.current?.focus() }}>
             <AlertDialogHeader>
               <AlertDialogTitle>Discard what you typed?</AlertDialogTitle>
@@ -39,7 +42,7 @@ export function RecordDrawer({ open, close, title, wide = false, unsaved = false
             </AlertDialogHeader>
             <AlertDialogFooter>
               <AlertDialogCancel autoFocus>Keep editing</AlertDialogCancel>
-              <AlertDialogAction onClick={close}>Discard</AlertDialogAction>
+              <AlertDialogAction onClick={discard}>Discard</AlertDialogAction>
             </AlertDialogFooter>
           </AlertDialogContent>
         </AlertDialog>

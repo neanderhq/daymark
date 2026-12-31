@@ -65,19 +65,20 @@ export function Polls({ polls, timezone, origin }: { polls: PollRow[]; timezone:
 
 function PollForm({ timezone, close }: { timezone: string; close: () => void }) {
   const router = useRouter();
-  const [start] = useState(() => ({ title: "", description: "", duration: "30", showVotes: false, offers: firstOffers(timezone, 2) }));
+  const [start] = useState(() => ({ title: "", description: "", location: "", duration: "30", showVotes: false, offers: firstOffers(timezone, 2) }));
   const [form, setForm] = useState(start), [done, setDone] = useState(false);
   const set = (change: Partial<typeof start>) => { save.clear(); setForm(now => ({ ...now, ...change })); };
   const save = useSave(async () => {
     const { times, problem } = readOffers(form.offers, timezone);
     if (problem) throw new SendError(problem);
-    const { id } = await send<{ id: string }>("/api/polls", "POST", { title: form.title, description: form.description, durationMinutes: Number(form.duration), showVotes: form.showVotes, options: times }, "The poll could not be created. Try again.");
+    const { id } = await send<{ id: string }>("/api/polls", "POST", { title: form.title, description: form.description, location: form.location, durationMinutes: Number(form.duration), showVotes: form.showVotes, options: times }, "The poll could not be created. Try again.");
     setDone(true); notify("Poll created. Send its link to your group."); router.push(`/dashboard/polls/${id}`); router.refresh();
   });
   return <FormDrawer open close={close} title="New poll" save={save} unsaved={!done && JSON.stringify(form) !== JSON.stringify(start)} action="Create poll" pending="Creating…">
     <Input id="poll-title" label="What is the meeting about?" required maxLength={80} value={form.title} onChange={({ target }) => set({ title: target.value })} />
     <OfferedTimes offers={form.offers} onChange={offers => set({ offers })} timezone={timezone} least={2} most={40} />
     <DurationField id="poll-duration" value={form.duration} onChange={duration => set({ duration })} />
+    <Input id="poll-location" label="Where" optional maxLength={500} hint="A video link, a phone number or an address. You can also add it when you book." value={form.location} onChange={({ target }) => set({ location: target.value })} />
     <TextArea id="poll-description" label="Description" optional rows={3} maxLength={500} value={form.description} onChange={({ target }) => set({ description: target.value })} />
     <label data-switch="" htmlFor="poll-show"><span>Show votes to the group<small>Everybody with the link sees who picked which time.</small></span><Switch id="poll-show" checked={form.showVotes} onCheckedChange={showVotes => set({ showVotes })} /></label>
   </FormDrawer>;

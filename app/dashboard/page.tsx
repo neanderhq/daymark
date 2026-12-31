@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { and, asc, count, desc, eq, exists, gt, inArray, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, exists, gt, inArray, isNull, sql } from "drizzle-orm";
 import { CalendarCheck, CircleAlert, type LucideIcon, CalendarX, Clock, ChartColumn, Mail, Link2 } from "lucide-react";
 
 import { Button } from "../../components/ui/button";
@@ -30,7 +30,7 @@ export default async function HomePage() {
     listBookings(host.id, { view: "upcoming" }, 5),
     countBookings(host.id, { view: "upcoming" }),
     db.select({ id: eventType.id, name: eventType.name, slug: eventType.slug, durationMinutes: eventType.durationMinutes, active: eventType.active, requireEmailCode: eventType.requireEmailCode })
-      .from(eventType).where(eq(eventType.userId, host.id)).orderBy(desc(eventType.isDefault), asc(eventType.createdAt)),
+      .from(eventType).where(and(eq(eventType.userId, host.id), isNull(eventType.deletedAt))).orderBy(desc(eventType.isDefault), asc(eventType.createdAt)),
     db.select({ total: count() }).from(availabilityRange).where(eq(availabilityRange.userId, host.id)),
     db.select({ id: poll.id, title: poll.title, votes: db.$count(pollVote, eq(pollVote.pollId, poll.id)) }).from(poll)
       .where(and(eq(poll.hostId, host.id), eq(poll.status, "open"), exists(db.select({ id: pollVote.id }).from(pollVote).where(eq(pollVote.pollId, poll.id))))).orderBy(desc(poll.createdAt)).limit(3),

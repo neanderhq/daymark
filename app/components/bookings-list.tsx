@@ -90,6 +90,7 @@ export function BookingsList({ rows, extra, total, page, pageSize, view, search,
             <td data-menu=""><RowMenu name={row.guest.name} actions={[
               { label: "Open", onSelect: () => show(row.id) },
               row.state === "upcoming" && row.source !== "one-off" && !!rules.username && { label: "Move to another time", onSelect: () => show(row.id, "move") },
+              row.state === "upcoming" && { label: row.place ? "Change place" : "Add a place", onSelect: () => show(row.id, "place") },
               row.state === "upcoming" && { label: "Cancel meeting", destructive: true, onSelect: () => show(row.id, "cancel") },
             ]} /></td>
           </tr>;

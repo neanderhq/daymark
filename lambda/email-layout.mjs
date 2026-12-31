@@ -26,7 +26,7 @@ export function meetingTime(start, end, timezone) {
 /**
  * @typedef {{
  *   heading: string, title: string, rows: { label: string, value: string }[],
- *   note?: string, action: { label: string, url: string } | null
+ *   code?: string, note?: string, action: { label: string, url: string } | null
  * }} EmailMessage
  */
 
@@ -47,7 +47,7 @@ function rowValue(label, value) {
 }
 
 /** @param {EmailMessage} message */
-export function emailHtml({ heading, title, rows, note, action }) {
+export function emailHtml({ heading, title, rows, code, note, action }) {
   const actionBlock = action ? `
           <p style="margin:24px 0 16px">
             <a href="${escapeHtml(action.url)}" style="display:inline-block;padding:10px 16px;background:#2563eb;color:#fff;border-radius:8px;font-weight:600;font-size:14px;line-height:20px;text-decoration:none">${escapeHtml(action.label)}</a>
@@ -77,7 +77,8 @@ export function emailHtml({ heading, title, rows, note, action }) {
         <tr><td align="left" style="padding:24px">
           <p style="margin:0 0 24px;color:#171717;font-size:14px;line-height:1.4;font-weight:600">Neander Meeting Booking</p>
           <h1 style="margin:0 0 4px;font-size:24px;line-height:32px;font-weight:600">${escapeHtml(heading)}</h1>
-          <p dir="auto" style="margin:0 0 16px;color:#171717;font-size:16px;font-weight:600;line-height:1.5;word-wrap:break-word;overflow-wrap:anywhere">${escapeHtml(title)}</p>${details ? `
+          <p dir="auto" style="margin:0 0 16px;color:#171717;font-size:16px;font-weight:600;line-height:1.5;word-wrap:break-word;overflow-wrap:anywhere">${escapeHtml(title)}</p>${code ? `
+          <p style="margin:0;padding:16px;background:#f5f5f5;border-radius:8px;font-size:28px;line-height:36px;font-weight:600;letter-spacing:6px;text-align:center">${escapeHtml(code)}</p>` : ""}${details ? `
           <table role="presentation" cellspacing="0" cellpadding="0">${details}
           </table>` : ""}${note ? `
           <p style="margin:16px 0 0;color:#525252;font-size:14px;line-height:1.6">${escapeHtml(note)}</p>` : ""}${actionBlock}

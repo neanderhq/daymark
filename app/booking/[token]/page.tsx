@@ -94,15 +94,17 @@ export default async function BookingConfirmationPage({ params }: { params: Prom
   const reminderLabel = reminder && confirmedBooking.status === "active" && !hasStarted ? reminderLabels[reminder.status] : null;
   const isOneOffBooking = confirmedBooking.bookingLinkKind === "one_off";
   const cancelled = confirmedBooking.status === "cancelled", { hostName, inviteeTimezone: zone, startUtc, endUtc } = confirmedBooking;
-  const deliveryNote = cancelled ? delivery === "accepted" ? `We emailed this to ${confirmedBooking.inviteeEmail}.` : "No email about this was sent."
+  const over = endUtc.getTime() <= Date.now();
+  const deliveryNote = !cancelled && hasStarted ? over ? "Keep this page if you need the details later." : "It can no longer be changed here."
+    : cancelled ? delivery === "accepted" ? `We emailed this to ${confirmedBooking.inviteeEmail}.` : "No email about this was sent."
     : delivery === "accepted" ? `We emailed these details to ${confirmedBooking.inviteeEmail}. If that address is wrong, keep the link to this page.`
       : delivery ? deliveryLabels[delivery] : "Keep the link to this page: you need it to change or cancel.";
-  const status = cancelled ? <Status tone="critical">Cancelled</Status> : hasStarted ? <Status tone="neutral">Started</Status> : <Status tone="success">Confirmed</Status>;
+  const status = cancelled ? <Status tone="critical">Cancelled</Status> : over ? <Status tone="neutral">Finished</Status> : hasStarted ? <Status tone="info">Happening now</Status> : <Status tone="success">Confirmed</Status>;
 
   const minutes = Math.round((endUtc.getTime() - startUtc.getTime()) / 60_000), pictures = publicPictures(confirmedBooking);
   return <main data-booking-page="">
     <PublicReceipt status={status} logo={pictures.logo}
-      title={cancelled ? "This meeting is cancelled" : hasStarted ? "This meeting has started" : "This meeting is booked"}
+      title={cancelled ? "This meeting is cancelled" : over ? "This meeting is over" : hasStarted ? "This meeting has started" : "This meeting is booked"}
       about={{
         host: { name: hostName, username: confirmedBooking.username, photo: pictures.photo }, minutes,
         title: isOneOffBooking ? confirmedBooking.meetingName ?? "Meeting" : confirmedBooking.pollTitle ?? confirmedBooking.eventName ?? "Meeting",
@@ -114,7 +116,7 @@ export default async function BookingConfirmationPage({ params }: { params: Prom
       } : undefined}>
         <Facts items={[
           ["When", <><GuestSpan start={startUtc.toISOString()} end={endUtc.toISOString()} timezone={zone} /><small>{zoneName(zone, startUtc)}</small></>],
-          ["Where", !cancelled && (location ? <Place place={location} /> : `Not set yet. ${hostName} will let you know.`)],
+          ["Where", !cancelled && (location ? <Place place={location} /> : over ? null : `Not set yet. ${hostName} will let you know.`)],
           ["Booked for", <>{confirmedBooking.inviteeName}<small>{confirmedBooking.inviteeEmail}</small></>],
           ["Cancelled by", cancelled && confirmedBooking.cancellationActor && (confirmedBooking.cancellationActor === "invitee" ? "You" : hostName)],
           ["Reason", cancelled && confirmedBooking.cancellationReason],
@@ -122,7 +124,7 @@ export default async function BookingConfirmationPage({ params }: { params: Prom
           ...answers.map(({ questionLabel, answer }): [string, string] => [questionLabel, answer]),
         ]} />
         <p data-note="">{deliveryNote}{reminderLabel && ` ${reminderLabel}`}</p>
-        {!cancelled && <div data-receipt-actions=""><Button asChild data-action="secondary"><a href={`/api/public/bookings/${token}/calendar`} download><CalendarPlus aria-hidden />Add to your calendar</a></Button><CopyButton value={new URL(`/booking/${token}`, process.env.DAYMARK_APP_URL).href} label="Copy link to this page" /></div>}
+        {!cancelled && <div data-receipt-actions="">{!over && <Button asChild data-action="secondary"><a href={`/api/public/bookings/${token}/calendar`} download><CalendarPlus aria-hidden />Add to your calendar</a></Button>}<CopyButton value={new URL(`/booking/${token}`, process.env.DAYMARK_APP_URL).href} label="Copy link to this page" /></div>}
     </PublicReceipt>
   </main>;
 }
