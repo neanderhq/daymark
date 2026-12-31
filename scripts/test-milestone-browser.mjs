@@ -17,6 +17,7 @@ import { controlledProviders } from './test-milestone-providers.mjs';
 import { startAuthEmulator, nativeLogin } from './test-native-auth.mjs';
 import { bookWithProof, deliveredVerificationCode, requestBookingProof } from './booking-verification-fixture.mjs';
 import { firstUseJourney } from './test-first-use-browser.mjs';
+import { peopleJourney } from './test-people.mjs';
 
 // A busy machine may need longer than the default five seconds.
 const expect = playwrightExpect.configure({ timeout: 20_000 });
@@ -235,7 +236,7 @@ async function historicalMigration(startApp) {
       try {
         await authFixture.auth.createUser({ uid:'other-legacy-owner', email:'unrelated@example.invalid', password, emailVerified:true });
         await nativeLogin(ownerContext, origin.origin, { name:'Fixture incumbent', email:'unrelated@example.invalid', password });
-        await nativeLogin(otherContext, origin.origin, { name:'Other fixture', email:email('wrong-historical-host'), password }, true);
+        await nativeLogin(otherContext, origin.origin, { name:'Other fixture', email:email('wrong-historical-host'), password, databaseUrl: url.href }, true);
         const withBookingId = available + '&rescheduleBookingId=overlap-booking';
         const ownerSlots = (await data(await ownerContext.get(withBookingId))).slots;
         assert.ok(!ownerSlots.includes(at(0, 10)), 'Host availability excludes the current start');
@@ -343,7 +344,10 @@ try {
     AWS_SCHEDULER_GROUP:'fixture-schedules', AWS_SCHEDULER_EXECUTION_ROLE_ARN:'arn:aws:iam::123456789012:role/fixture-execution',
     DAYMARK_REMINDER_FUNCTION_ARN:'arn:aws:lambda:ap-south-1:123456789012:function:fixture-reminder',
     DAYMARK_GOOGLE_CLIENT_SECRET: 'fictional-google-secret',
+    NEANDER_PREVIEW_ACCOUNT_LINK_HELPER: '/fixture/preview-owner.cjs',
   };
+  // Stands in for Neander's answer to who opened this preview.
+  await writeFile(join(directory, 'preview-owner.cjs'), "exports.requestPreviewOwner = async () => 'maya.rowan@example.invalid';\n", { mode: 0o644 });
   const envFile = join(directory, 'runtime.env');
   const network = process.platform === 'linux' ? ['--network', 'host'] : ['--publish', `127.0.0.1:${origin.port}:8080`];
   async function startApp(url, providerOrigin = provider.origin) {
@@ -351,7 +355,7 @@ try {
     if (process.platform === 'darwin') runtimeDb.hostname = 'host.docker.internal';
     const values = { ...env, DATABASE_URL: runtimeDb.href, DAYMARK_TEST_PROVIDER_ORIGIN: providerOrigin };
     await writeFile(envFile, Object.entries(values).map(([k, v]) => `${k}=${v}`).join('\n')+'\n', { mode: 0o600 });
-    await exec('docker', ['run', '--detach', '--name', name, '--env-file', envFile, ...network, image], { timeout: 60_000 });
+    await exec('docker', ['run', '--detach', '--name', name, '--env-file', envFile, '--volume', join(directory, 'preview-owner.cjs') + ':/fixture/preview-owner.cjs:ro', ...network, image], { timeout: 60_000 });
     running = true;
     await ready();
   }
@@ -368,8 +372,9 @@ try {
     await migrate(drizzle(firstUseDb), { migrationsFolder: 'drizzle' });
     await startApp(firstUseUrl);
     await check('first-host-and-invitee', () => firstUseJourney({
-      browser, origin: origin.origin, database: firstUseDb, auth: authFixture.auth, provider, restart, capture, fit, tabTo, dates, evidence,
+      browser, origin: origin.origin, database: firstUseDb, auth: authFixture.auth, projectId: authFixture.environment.NEANDER_AUTH_PROJECT_ID, provider, restart, capture, fit, tabTo, dates, evidence,
     }));
+    await check('people-and-handover', () => peopleJourney({ origin: origin.origin, database: firstUseDb, databaseUrl: firstUseUrl.href, auth: authFixture.auth, provider }));
     await check('first-host-and-invitee-access', async () => {
       assert.equal(measurements.filter(({state}) => state.startsWith('first-use')).length, 7);
     });

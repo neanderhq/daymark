@@ -57,6 +57,17 @@ export const bookingQuestion = pgTable(
   (table) => [index("booking_question_userId_idx").on(table.userId)],
 );
 
+/** The address of a booking page whose owner left. It keeps opening the page, which a colleague has now. */
+export const handedPage = pgTable(
+  "handed_page",
+  {
+    userId: text("user_id").notNull().references(() => user.id, { onDelete: "cascade" }),
+    slug: text("slug").notNull(),
+    eventTypeId: text("event_type_id").notNull().references(() => eventType.id, { onDelete: "cascade" }),
+  },
+  (table) => [primaryKey({ columns: [table.userId, table.slug] })],
+);
+
 export const availabilityRange = pgTable(
   "availability_range",
   {
@@ -164,7 +175,7 @@ export const booking = pgTable(
     rescheduleHistory: jsonb("reschedule_history").$type<BookingRescheduleHistoryEntry[]>().default([]).notNull(),
     /** Only when this meeting has a place of its own. Empty text means that it has none. */
     location: text("location"),
-    /** Every change of the place counts like a move, so emails, calendars and the reminder know the newest version. */
+    /** Every change of the place or the host counts like a move, so emails, calendars and the reminder know the newest version. */
     placeChanges: integer("place_changes").default(0).notNull(),
     confirmationToken: text("confirmation_token").notNull(),
     pollId: text("poll_id").references(() => poll.id, { onDelete: "set null" }),
@@ -347,7 +358,7 @@ export const bookingAttendee = pgTable(
   ],
 );
 
-export type BookingEmailKind = "confirmed" | "rescheduled" | "place" | "cancelled";
+export type BookingEmailKind = "confirmed" | "rescheduled" | "place" | "handed" | "cancelled" | "left";
 export type BookingEmailAudience = "guest" | "host" | "voter" | "added";
 export type BookingEmailStatus = "pending" | "accepted" | "failed" | "unknown" | "unconfigured" | "superseded" | "limited";
 

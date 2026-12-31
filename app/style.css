@@ -482,3 +482,14 @@ body [data-votes] > li:has(> label) { padding: 0; }
   [data-pair-switch] > button { height: 40px; min-width: 44px; }
   [data-zone] > [data-search-select] { height: 44px; margin-block: -12px; }
 }
+
+/* People */
+[data-people-links] { display: grid; gap: 12px; margin: 0; padding: 0; list-style: none; }
+[data-people-links] > li { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+[data-people-links] > li > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+[data-field-note] { margin: 0; color: var(--muted-foreground); }
+[data-clashes] { display: grid; gap: 8px; padding: 12px 16px; border-radius: 10px; background: var(--muted); }
+[data-clashes] strong { font-weight: 500; }
+[data-clashes] ul { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; color: var(--muted-foreground); }
+[data-clashes] li > span { color: var(--foreground); margin-inline-end: 8px; }
+[data-clashes] p { margin: 0; color: var(--muted-foreground); }

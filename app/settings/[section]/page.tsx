@@ -1,4 +1,4 @@
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 
 import { SettingsFrame } from "../../components/settings-frame";
 import { AppearanceSettings, CalendarSettings, EmailSettings, GeneralSettings, NotificationSettings, PasswordSettings, ProfileSettings } from "../../components/forms/settings";
@@ -6,7 +6,10 @@ import { WorkspaceHeader } from "../../components/workspace-header";
 import { bookingEmailConfigured, pendingBookingEmails } from "../../../server/booking-email";
 import { googleCalendarStatus } from "../../../server/google-calendar";
 import { requireHost } from "../../../server/host-page";
-import { sections, type SectionId } from "../../components/settings-sections";
+import { People } from "../../components/forms/people";
+import { listPeople } from "../../../server/handover";
+import { invitationLink, openInvitations } from "../../../server/invitations";
+import { forAdmins, sections, type SectionId } from "../../components/settings-sections";
 
 export const dynamic = "force-dynamic";
 
@@ -16,19 +19,29 @@ export async function generateMetadata({ params }: Props) {
   return { title: sections[section as SectionId]?.label ?? "Settings" };
 }
 
+async function people(workspaceId: string) {
+  const [here, invited] = await Promise.all([listPeople(workspaceId), openInvitations(workspaceId)]), now = Date.now();
+  return {
+    people: here.map(({ deactivatedAt, ...person }) => ({ ...person, active: !deactivatedAt })),
+    invited: invited.map(({ id, email, role, expiresAt, sentAt }) => ({ id, email, role, link: invitationLink(id), sent: !!sentAt, until: expiresAt.toISOString(), ended: expiresAt.getTime() <= now })),
+  };
+}
+
 export default async function SectionPage({ params, searchParams }: Props) {
   const { section } = await params;
   if (!Object.hasOwn(sections, section)) notFound();
-  const host = await requireHost(), id = section as SectionId, ready = bookingEmailConfigured(), storage = !!process.env.NEANDER_STORAGE_BUCKET;
+  const host = await requireHost(), id = section as SectionId, admin = host.role === "admin", ready = bookingEmailConfigured(), storage = !!process.env.NEANDER_STORAGE_BUCKET;
+  if (!admin && forAdmins(id)) redirect("/settings/profile");
   return <>
     <WorkspaceHeader user={host} record={sections[id].label} />
-    <SettingsFrame section={id}>
-      {id === "profile" && <ProfileSettings host={{ id: host.id, name: host.name, email: host.email, timezone: host.timezone, username: host.username, image: host.image }} storage={storage} origin={new URL(process.env.DAYMARK_APP_URL!).host} />}
+    <SettingsFrame section={id} admin={admin}>
+      {id === "profile" && <ProfileSettings host={{ id: host.id, name: host.name, email: host.email, timezone: host.timezone, username: host.username, image: host.image, emailUnconfirmed: host.emailUnconfirmed }} canEmail={ready} storage={storage} origin={new URL(process.env.DAYMARK_APP_URL!).host} />}
       {id === "password" && <PasswordSettings email={host.email} />}
       {id === "appearance" && <AppearanceSettings />}
-      {id === "notifications" && <NotificationSettings enabled={host.bookingEmails} ready={ready} />}
+      {id === "notifications" && <NotificationSettings enabled={host.bookingEmails} team={host.teamEmails} ready={ready} unconfirmed={host.emailUnconfirmed} />}
+      {id === "people" && <People me={host.id} timezone={host.timezone} canEmail={ready} {...await people(host.workspace.id)} />}
       {id === "general" && <GeneralSettings workspace={host.workspace} storage={storage} />}
-      {id === "email" && <EmailSettings ready={ready} waiting={ready ? await pendingBookingEmails(host.id) : 0} />}
+      {id === "email" && <EmailSettings ready={ready} waiting={ready ? await pendingBookingEmails(host.workspace.id) : 0} />}
       {id === "calendar" && <CalendarSettings {...await googleCalendarStatus(host.id)} result={(await searchParams).calendar} />}
     </SettingsFrame>
   </>;

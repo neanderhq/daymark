@@ -1,10 +1,10 @@
 "use client";
 
 import { getApps, initializeApp } from "firebase/app";
-import { createUserWithEmailAndPassword, getAuth, inMemoryPersistence, sendEmailVerification, setPersistence, signInWithEmailAndPassword, signOut, updatePassword, updateProfile, type Auth } from "firebase/auth";
+import { createUserWithEmailAndPassword, getAuth, inMemoryPersistence, sendEmailVerification, setPersistence, signInWithEmailAndPassword, signOut, updatePassword, type Auth } from "firebase/auth";
 
-type Credentials = { email: string; password: string; name?: string; timezone?: string; deviceRecoveryId?: string };
-type AuthResult = { error: { message: string; code?: string; replacementCount?: number; deviceRecoveryId?: string } | null; notice?: string; /** The account is new and its workspace has no name yet. */ unnamed?: boolean };
+type Credentials = { email: string; password: string; name?: string; timezone?: string; deviceRecoveryId?: string; /** The secret part of an invitation link. */ invitation?: string };
+type AuthResult = { error: { message: string; code?: string; replacementCount?: number; deviceRecoveryId?: string } | null; notice?: string };
 
 const replacementKey = "daymark.confirmed-device-replacement";
 
@@ -33,21 +33,6 @@ function confirmedReplacement(uid: string, replacement?: string | null) {
   } catch {
     // The current exchange still works in browsers with tab storage disabled.
   }
-}
-
-const workspaceKey = "daymark.new-workspace";
-
-/** The account only exists here after the first sign-in, so this browser keeps the name until then.
- *  Someone who signs in elsewhere first is asked for it. */
-export function rememberWorkspace(email: string, name: string) {
-  try { window.localStorage.setItem(workspaceKey, JSON.stringify({ email, name })); } catch { /* The name can be set later. */ }
-}
-
-function newWorkspace(email: string): string | undefined {
-  try {
-    const saved = JSON.parse(window.localStorage.getItem(workspaceKey) ?? "null") as { email: string; name: string } | null;
-    return saved?.email === email ? saved.name : undefined;
-  } catch { return undefined; }
 }
 
 async function openAuth(): Promise<Auth | null> {
@@ -86,10 +71,23 @@ async function changePassword({ email, current, next }: { email: string; current
   return renewed.error ? { error: { code: "SIGN_IN_AGAIN", message: "Your password is changed. Sign in again with the new one." } } : { error: null };
 }
 
-async function authenticate(input: Credentials, action: "signup" | "login" | "resend"): Promise<AuthResult> {
-  const create = action === "signup";
+/** The address may have an unfinished account from before. An invitation from the email proves whose it is, so it gets the new password. */
+async function openAccount(auth: Auth, email: string, password: string, invitation?: string) {
+  try { return await createUserWithEmailAndPassword(auth, email, password); }
+  catch (taken) {
+    if ((taken as { code?: string }).code !== "auth/email-already-in-use") throw taken;
+    try { return await signInWithEmailAndPassword(auth, email, password); }
+    catch {
+      const renewed = await fetch("/api/invitations", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token: invitation, password }) });
+      if (!renewed.ok) throw taken;
+      return signInWithEmailAndPassword(auth, email, password);
+    }
+  }
+}
+
+async function authenticate(input: Credentials, action: "join" | "login" | "resend"): Promise<AuthResult> {
   try {
-    const browserId = action === "login" ? await sessionBrowserId() : undefined;
+    const browserId = action !== "resend" ? await sessionBrowserId() : undefined;
     const auth = await openAuth();
     if (!auth) return { error: { message: "Sign-in is still being prepared. Try again shortly." } };
     const delayCookie = window.location.protocol === "https:" ? "__Host-daymark.signout-delay" : "daymark.signout-delay";
@@ -97,10 +95,9 @@ async function authenticate(input: Credentials, action: "signup" | "login" | "re
     if (document.cookie.split("; ").includes(delayCookie + "=1")) {
       await new Promise(resolve => window.setTimeout(resolve, 1000));
     }
-    const signed = await (create ? createUserWithEmailAndPassword : signInWithEmailAndPassword)(auth, input.email, input.password);
+    const signed = await (action === "join" ? openAccount : signInWithEmailAndPassword)(auth, input.email, input.password, input.invitation);
     try {
-      if (action !== "login") {
-        if (create && input.name) await updateProfile(signed.user, { displayName: input.name });
+      if (action === "resend") {
         if (signed.user.emailVerified) return { error: null, notice: "Your email address is verified. You can sign in." };
         await sendEmailVerification(signed.user);
         return { error: null, notice: "Check your email for a verification link, then sign in." };
@@ -110,26 +107,23 @@ async function authenticate(input: Credentials, action: "signup" | "login" | "re
       const recoveryId = input.deviceRecoveryId ?? confirmedReplacement(uid);
       const result = await fetch("/api/auth/managed", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ idToken: await signed.user.getIdToken(), name: input.name, workspace: newWorkspace(input.email), deviceRecoveryId: recoveryId, browserId,
+        body: JSON.stringify({ idToken: await signed.user.getIdToken(), name: input.name, invitation: input.invitation, deviceRecoveryId: recoveryId, browserId,
           timezone: input.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? "UTC" }),
       });
       if (result.ok) {
         confirmedReplacement(uid, null);
-        if (newWorkspace(input.email)) window.localStorage.removeItem(workspaceKey);
-        return { error: null, unnamed: (await result.json().catch(() => null))?.unnamed === true };
+        return { error: null };
       }
       const { error: message, code, replacementCount, deviceRecoveryId } = await result.json();
       if (code === "DEVICE_RECOVERY_EXPIRED" || code === "DEVICE_LIMIT" || code === "DEVICE_RECOVERY_UNUSABLE") {
         confirmedReplacement(uid, null);
       }
       return { error: { message, code, replacementCount, deviceRecoveryId } };
-    } catch (error) {
-      if (create) return { error: { message: "Your account was created. Use the sign-in page to request a verification email." } };
-      throw error;
     } finally { await signOut(auth); }
   } catch (error) {
     const code = (error as { code?: string }).code;
-    const message = code === "auth/email-already-in-use" ? "An account already exists for that email address."
+    const message = action === "join" && code === "auth/email-already-in-use" ? "This address was used here before, with another password. Enter that password, or choose a new one with “Forgot password?” on the sign-in page and open this link again."
+      : code === "auth/weak-password" || code === "auth/password-does-not-meet-requirements" ? "Choose a stronger password."
       : ["auth/invalid-credential", "auth/wrong-password", "auth/user-not-found"].includes(code ?? "")
         ? "That email and password don’t match. Check them and try again."
         : action === "resend" ? "The verification email could not be sent. Try again shortly."
@@ -139,7 +133,7 @@ async function authenticate(input: Credentials, action: "signup" | "login" | "re
 }
 
 export const authClient = {
-  signUp: { email: (input: Credentials) => authenticate(input, "signup") },
+  join: (input: Credentials & { invitation: string }) => authenticate(input, "join"),
   signIn: { email: (input: Credentials) => authenticate(input, "login") },
   resendVerification: (input: Credentials) => authenticate(input, "resend"),
   changePassword,

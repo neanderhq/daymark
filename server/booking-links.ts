@@ -11,7 +11,7 @@ import {
 import { getDb } from "./db";
 import { normalizeUserName } from "./profile-validation";
 import { publicPictures } from "./public-pictures";
-import { booking, bookingLink, eventType, user } from "./schema";
+import { booking, bookingLink, eventType, user, workspace } from "./schema";
 
 export const invalidBookingLinkDetailsMessage = "Enter valid booking link details.";
 export { bookingLinkTokenPattern } from "./record-id";
@@ -223,7 +223,7 @@ export async function getPublicBookingLink(token: string): Promise<PublicBooking
       hostTimezone: user.timezone,
       username: user.username,
       image: user.image,
-      workspaceLogo: user.workspaceLogo,
+      workspaceLogo: workspace.logo,
       eventTypeOwnerId: eventType.userId,
       eventTypeName: eventType.name,
       eventTypeDescription: eventType.description,
@@ -234,6 +234,7 @@ export async function getPublicBookingLink(token: string): Promise<PublicBooking
     })
     .from(bookingLink)
     .innerJoin(user, eq(bookingLink.hostId, user.id))
+    .leftJoin(workspace, eq(workspace.id, user.workspaceId))
     .leftJoin(eventType, eq(bookingLink.eventTypeId, eventType.id))
     .where(eq(bookingLink.token, token))
     .limit(1);

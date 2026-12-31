@@ -19,6 +19,8 @@ async function checkStartup() {
       FROM booking LEFT JOIN booking_email ON booking_email.booking_id = booking.id
       LIMIT 0
     `);
+    // Signing in needs the workspaces, so wait for them too.
+    await database.query('SELECT "user".id, workspace.id FROM "user" LEFT JOIN workspace ON workspace.id = "user".workspace_id LIMIT 0');
   } finally {
     await database.end();
   }

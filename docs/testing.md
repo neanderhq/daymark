@@ -93,12 +93,16 @@ Host login, scheduling pages, public bookings/conflicts, seed retries, preserved
 edits/deletions/native identities and restart persistence.
 
 The milestone suite migrates a separate empty database for first use. A host
-starts at the sign-in page, recovers an interrupted signup, saves hours, opens an
+sets the app up with the emailed link, recovers an interrupted sign-in, saves hours, opens an
 event type and shares its link. A separate anonymous browser books and cancels. The
 test checks a different host's denial, native provider fixtures, 375 px keyboard
 use and both accounts of the outcome after restart. Set
 `DAYMARK_FIRST_USE_VIDEO=1` to retain raw recordings in the ignored milestone
 evidence directory for local review.
+
+`scripts/test-people.mjs` runs on that database next: invitations by email and by
+copied link, privacy between colleagues and workspaces, the last admin, handing work
+over to a colleague and cancelling it when somebody leaves.
 
 The same built-image suite also runs `scripts/test-scorecard-browser.mjs` against
 its local server and disposable PostgreSQL database. It creates a fictional host,

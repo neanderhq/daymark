@@ -9,8 +9,10 @@ import { calendarFile } from "./calendar-file";
 import { bookingRevision, meetingFields, meetingLocation, meetingTitle } from "./meeting-details";
 import { booking, bookingAnswer, bookingAttendee, bookingEmail, bookingLink, eventType, poll, pollVote, user, type BookingEmailAudience } from "./schema";
 
-const sendLabels = { confirmed: "Booking confirmed", rescheduled: "Booking rescheduled", place: "New place for your meeting", cancelled: "Booking cancelled" };
-const hostLabels = { confirmed: "New booking", rescheduled: "Booking moved", place: "Place changed", cancelled: "Booking cancelled" };
+const sendLabels = { confirmed: "Booking confirmed", rescheduled: "Booking rescheduled", place: "New place for your meeting", handed: "Your meeting is now with", cancelled: "Booking cancelled", left: "Booking cancelled" };
+const hostLabels = { confirmed: "New booking", rescheduled: "Booking moved", place: "Place changed", handed: "", cancelled: "Booking cancelled", left: "" };
+/** Somebody left. Every guest has to know, so these emails don't count against the daily allowance, and the hosts hear about it in one email. */
+const aboutLeaving = (kind: string) => kind === "handed" || kind === "left";
 
 export function bookingEmailConfigured(): boolean {
   return Boolean(process.env.AWS_REGION && process.env.NEANDER_EMAIL_FROM && process.env.AWS_SES_CONFIGURATION_SET && process.env.DAYMARK_APP_URL);
@@ -66,7 +68,7 @@ export async function queueBookingEmails(transaction: DbTransaction, bookingId: 
     token: booking.confirmationToken, history: booking.rescheduleHistory, placeChanges: booking.placeChanges, linkKind: bookingLink.kind,
     actor: booking.cancellationActor, reason: booking.cancellationReason,
     pollId: booking.pollId, pollToken: poll.token, ...meetingFields,
-    hostName: user.name, hostEmail: user.email, hostTimezone: user.timezone, hostWantsEmail: user.bookingEmails,
+    hostName: user.name, hostEmail: user.email, hostTimezone: user.timezone, hostWantsEmail: user.bookingEmails, hostUnconfirmed: user.emailUnconfirmed,
   }).from(booking).innerJoin(user, eq(booking.hostId, user.id))
     .leftJoin(eventType, eq(booking.eventTypeId, eventType.id))
     .leftJoin(bookingLink, eq(booking.bookingLinkId, bookingLink.id))
@@ -88,14 +90,14 @@ export async function queueBookingEmails(transaction: DbTransaction, bookingId: 
       email, timezone: timezone ?? record.hostTimezone, counterpart: record.hostName,
     })),
   ];
-  if (record.hostWantsEmail && !recipients.some(({ email }) => email === hostEmail)) {
+  if (record.hostWantsEmail && !record.hostUnconfirmed && !aboutLeaving(kind) && !recipients.some(({ email }) => email === hostEmail)) {
     recipients.push({ audience: "host", email: hostEmail, timezone: record.hostTimezone, counterpart: guestName });
   }
 
   const title = meetingTitle(record);
   const location = meetingLocation(record);
-  const origin = process.env.DAYMARK_APP_URL;
-  const revision = bookingRevision({ ...record, cancelled: kind === "cancelled" });
+  const origin = process.env.DAYMARK_APP_URL, cancelled = kind === "cancelled" || kind === "left";
+  const revision = bookingRevision({ ...record, cancelled });
   const others = attendees.length === 0 ? "" : attendees.length === 1 ? " and 1 other" : ` and ${attendees.length} others`;
   const before = kind === "rescheduled" ? record.history.at(-1) : undefined;
   await transaction.update(bookingEmail).set({ status: "superseded" }).where(and(eq(bookingEmail.bookingId, bookingId), eq(bookingEmail.status, "pending")));
@@ -105,10 +107,10 @@ export async function queueBookingEmails(transaction: DbTransaction, bookingId: 
   for (const recipient of recipients) {
     const id = crypto.randomUUID();
     const forHost = recipient.audience === "host";
-    const heading = forHost ? hostLabels[kind] : sendLabels[kind];
+    const heading = forHost ? hostLabels[kind] : kind === "handed" ? `${sendLabels.handed} ${record.hostName}` : sendLabels[kind];
     const [path, label] = forHost ? ["/dashboard/bookings/" + bookingId, "Open the booking"]
       : record.pollToken ? ["/polls/" + record.pollToken, "View poll result"]
-        : ["/booking/" + record.token, kind === "cancelled" ? "Open your booking" : record.linkKind === "one_off" ? "View or cancel your booking" : "View, change or cancel your booking"];
+        : ["/booking/" + record.token, cancelled ? "Open your booking" : record.linkKind === "one_off" ? "View or cancel your booking" : "View, change or cancel your booking"];
     const byGuest = record.actor !== "host";
     const cancelledBy = !byGuest ? record.hostName : recipient.audience === "guest" ? "You" : guestName;
     // What a guest typed goes to the host. Nobody proved the guest's address, so it is never mailed there.
@@ -119,30 +121,31 @@ export async function queueBookingEmails(transaction: DbTransaction, bookingId: 
         { label: "When", value: meetingTime(record.start, record.end, recipient.timezone) },
         ...(before ? [{ label: "Before", value: meetingTime(new Date(before.startUtc), new Date(before.endUtc), recipient.timezone) }] : []),
         { label: "With", value: forHost ? `${guestName} (${record.recipient})${others}` : recipient.counterpart },
-        ...(kind === "cancelled" ? [] : [{ label: "Where", value: location ?? (forHost ? "No place set" : `Not set yet. ${record.hostName} will let you know.`) }]),
-        ...(kind === "cancelled" ? [{ label: "Cancelled by", value: cancelledBy }] : []),
-        ...(kind === "cancelled" && reason ? [{ label: "Reason", value: reason }] : []),
+        ...(cancelled ? [] : [{ label: "Where", value: location ?? (forHost ? "No place set" : `Not set yet. ${record.hostName} will let you know.`) }]),
+        ...(cancelled ? [{ label: "Cancelled by", value: cancelledBy }] : []),
+        ...(cancelled && reason ? [{ label: "Reason", value: reason }] : []),
         ...(forHost ? answers.map(({ label, value }) => ({ label, value: value.length > 500 ? value.slice(0, 500) + "… (open the booking to read all of it)" : value })) : []),
       ],
-      ...(kind === "cancelled" ? { note: "The attached file takes the meeting out of calendars that support it. If you still see it in yours, delete it there." } : {}),
+      ...(kind === "handed" ? { note: "The time stays the same. The attached file updates the meeting in calendars that support it." } : {}),
+      ...(cancelled ? { note: "The attached file takes the meeting out of calendars that support it. If you still see it in yours, delete it there." } : {}),
       action: origin ? { label, url: new URL(path, origin).href } : null,
     };
     // Only the guest gets a reminder, so only the guest's message reserves one.
-    const scheduledFor = recipient.audience === "guest" && kind !== "cancelled" && reminderConfigured() ? pendingReminderTime(record.start) : null;
+    const scheduledFor = recipient.audience === "guest" && !cancelled && reminderConfigured() ? pendingReminderTime(record.start) : null;
     const allowed = !isLimited(recipient.audience, record.limitNotifications) || await reserveBookingNotifications(
       transaction, { hostId: record.hostId, recipient: recipient.email, pool: pool(recipient.audience, record.pollId) }, [
-        ...(emailConfigured ? [{ id: reservationId(recipient.audience, record.pollId, id) }] : []),
+        ...(emailConfigured && !aboutLeaving(kind) ? [{ id: reservationId(recipient.audience, record.pollId, id) }] : []),
         ...(scheduledFor ? [{ id: reminderReservationId(id), scheduledFor }] : []),
       ],
     );
     queued.push({
       id, bookingId, kind, revision, audience: recipient.audience, recipient: recipient.email,
-      status: !allowed ? "limited" : emailConfigured ? "pending" : "unconfigured", sender: process.env.NEANDER_EMAIL_FROM,
-      subject: heading + ": " + (title + (forHost ? " with " + guestName : "")).replace(/[\r\n]+/g, " "),
+      status: !allowed && !aboutLeaving(kind) ? "limited" : emailConfigured ? "pending" : "unconfigured", sender: process.env.NEANDER_EMAIL_FROM,
+      subject: heading.replace(/[\r\n]+/g, " ") + ": " + (title + (forHost ? " with " + guestName : "")).replace(/[\r\n]+/g, " "),
       message: emailText(message), htmlMessage: emailHtml(message),
       calendarFile: calendarFile({
         id: bookingId, start: record.start, end: record.end, stamp: record.updatedAt, revision,
-        name: forHost ? `${title} with ${guestName}` : title, location, cancelled: kind === "cancelled",
+        name: forHost ? `${title} with ${guestName}` : title, location, cancelled,
       }),
     });
   }
@@ -188,7 +191,7 @@ async function deliverBookingEmail(client: SESv2Client, id: string) {
       .for("update", { of: bookingEmail });
     if (!candidate?.email.sender) return;
     const { email, hostId, pollId } = candidate;
-    const limitNotifications = isLimited(email.audience, candidate.limitNotifications);
+    const limitNotifications = !aboutLeaving(email.kind) && isLimited(email.audience, candidate.limitNotifications);
     // Refresh a delayed first attempt and charge every explicit provider retry separately.
     const allowed = !limitNotifications || await reserveBookingNotifications(
       transaction, { hostId, recipient: email.recipient, pool: pool(email.audience, pollId) },
@@ -237,15 +240,16 @@ export async function bookingEmailDelivery(bookingId: string) {
   return rows.filter(({ revision }) => revision === rows[0].revision);
 }
 
-export async function pendingBookingEmails(hostId: string) {
-  const [row] = await getDb().select({ pending: count() }).from(bookingEmail).innerJoin(booking, eq(bookingEmail.bookingId, booking.id))
-    .where(and(eq(booking.hostId, hostId), eq(bookingEmail.status, "pending")));
+/** Emails of the whole workspace that still wait. Only how many: whose they are stays private. */
+export async function pendingBookingEmails(workspaceId: string) {
+  const [row] = await getDb().select({ pending: count() }).from(bookingEmail).innerJoin(booking, eq(bookingEmail.bookingId, booking.id)).innerJoin(user, eq(user.id, booking.hostId))
+    .where(and(eq(user.workspaceId, workspaceId), eq(bookingEmail.status, "pending")));
   return row.pending;
 }
 
-export async function retryBookingEmails(hostId: string) {
-  const rows = await getDb().select({ id: bookingEmail.id }).from(bookingEmail).innerJoin(booking, eq(bookingEmail.bookingId, booking.id))
-    .where(and(eq(booking.hostId, hostId), eq(bookingEmail.status, "pending"), lte(bookingEmail.nextAttemptAt, new Date())))
+export async function retryBookingEmails(workspaceId: string) {
+  const rows = await getDb().select({ id: bookingEmail.id }).from(bookingEmail).innerJoin(booking, eq(bookingEmail.bookingId, booking.id)).innerJoin(user, eq(user.id, booking.hostId))
+    .where(and(eq(user.workspaceId, workspaceId), eq(bookingEmail.status, "pending"), lte(bookingEmail.nextAttemptAt, new Date())))
     .orderBy(bookingEmail.nextAttemptAt).limit(5);
   await deliverBookingEmails(rows.map(({ id }) => id));
   return rows.length;

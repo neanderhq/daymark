@@ -11,7 +11,7 @@ import { chromium, expect as playwrightExpect } from '@playwright/test';
 import { Client } from 'pg';
 import { DEMO_EMAIL, DEMO_HOST_ID, futureWeekday, seed } from '../.neander/seed.mjs';
 import { publicJsonLimits } from '../server/public-json-body.ts';
-import { startAuthEmulator, nativeLogin } from './test-native-auth.mjs';
+import { addPerson, startAuthEmulator, nativeLogin } from './test-native-auth.mjs';
 import { controlledProviders } from './test-milestone-providers.mjs';
 import { bookWithProof, readSharedVerificationCode, requestBookingProof, shareVerificationCode } from './booking-verification-fixture.mjs';
 
@@ -56,6 +56,8 @@ async function json(response, status = 200) {
   return response.json();
 }
 
+const inviteAndJoin = (context, link, person) => nativeLogin(context, origin.origin, { ...person, invitation: new URL(link).hash.slice('#token='.length) });
+
 async function checkPublicJsonLimits() {
   const token = 'a'.repeat(32);
   const routes = [
@@ -86,9 +88,16 @@ async function checkPublicJsonLimits() {
   }
 }
 
+/** An account whose person is in the app already, as after an update from an older version. */
+async function createPerson(credentials) {
+  const account = await authFixture.auth.createUser({ email: credentials.email, password, emailVerified: true });
+  await addPerson(account.uid, credentials);
+  return account;
+}
+
 async function checkSignOutDuringFirstSignIn() {
   const credentials = { email: 'first-sign-in-logout@example.invalid', password };
-  await authFixture.auth.createUser({ ...credentials, emailVerified: true });
+  await createPerson(credentials);
   const context = await browser.newContext();
   const otherDevice = await browser.newContext();
   const held = Promise.withResolvers();
@@ -143,7 +152,7 @@ async function checkSignOutDuringFirstSignIn() {
 
 async function checkBrowserLogoutGeneration() {
   const credentials = { email: 'browser-logout-generation@example.invalid', password, browserId: randomUUID() };
-  const account = await authFixture.auth.createUser({ email: credentials.email, password, emailVerified: true });
+  const account = await createPerson(credentials);
   const original = await browser.newContext();
   let fresh, previous;
   try {
@@ -183,7 +192,7 @@ async function checkBrowserLogoutGeneration() {
 
 async function checkLogoutThroughAnotherBrowserLease() {
   const credentials = { email: 'parallel-browser-logout@example.invalid', password, browserId: randomUUID() };
-  await authFixture.auth.createUser({ email: credentials.email, password, emailVerified: true });
+  await createPerson(credentials);
   const previousChain = await browser.newContext();
   const logoutChain = await browser.newContext();
   let rotated, stale;
@@ -212,7 +221,7 @@ async function checkLogoutThroughAnotherBrowserLease() {
 
 async function checkExpiredDeviceConfirmation() {
   const credentials={email:'expired-device-confirmation@example.invalid',password};
-  const account=await authFixture.auth.createUser({ ...credentials, emailVerified: true });
+  const account=await createPerson(credentials);
   const devices=[];
   let context;
   try {
@@ -266,7 +275,7 @@ async function checkExpiredDeviceConfirmation() {
 
 async function checkSessionDuringCalendarDisconnect() {
   const credentials={email:'calendar-session-order@example.invalid',password};
-  const host=await authFixture.auth.createUser({ ...credentials, emailVerified: true });
+  const host=await createPerson(credentials);
   const device=await browser.newContext();
   try {
     await nativeLogin(device.request,origin.origin,credentials);
@@ -398,6 +407,11 @@ try {
   const publicPage = await anonymous.newPage();
   await publicPage.goto(`${origin.origin}/maya-chen/discovery-call`);
   await expect(publicPage.getByRole('heading', { name: 'Discovery call' })).toBeVisible();
+  // Nobody has set this copy up. The sample host then gets a workspace, as every account of an older version does.
+  await page.goto(`${origin.origin}/login`);
+  await expect(page).toHaveURL(`${origin.origin}/setup`);
+  await db.query('INSERT INTO workspace (id,name) VALUES ($1,$2)', [DEMO_HOST_ID, 'Fernbank Studio']);
+  await db.query("UPDATE \"user\" SET workspace_id=id, role='admin' WHERE id=$1", [DEMO_HOST_ID]);
   await page.goto(`${origin.origin}/login`);
   await page.getByLabel('Email address').fill(DEMO_EMAIL);
   await page.getByLabel('Password', { exact: true }).fill(password);
@@ -458,23 +472,25 @@ try {
     const unverified = await nativeLogin(signup.request, origin.origin, {
       email: signupEmail, password, name: 'Signup fixture', expectedStatus: 403,
     });
-    assert.equal(unverified.code, 'EMAIL_VERIFICATION_REQUIRED');
+    assert.equal(unverified.code, 'NO_ACCOUNT');
     assert.equal((await db.query('SELECT 1 FROM "user" WHERE id=$1 OR email=$2', [signupHost, signupEmail])).rowCount, 0);
     assert.equal((await db.query('SELECT 1 FROM session WHERE user_id=$1', [signupHost])).rowCount, 0);
     await authFixture.auth.updateUser(signupHost, { emailVerified: true });
-    await nativeLogin(signup.request, origin.origin, { email: signupEmail, password, name: 'Signup fixture' });
-    const [created] = (await db.query('SELECT username, email_verified, workspace_name, workspace_logo FROM "user" WHERE id=$1', [signupHost])).rows;
-    assert.deepEqual([created.workspace_name, created.workspace_logo], ['My workspace', null]);
+    const stranger = await nativeLogin(signup.request, origin.origin, { email: signupEmail, password, name: 'Signup fixture', expectedStatus: 403 });
+    assert.equal(stranger.code, 'NO_ACCOUNT', 'An account alone opens nothing: people join by invitation');
+    assert.equal((await db.query('SELECT 1 FROM "user" WHERE id=$1', [signupHost])).rowCount, 0);
+    // The name in the link comes from the person's own name, unless somebody has it already.
+    const invited = await json(await context.request.post(origin.origin + '/api/people/invitations', { data: { emails: [signupEmail], role: 'admin' } }), 201);
+    await inviteAndJoin(signup.request, invited.invited[0].link, { email: signupEmail, password, name: collisionName });
+    const [created] = (await db.query('SELECT username, email_verified, role, workspace_id FROM "user" WHERE id=$1', [signupHost])).rows;
+    assert.deepEqual([created.role, created.workspace_id], ['admin', DEMO_HOST_ID]);
     const workspace = data => signup.request.patch(origin.origin + '/api/workspace', { data });
     assert.equal((await workspace({ name: '  Oak   & Finch ' })).status(), 200);
     for (const name of ['', '   ', 'x'.repeat(81), 5, null]) assert.equal((await workspace({ name })).status(), 400);
-    // Hosts may be strangers: one name never reaches another host.
-    assert.deepEqual((await db.query('SELECT workspace_name FROM "user" WHERE id=ANY($1) ORDER BY id=$2', [[signupHost, 'template-calendly-maya'], signupHost])).rows
-      .map(row => row.workspace_name), ['Fernbank Studio', 'Oak & Finch']);
+    assert.deepEqual((await db.query('SELECT name FROM workspace WHERE id=$1', [DEMO_HOST_ID])).rows, [{ name: 'Oak & Finch' }]);
     assert.equal(created.email_verified, true);
     assert.equal((await signup.request.get(origin.origin + '/api/me')).status(), 200);
-    assert.match(created.username, /^host-[a-f0-9]{12}$/);
-    assert.notEqual(created.username, collisionName);
+    assert.equal(created.username, collisionName + '-2');
     assert.deepEqual((await db.query('SELECT value FROM verification WHERE id=$1', [collisionId])).rows, [{ value: retiredOwner }]);
     assert.equal((await signup.request.patch(`${origin.origin}/api/event-type`, {
       data: { ...event, username: booking.username },

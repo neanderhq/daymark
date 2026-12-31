@@ -26,14 +26,17 @@ export function sessionId(cookie) { return createHash('sha256').update(cookie).d
 export function sessionCookieName() { return 'daymark.' + tenantId + '.session'; }
 export class UsernameTakenError extends Error {}
 export async function claimUsername() {}
-export async function claimAvailableUsername(_transaction, id) { return 'host-' + id; }
+export class InvitationError extends Error {}
+export async function readInvitation() { return null; }
+export async function join() { throw new InvitationError('None here.'); }
 export function sessionCookie(headers) { return headers.get('cookie')?.split('=')[1]; }
 
 test('concurrent managed sign-ins respect both per-identity limits', async () => {
   const sqlite = new DatabaseSync(':memory:');
   sqlite.exec(`
     create table "user" (id text primary key, name text, email text, email_verified integer, image text,
-      created_at text, updated_at text, timezone text, username text, booking_emails integer, workspace_name text, workspace_logo text);
+      created_at text, updated_at text, timezone text, username text, booking_emails integer, workspace_name text, workspace_logo text,
+      workspace_id text, role text, deactivated_at text, email_unconfirmed integer, team_emails integer);
     create table session (id text primary key, token text, user_id text, created_at text,
       expires_at text, updated_at text, ip_address text, user_agent text);
     create table verification (id text primary key, identifier text, value text,
@@ -97,7 +100,8 @@ test('concurrent managed sign-ins respect both per-identity limits', async () =>
   const hooks = registerHooks({
     resolve(specifier, context, nextResolve) {
       if (context.parentURL === routeUrl) {
-        if (specifier.endsWith('/server/auth') || specifier.endsWith('/server/db') || specifier.endsWith('/server/public-usernames')) {
+        if (specifier.endsWith('/server/auth') || specifier.endsWith('/server/db') || specifier.endsWith('/server/public-usernames')
+          || specifier.endsWith('/server/invitations')) {
           return { url: import.meta.url, shortCircuit: true };
         }
         if (specifier.startsWith('.')) return nextResolve(specifier + '.ts', context);
@@ -110,10 +114,23 @@ test('concurrent managed sign-ins respect both per-identity limits', async () =>
   try {
     const { DELETE, POST } = await import(routeUrl);
     let tokenSequence = 0;
-    const exchange = (id, cookie, deviceRecoveryId, authenticatedAt) => POST(new Request(origin, {
+    const exchangeOnly = (id, cookie, deviceRecoveryId, authenticatedAt) => POST(new Request(origin, {
       method: 'POST', headers: cookie ? { origin, cookie } : { origin },
       body: JSON.stringify({ idToken: JSON.stringify({ uid: id, sequence: ++tokenSequence, authenticatedAt }), timezone: 'UTC', deviceRecoveryId }),
     }));
+    const exchange = (id, ...rest) => {
+      sqlite.prepare('insert or ignore into user (id, username, email_unconfirmed) values (?, ?, 0)').run(id, 'host-' + id);
+      return exchangeOnly(id, ...rest);
+    };
+    const stranger = await exchangeOnly('stranger');
+    assert.equal(stranger.status, 403, 'Nobody gets in without an invitation');
+    assert.equal((await stranger.json()).code, 'NO_ACCOUNT');
+    assert.equal(stranger.headers.get('set-cookie'), null);
+    assert.equal(sqlite.prepare("select count(*) as total from user where id = 'stranger'").get().total, 0);
+    await exchange('gone-colleague');
+    sqlite.exec("update user set deactivated_at = '2026-01-01' where id = 'gone-colleague'");
+    assert.equal((await (await exchange('gone-colleague')).json()).code, 'DEACTIVATED');
+    lockKeys.splice(0);
     const issuanceKey = id => 'daymark.session-issuance:' + JSON.stringify([tenantId, id]);
     const active = id => sqlite.prepare('select count(*) as total from session where user_id = ?').get(id).total;
     const issued = id => sqlite.prepare('select count(*) as total from verification where identifier = ?').get(issuanceKey(id)).total;

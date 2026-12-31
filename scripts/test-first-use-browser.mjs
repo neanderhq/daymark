@@ -8,7 +8,7 @@ import { nativeLogin } from './test-native-auth.mjs';
 // A busy machine may need longer than the default five seconds.
 const expect = playwrightExpect.configure({ timeout: 20_000 });
 
-export async function firstUseJourney({ browser, origin, database, auth, provider, restart, capture, fit, tabTo, dates, evidence }) {
+export async function firstUseJourney({ browser, origin, database, auth, projectId, provider, restart, capture, fit, tabTo, dates, evidence }) {
   const fixture = {
     host: { name: 'Maya Rowan', email: 'maya.rowan@example.invalid', password: 'Daymark-fixture-only-123' },
     guest: { name: 'Alex Morgan', email: 'alex.morgan@example.invalid' },
@@ -26,6 +26,19 @@ export async function firstUseJourney({ browser, origin, database, auth, provide
   const formError = page.getByRole('main').getByRole('alert');
   const errors = [];
   for (const screen of [page, guest]) screen.on('pageerror', error => errors.push(error.message));
+
+  /** The newest link that the sign-in service made for setting the app up. */
+  async function setupLink() {
+    const response = await fetch(`http://${process.env.FIREBASE_AUTH_EMULATOR_HOST}/emulator/v1/projects/${projectId}/tenants/${auth.tenantId}/oobCodes`, { headers: { authorization: 'Bearer owner' } });
+    const { oobCodes = [] } = await response.json();
+    const made = oobCodes.filter(({ requestType }) => requestType === 'EMAIL_SIGNIN').at(-1);
+    if (!made) return undefined;
+    assert.equal(made.email, fixture.host.email);
+    const action = new URL(made.oobLink), next = new URL(action.searchParams.get('continueUrl'));
+    assert.equal(next.origin + next.pathname, origin + '/setup');
+    next.searchParams.set('oobCode', made.oobCode);
+    return next.href;
+  }
 
   async function show(screen, state) {
     if (!video) return;
@@ -60,7 +73,7 @@ export async function firstUseJourney({ browser, origin, database, auth, provide
 
   async function signUpFields() {
     for (const [label, value] of [
-      ['Your name', fixture.host.name], ['Workspace name', 'Rowan Studio'], ['Email address', fixture.host.email], ['Password', fixture.host.password],
+      ['Company or team', 'Rowan Studio'], ['Your name', fixture.host.name], ['Password', fixture.host.password],
     ]) {
       const target = page.getByLabel(label, { exact: true });
       await tabTo(page, target);
@@ -72,12 +85,28 @@ export async function firstUseJourney({ browser, origin, database, auth, provide
     const initial = await database.query('SELECT (SELECT count(*) FROM "user")::int AS hosts, (SELECT count(*) FROM event_type)::int AS pages, (SELECT count(*) FROM booking)::int AS bookings');
     assert.deepEqual(initial.rows[0], { hosts: 0, pages: 0, bookings: 0 });
     await page.goto(origin);
-    await expect(page).toHaveURL(origin + '/login');
+    await expect(page).toHaveURL(origin + '/setup');
     await capture(page, 'first-use-home');
     await show(page, 'start');
-    await activate(page, page.getByRole('link', { name: 'Create an account', exact: true }));
-    await expect(page.getByRole('heading', { name: 'Create your account' })).toBeVisible();
-    const signUp = page.getByRole('button', { name: 'Create account', exact: true });
+    await expect(page.getByRole('heading', { name: 'Set up your workspace' })).toBeVisible();
+    const sendLink = page.getByRole('button', { name: 'Send the link', exact: true });
+    const askForLink = async address => {
+      await page.getByLabel('Email address', { exact: true }).fill(address);
+      await activate(page, sendLink);
+      await expect(page.getByRole('heading', { name: 'Check your email' })).toBeVisible();
+    };
+    await askForLink('stranger@example.invalid');
+    assert.equal(await setupLink(), undefined, 'A stranger gets the same answer, but no email');
+    await activate(page, page.getByRole('button', { name: 'Use another email address', exact: true }));
+    await askForLink(fixture.host.email);
+    await capture(page, 'first-use-signup-verification');
+    await show(page, 'email-verification');
+    const link = await setupLink();
+    assert.ok(link, 'Whoever published the app gets the link');
+    await page.goto(link);
+    await expect(page).toHaveURL(origin + '/setup');
+    await expect(page.getByLabel('Email address', { exact: true })).toHaveValue(fixture.host.email);
+    const signUp = page.getByRole('button', { name: 'Create workspace', exact: true });
     const primaryUsesFoundation = await signUp.evaluate(element => {
       const styles = getComputedStyle(element);
       const swatch = document.createElement('span');
@@ -93,7 +122,6 @@ export async function firstUseJourney({ browser, origin, database, auth, provide
     await show(page, 'sign-up');
     await signUpFields();
 
-    // Signup sends verification mail without attempting an app session exchange.
     const unavailable = 'Managed sign-in is unavailable. Try again shortly.';
     let exchanges = 0;
     let failNextExchange = false;
@@ -108,37 +136,27 @@ export async function firstUseJourney({ browser, origin, database, auth, provide
       }
       await route.continue();
     });
+    // The workspace is there even when signing in fails right after. Then the person signs in as usual.
+    failNextExchange = true;
     await activate(page, signUp);
-    await expect(page.getByRole('status')).toContainText('Check your email for a verification link');
-    assert.equal(exchanges, 0);
-    assert.equal((await database.query('SELECT 1 FROM "user"')).rowCount, 0);
-    await capture(page, 'first-use-signup-verification');
-    await show(page, 'email-verification');
-    await activate(page, page.getByRole('link', { name: 'Sign in', exact: true }));
     await expect(page).toHaveURL(origin + '/login');
+    assert.equal(exchanges, 1);
+    assert.deepEqual((await database.query('SELECT name, role FROM "user"')).rows, [{ name: fixture.host.name, role: 'admin' }]);
+    assert.equal((await visitor.request.post(origin + '/api/setup', { headers: { origin }, data: { email: fixture.host.email } })).status(), 409, 'An app is set up once');
     const emailField = page.getByLabel('Email address');
     const passwordField = page.getByLabel('Password', { exact: true });
     await tabTo(page, emailField);
     await page.keyboard.type(fixture.host.email);
     await tabTo(page, passwordField);
-    await page.keyboard.type(fixture.host.password);
-    await expect(emailField).toHaveValue(fixture.host.email);
+    await page.keyboard.type(fixture.host.password + '-wrong');
     const logIn = page.getByRole('button', { name: 'Sign in', exact: true });
-    await passwordField.fill(fixture.host.password + '-wrong');
     await activate(page, logIn);
     await expect(formError).toContainText('That email and password don’t match');
     await passwordField.fill(fixture.host.password);
-    await activate(page, logIn);
-    await expect(formError).toContainText('Verify your email address before signing in');
-    assert.equal((await owner.request.get(origin + '/api/me')).status(), 401);
-    await activate(page, page.getByRole('button', { name: 'Send the verification email again', exact: true }));
-    await expect(page.getByRole('status')).toContainText('Check your email for a verification link');
-    const nativeHost = await auth.getUserByEmail(fixture.host.email);
-    await auth.updateUser(nativeHost.uid, { emailVerified: true });
     failNextExchange = true;
     await activate(page, logIn);
     await expect(formError).toContainText(unavailable);
-    assert.equal((await database.query('SELECT 1 FROM "user"')).rowCount, 0);
+    assert.equal((await owner.request.get(origin + '/api/me')).status(), 401);
     await capture(page, 'first-use-login-server-unavailable');
     await activate(page, logIn);
     await expect(page.getByRole('heading', { name: 'Hello, Maya', exact: true })).toBeVisible();
@@ -271,7 +289,11 @@ export async function firstUseJourney({ browser, origin, database, auth, provide
     await expect(page.getByRole('main').getByText(fixture.guest.name, { exact: true })).toBeVisible();
     await capture(page, 'first-use-owner-booked');
     await show(page, 'host-sees-booking');
-    await nativeLogin(outsider.request, origin, { name: 'Casey Rivera', email: 'casey.rivera@example.invalid', password: 'Daymark-other-fixture-123' }, true);
+    // A colleague in the same workspace sees as little of it as a stranger.
+    const casey = 'casey.rivera@example.invalid', caseyPassword = 'Daymark-other-fixture-123';
+    const { invited } = await (await owner.request.post(origin + '/api/people/invitations', { headers: { origin }, data: { emails: [casey], role: 'admin' } })).json();
+    await auth.createUser({ email: casey, password: caseyPassword, emailVerified: false });
+    await nativeLogin(outsider.request, origin, { name: 'Casey Rivera', email: casey, password: caseyPassword, invitation: new URL(invited[0].link).hash.slice('#token='.length) });
     const foreignRecord = await outsider.request.get(origin + '/dashboard/bookings/' + created.id);
     assert.match(await foreignRecord.text(), /Booking not found/);
     assert.equal((await outsider.request.post(origin + '/api/bookings/' + created.id + '/cancel', { data: { reason: 'Outsider fixture' } })).status(), 404);

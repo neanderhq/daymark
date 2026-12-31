@@ -23,8 +23,9 @@ recipe before rollout; neither image build nor app startup migrates the database
 
 The retry-safe SQL seed creates Maya Chen and fictional scheduling records using
 reserved `example.invalid` addresses. It creates no authentication account,
-password or cloud resource. A real app owner signs up through `/signup` using the
-managed identity service and receives their own host profile. Seed retries keep
+password or cloud resource. Whoever published the app opens `/setup`, gets a
+link by email through the managed identity service and becomes the first admin. The
+sample records then belong to them. Colleagues join by invitation. Seed retries keep
 existing edits and deletions. No source-project data is copied into a new app.
 
 ## Verification and release
