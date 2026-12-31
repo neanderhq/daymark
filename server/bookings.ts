@@ -17,7 +17,7 @@ import {
 import { reconcileSavedBookingReminder } from "./booking-reminders";
 import { randomBytes } from "node:crypto";
 
-import { and, eq, gt, lt } from "drizzle-orm";
+import { and, eq, gt } from "drizzle-orm";
 
 import { upsertBookingContact } from "./contacts";
 import { getDb } from "./db";
@@ -34,10 +34,11 @@ import { invalidQuestionDetailsMessage, isUniqueViolation } from "./scheduling";
 import { booking, bookingAnswer, bookingAttendee, bookingLink, eventType, poll, pollOption, user } from "./schema";
 import {
   bufferedInterval,
-  getAvailabilityRules,
   getAvailableProposedStarts,
   getAvailableSlots,
+  getSchedule,
   intervalsOverlap,
+  takenTimes,
 } from "./slots";
 import { getDateInTimezone, isIanaTimezone } from "./timezone";
 
@@ -260,7 +261,7 @@ export async function createPublicBooking(
     proof = recipient.proof;
   }
 
-  const rules = await getAvailabilityRules(input.hostId);
+  const { rules } = await getSchedule(input.hostId, input.eventTypeId);
   const calendar = await snapshotBookingCalendar(input.hostId, bufferedInterval(input.startUtc, input.endUtc, rules));
   const result = await writeBooking(input, { proof, sender, calendar });
   if (result.kind === "limited") return tooManyBookings(result.limit);
@@ -381,31 +382,15 @@ async function writeBooking(input: NewBooking, publicChecks?: { proof?: BookingR
     }
     if (inviteeName === null || inviteeEmail === null) throw new Error(invalidBookingDetailsMessage);
 
-    const rules = await getAvailabilityRules(input.hostId, transaction);
+    // A poll or fixed times belong to no event type, so they follow the usual rules.
+    const { rules, usual } = await getSchedule(input.hostId, input.pollId ? null : resolvedEventTypeId, transaction);
     if (link && input.startUtc.getTime() < Date.now() + rules.minimumNoticeHours * 3_600_000) {
       throw new StaleBookingDetailsError();
     }
 
     const candidateInterval = bufferedInterval(input.startUtc, endUtc, rules);
-    const bufferMs = (rules.bufferBeforeMinutes + rules.bufferAfterMinutes) * 60_000;
-    const overlaps = await transaction
-      .select({ startUtc: booking.startUtc, endUtc: booking.endUtc })
-      .from(booking)
-      .where(
-        and(
-          eq(booking.hostId, input.hostId),
-          eq(booking.status, "active"),
-          lt(booking.startUtc, new Date(candidateInterval.end.getTime() + bufferMs)),
-          gt(booking.endUtc, new Date(candidateInterval.start.getTime() - bufferMs)),
-        ),
-      );
-    const hasConflict = overlaps.some((existingBooking) =>
-      intervalsOverlap(
-        candidateInterval,
-        bufferedInterval(existingBooking.startUtc, existingBooking.endUtc, rules),
-      ),
-    );
-    if (hasConflict) throw new SlotTakenError();
+    const taken = await takenTimes(input.hostId, candidateInterval.start, candidateInterval.end, usual, transaction);
+    if (taken.some((meeting) => intervalsOverlap(candidateInterval, meeting))) throw new SlotTakenError();
 
     if (resolvedEventTypeId && !input.pollId) {
       const [host] = await transaction
@@ -418,6 +403,7 @@ async function writeBooking(input: NewBooking, publicChecks?: { proof?: BookingR
       }
       const slots = await getAvailableSlots({
         hostId: input.hostId,
+        eventTypeId: resolvedEventTypeId,
         hostTimezone: host.timezone,
         durationMinutes: meetingDuration,
         date: getDateInTimezone(input.startUtc, input.inviteeTimezone),
@@ -484,7 +470,6 @@ async function writeBooking(input: NewBooking, publicChecks?: { proof?: BookingR
         input.answers.map((answer, index) => ({
           id: crypto.randomUUID(),
           bookingId: id,
-          questionId: answer.questionId,
           questionLabel: answer.questionLabel,
           answer: answer.answer,
           position: index,
@@ -667,8 +652,10 @@ async function rescheduleBooking(selector: BookingActionSelector, startUtc: Date
     }
 
     const endUtc = new Date(startUtc.getTime() + durationMinutes * 60_000);
+    const eventTypeId = existing.pollId ? null : existing.eventTypeId;
     const slots = await getAvailableSlots({
       hostId: existing.hostId,
+      eventTypeId,
       hostTimezone: host.timezone,
       durationMinutes,
       date: getDateInTimezone(startUtc, existing.inviteeTimezone),
@@ -679,7 +666,7 @@ async function rescheduleBooking(selector: BookingActionSelector, startUtc: Date
     });
     if (!slots.some((slot) => slot.getTime() === startUtc.getTime())) throw new StaleBookingDetailsError();
 
-    const rules = await getAvailabilityRules(existing.hostId, transaction);
+    const { rules } = await getSchedule(existing.hostId, eventTypeId, transaction);
     await checkCalendarConflict(transaction, existing.hostId, bufferedInterval(startUtc, endUtc, rules));
 
     const history = Array.isArray(existing.rescheduleHistory) ? existing.rescheduleHistory : [];

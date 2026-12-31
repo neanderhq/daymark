@@ -41,7 +41,7 @@ export default async function HomePage() {
   const active = events.filter(event => event.active);
   const tasks: Task[] = [];
   if (!bookingEmailConfigured()) {
-    for (const event of active) if (event.requireEmailCode) tasks.push({ icon: Mail, title: `Guests can’t book ${event.name}`, text: "It asks for an email code, and this app can’t send emails.", href: `/dashboard/event-type?page=${event.id}`, action: "Open event type" });
+    for (const event of active) if (event.requireEmailCode) tasks.push({ icon: Mail, title: `Guests can’t book ${event.name}`, text: "It asks for an email code, and this app can’t send emails.", href: `/dashboard/event-type/${event.id}`, action: "Open event type" });
     tasks.push({ icon: Mail, title: "This app can’t send emails yet", text: "Guests can book, but nobody gets an email about it.", href: "/settings/email", action: "See why" });
   }
   if (calendar.reconnect) tasks.push({ icon: CalendarX, title: "Google Calendar is disconnected", text: "Nobody can book until it works again.", href: "/settings/calendar", action: "Reconnect" });

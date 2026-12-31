@@ -1,23 +1,25 @@
 import { and, asc, count, desc, eq, gt, isNull } from "drizzle-orm";
+import { redirect } from "next/navigation";
 
 import { EventTypes } from "../../components/forms/event-types";
 import { WorkspaceHeader } from "../../components/workspace-header";
 import { bookingEmailConfigured } from "../../../server/booking-email";
 import { getDb } from "../../../server/db";
 import { requireHost } from "../../../server/host-page";
-import { ensureSchedulingDefaults, getQuestions } from "../../../server/scheduling";
+import { ensureSchedulingDefaults } from "../../../server/scheduling";
 import { colleagues, teamEventTypes } from "../../../server/sharing";
 import { booking, eventType } from "../../../server/schema";
 
 export const dynamic = "force-dynamic";
 export const metadata = { title: "Event types" };
 
-export default async function EventTypesPage() {
-  const host = await requireHost();
+export default async function EventTypesPage({ searchParams }: { searchParams: Promise<{ page?: string | string[] }> }) {
+  const host = await requireHost(), { page } = await searchParams;
+  // Each has a page of its own. Saved addresses still say it like this.
+  if (typeof page === "string" && page !== "new") redirect(`/dashboard/event-type/${encodeURIComponent(page)}`);
   await ensureSchedulingDefaults(host.id);
-  const [events, questions, coming, team, others] = await Promise.all([
+  const [events, coming, team, others] = await Promise.all([
     getDb().select().from(eventType).where(and(eq(eventType.userId, host.id), isNull(eventType.deletedAt))).orderBy(desc(eventType.isDefault), asc(eventType.createdAt), asc(eventType.id)),
-    getQuestions(host.id),
     getDb().select({ id: booking.eventTypeId, meetings: count() }).from(booking)
       .where(and(eq(booking.hostId, host.id), eq(booking.status, "active"), gt(booking.startUtc, new Date()), isNull(booking.pollId))).groupBy(booking.eventTypeId),
     teamEventTypes(host.workspace.id, host.id), colleagues(host.workspace.id, host.id),
@@ -25,7 +27,6 @@ export default async function EventTypesPage() {
   return <>
     <WorkspaceHeader user={host} />
     <EventTypes team={team} together={others.length > 0} canSendEmail={bookingEmailConfigured()} username={host.username} origin={new URL(process.env.DAYMARK_APP_URL!).origin}
-      events={events.map(({ id, name, description, durationMinutes, location, slug, active, requireEmailCode, team, isDefault, updatedAt }) => ({ id, name, description, durationMinutes, location, slug, active, requireEmailCode, team, isDefault, updatedAt: updatedAt.toISOString(), meetings: coming.find(row => row.id === id)?.meetings ?? 0 }))}
-      questions={questions.map(({ id, label, questionType, options, required }) => ({ id, label, questionType, options, required }))} />
+      events={events.map(({ id, name, description, durationMinutes, location, slug, active, requireEmailCode, team, isDefault, updatedAt }) => ({ id, name, description, durationMinutes, location, slug, active, requireEmailCode, team, isDefault, updatedAt: updatedAt.toISOString(), meetings: coming.find(row => row.id === id)?.meetings ?? 0 }))} />
   </>;
 }

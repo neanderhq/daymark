@@ -2,10 +2,30 @@ import { pgTable, text, timestamp, integer, boolean, jsonb, uniqueIndex, index, 
 import { sql } from "drizzle-orm";
 
 import { session, user } from "./auth-schema";
+import type { AvailabilityRules } from "./scheduling";
 
 export * from "./auth-schema";
 
 export type BookingQuestionType = "short_text" | "long_text" | "single_choice";
+
+/** A question that guests answer when they book. */
+export type EventQuestion = { id: string; label: string; questionType: BookingQuestionType; options: string[] | null; required: boolean };
+
+type OpenHours = { startMinute: number; endMinute: number };
+/** Hours with a name, for some event types. Without one, an event type uses the usual hours. */
+export const hoursSet = pgTable(
+  "hours_set",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id").notNull().references(() => user.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    ranges: jsonb("ranges").$type<(OpenHours & { weekday: number })[]>().notNull(),
+    /** Dates with other hours than their weekday. Closed days and blocked times are the usual ones. */
+    days: jsonb("days").$type<{ date: string; ranges: OpenHours[] }[]>().default([]).notNull(),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (table) => [uniqueIndex("hours_set_userId_name_unique").on(table.userId, sql`lower(${table.name})`)],
+);
 
 export const eventType = pgTable(
   "event_type",
@@ -24,6 +44,11 @@ export const eventType = pgTable(
     isDefault: boolean("is_default").default(false).notNull(),
     /** Colleagues find it under "Team". They can send its link and copy it, and don't see who booked. */
     team: boolean("team").default(false).notNull(),
+    /** Empty for the usual hours. */
+    hoursSetId: text("hours_set_id").references(() => hoursSet.id),
+    /** Only what this event type has of its own. Everything else is as usual. */
+    limits: jsonb("limits").$type<Partial<AvailabilityRules>>().default({}).notNull(),
+    questions: jsonb("questions").$type<EventQuestion[]>().default([]).notNull(),
     /** Meetings keep the name and the place of an event type that was deleted, so its row stays. */
     deletedAt: timestamp("deleted_at"),
     createdAt: timestamp("created_at").defaultNow().notNull(),
@@ -38,6 +63,7 @@ export const eventType = pgTable(
   ],
 );
 
+/** The one list for all event types, from before each had its own. Kept for a rollback only. */
 export const bookingQuestion = pgTable(
   "booking_question",
   {

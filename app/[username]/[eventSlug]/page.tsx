@@ -3,7 +3,7 @@ import { PublicPage } from "../../components/public-page";
 import { normalizeSlug } from "../../../server/profile-validation";
 import { getPublicEvent } from "../../../server/public-usernames";
 import { publicPictures } from "../../../server/public-pictures";
-import { getAvailabilityRules } from "../../../server/slots";
+import { getSchedule } from "../../../server/slots";
 import { bookingEmailConfigured } from "../../../server/booking-email";
 import { getQuestions } from "../../../server/scheduling";
 
@@ -24,9 +24,9 @@ export default async function PublicEventPage({ params }: { params: Promise<{ us
   }
 
   const { event, host } = result;
-  const [questions, rules] = await Promise.all([getQuestions(host.id), getAvailabilityRules(host.id)]);
+  const [questions, { rules }] = await Promise.all([getQuestions(event.id), getSchedule(host.id, event.id)]);
   return <PublicBooking host={{ name: host.name, username: host.username ?? publicUsername, ...publicPictures(host) }} meeting={event} username={publicUsername} eventSlug={publicEventSlug}
-    questions={questions.map(({ id, label, questionType, options, required }) => ({ id, label, questionType, options, required }))} horizonDays={rules.bookingHorizonDays} requiresCode={event.requireEmailCode} canSendEmail={bookingEmailConfigured()} />;
+    questions={questions} horizonDays={rules.bookingHorizonDays} requiresCode={event.requireEmailCode} canSendEmail={bookingEmailConfigured()} />;
 }
 
 export const metadata = { title: "Schedule a meeting" };

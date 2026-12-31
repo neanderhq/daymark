@@ -22,6 +22,28 @@ export function useSave(run: () => Promise<unknown>) {
 }
 export type Save = ReturnType<typeof useSave>;
 
+/** Shows what was saved elsewhere, once the page hears of it. Changes that are not saved yet stay. */
+export function useNewer(saved: unknown, unsaved: boolean, take: () => void) {
+  const now = JSON.stringify(saved), last = useRef(now);
+  useEffect(() => {
+    if (last.current === now) return;
+    last.current = now;
+    if (!unsaved) take();
+  });
+}
+
+/** The last line of a panel that is saved as a whole. */
+export function SaveFoot(props: Parameters<typeof SaveWords>[0]) {
+  return <div data-setting-foot=""><SaveWords {...props} /></div>;
+}
+
+export function SaveWords({ save, unsaved, action }: { save: Save; unsaved: boolean; action: string }) {
+  return <>
+    {save.problem ? <p role="alert">{save.problem.text}</p> : unsaved && <p>You have changes that are not saved.</p>}
+    <Button type="submit" disabled={save.saving || !unsaved}>{save.saving ? "Saving…" : action}</Button>
+  </>;
+}
+
 function useWarn(unsaved: boolean) {
   useEffect(() => {
     if (!unsaved) return;

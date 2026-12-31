@@ -46,7 +46,7 @@ export async function listBookings(hostId: string, filter: Filter, limit: number
     id: booking.id, pollId: booking.pollId, startUtc: booking.startUtc, endUtc: booking.endUtc, status: booking.status,
     cancellationActor: booking.cancellationActor, cancellationReason: booking.cancellationReason, rescheduleHistory: booking.rescheduleHistory,
     inviteeName: booking.inviteeName, inviteeEmail: booking.inviteeEmail, inviteeTimezone: booking.inviteeTimezone,
-    linkKind: bookingLink.kind, linkDescription: bookingLink.description, eventSlug: eventType.slug, ...meetingFields,
+    linkKind: bookingLink.kind, linkDescription: bookingLink.description, eventSlug: eventType.slug, limits: eventType.limits, ...meetingFields,
   }).from(booking)
     .leftJoin(eventType, eq(booking.eventTypeId, eventType.id))
     .leftJoin(poll, eq(booking.pollId, poll.id))
@@ -73,7 +73,7 @@ export async function listBookings(hostId: string, filter: Filter, limit: number
       state: (row.status === "cancelled" ? "cancelled" : endUtc.getTime() <= now ? "past" : startUtc.getTime() <= now ? "now" : "upcoming") as "cancelled" | "past" | "now" | "upcoming",
       title: meetingTitle(row), place: meetingLocation(row), description: linkKind === "one_off" ? linkDescription : null,
       source: row.pollId ? "poll" as const : linkKind === "one_off" ? "one-off" as const : "event" as const,
-      eventSlug: row.eventSlug,
+      eventSlug: row.eventSlug, /** Only when its event type has its own. */ horizonDays: row.limits?.bookingHorizonDays ?? null,
       cancelledBy: row.cancellationActor, reason: row.cancellationReason,
       earlier: rescheduleHistory.map(item => item.startUtc),
       guest: { name: row.inviteeName, email: row.inviteeEmail, timezone: row.inviteeTimezone },

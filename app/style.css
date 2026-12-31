@@ -99,6 +99,7 @@
 [data-link]:disabled { color: var(--muted-foreground); text-decoration: none; cursor: default; }
 [data-link] > span { display: block; font-weight: 400; }
 [data-prewrap] { white-space: pre-wrap; overflow-wrap: anywhere; }
+[data-plain-list] { display: grid; gap: 4px; margin: 0; padding-inline-start: 20px; list-style: disc; overflow-wrap: anywhere; }
 [data-note] { padding: 12px 16px; border-radius: 10px; background: var(--muted); overflow-wrap: anywhere; }
 [data-stack] { display: grid; gap: 24px; }
 [data-stack] > *, [data-panels] > * { min-width: 0; }
@@ -167,7 +168,7 @@
 [data-row-open]:focus-visible { outline: 0; }
 [data-row-open]:focus-visible::after { outline: 2px solid var(--focus-soft); outline-offset: -3px; border-radius: 8px; }
 [data-pressable] { position: relative; }
-[data-list] td :is(a, button, [role="button"]):not([data-row-open]) { position: relative; z-index: 1; }
+:is([data-list] td, [data-pressable]) :is(a, button, [role="button"]):not([data-row-open]) { position: relative; z-index: 1; }
 @media (hover: hover) { :is([data-list] tbody tr, [data-pressable]):has([data-row-open]):hover { background: color-mix(in srgb, var(--muted) 50%, var(--card)); } }
 [data-list] :is(th, td)[data-menu] { width: 60px; padding-inline: 0 16px; text-align: end; }
 [data-list] :is(th, td)[data-link-column] { width: 44px; padding-inline: 0; }

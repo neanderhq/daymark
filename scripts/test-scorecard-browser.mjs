@@ -104,14 +104,13 @@ try {
 
   await check('host-and-event', async () => {
     await page.goto(`${origin}/dashboard/event-type`);
-    await page.getByRole('button', { name: 'Discovery call', exact: true }).click();
-    const form = page.getByRole('dialog', { name: 'Edit event type', exact: true });
+    await page.getByRole('link', { name: 'Discovery call', exact: true }).click();
+    const form = page.getByRole('form', { name: 'Details', exact: true });
     await form.getByLabel('Name', { exact: true }).fill('Project conversation');
     await form.getByRole('button', { name: 'Save', exact: true }).click();
-    await expect(form).toHaveCount(0);
     await expect.poll(async () => (await db.query('SELECT name FROM event_type WHERE user_id=$1', [hostId])).rows[0].name).toBe('Project conversation');
-    await page.reload();
-    await page.getByRole('button', { name: 'Project conversation', exact: true }).click();
+    await page.goto(`${origin}/dashboard/event-type`);
+    await page.getByRole('link', { name: 'Project conversation', exact: true }).click();
     await expect(form.getByLabel('Name', { exact: true })).toHaveValue('Project conversation');
   });
 
@@ -137,6 +136,86 @@ try {
     const month = await json(await anonymous.get('/api/public/availability', { params: { username, eventSlug: 'discovery-call', month: date.slice(0, 7), tz: 'UTC' } }));
     assert.deepEqual(month.days[date], await slots());
     assert.equal((await anonymous.get('/api/public/availability', { params: { username, eventSlug: 'discovery-call', month: '2026-13', tz: 'UTC' } })).status(), 400);
+  });
+
+  await check('own-hours-limits-and-questions', async () => {
+    const own = async (path, data, method = 'patch') => json(await owner[method](path, { data }), method === 'post' ? 201 : 200);
+    const page = async slug => (await db.query('SELECT id, updated_at FROM event_type WHERE user_id=$1 AND slug=$2', [hostId, slug])).rows[0];
+    const change = async (id, data, by = owner) => by.patch(`/api/event-type/${id}`, { data });
+    const times = (eventSlug, d = date) => slots(d, 'UTC', { eventSlug });
+    const visit = async (eventSlug, start, name, answers = []) => anonymous.post('/api/public/bookings', { data: { ...bookingInput(start, name), eventSlug, answers } });
+    const usual = await slots();
+
+    // New hours start like the usual ones and are private to their owner.
+    const { id: set } = await own('/api/availability/sets', { name: 'Interviews' }, 'post');
+    assert.equal((await owner.post('/api/availability/sets', { data: { name: ' interviews ' } })).status(), 409);
+    for (const name of ['', 'Usual hours', 'x'.repeat(61)]) assert.equal((await owner.post('/api/availability/sets', { data: { name } })).status(), 400);
+    assert.equal((await anonymous.patch(`/api/availability/sets/${set}`, { data: { name: 'Mine' } })).status(), 401);
+    const weekly = [1, 2, 3, 4, 5].map(weekday => ({ weekday, startMinute: 540, endMinute: 1020 })), afternoons = [1, 2, 3, 4, 5].map(weekday => ({ weekday, startMinute: 840, endMinute: 960 }));
+    await own(`/api/availability/sets/${set}`, { before: weekly, ranges: afternoons });
+    assert.equal((await owner.patch(`/api/availability/sets/${set}`, { data: { before: weekly, ranges: weekly } })).status(), 409);
+    const interview = await own('/api/event-type', { name: 'Interview', description: '', durationMinutes: 60, location: 'Studio', slug: 'interview', active: true }, 'post');
+    assert.deepEqual(interview.questions, [], 'A new event type asks for name and email only');
+    let savedAt = interview.updatedAt;
+    const save = async data => { const saved = await json(await change(interview.id, { savedAt, ...data })); savedAt = saved.savedAt; return saved; };
+    assert.equal((await change(interview.id, { savedAt, hoursSetId: set }, anonymous)).status(), 401);
+    assert.equal((await change(interview.id, { savedAt, hoursSetId: 'gone' })).status(), 404);
+    assert.equal((await change(interview.id, { savedAt: new Date(0).toISOString(), hoursSetId: set })).status(), 409);
+    await save({ hoursSetId: set });
+    assert.deepEqual(await times('interview'), [dateAt(0, 14), dateAt(0, 14, 30), dateAt(0, 15)]);
+    assert.deepEqual(await slots(), usual);
+
+    // A day of its own belongs to these hours. A closed day counts for all, and so do other days of the usual hours only for those.
+    const sunday = dateAt(6).slice(0, 10);
+    await own(`/api/availability/sets/${set}`, { date: sunday, hours: [{ startMinute: 600, endMinute: 660 }] });
+    assert.deepEqual([await times('interview', sunday), await slots(sunday)], [[dateAt(6, 10)], []]);
+    await own('/api/availability/overrides', { date: sunday, unavailable: true, ranges: [] }, 'put');
+    assert.deepEqual(await times('interview', sunday), []);
+    await own('/api/availability/overrides', { date: sunday, unavailable: false, ranges: [{ startMinute: 720, endMinute: 780 }] }, 'put');
+    assert.deepEqual([await times('interview', sunday), (await slots(sunday)).length], [[dateAt(6, 10)], 2]);
+    await own('/api/availability/overrides', { date: sunday }, 'delete');
+
+    // A set that is used stays, and the answer names who uses it.
+    const refused = await json(await owner.delete(`/api/availability/sets/${set}`), 409);
+    assert.match(refused.error, /Interview/);
+
+    // Questions belong to one event type.
+    const asked = await save({ questions: [{ label: 'Which role?', questionType: 'short_text', options: null, required: true }] });
+    assert.equal((await change(interview.id, { savedAt, questions: [{ label: '', questionType: 'short_text', options: null, required: true }] })).status(), 400);
+    assert.equal((await visit('interview', dateAt(0, 14), 'No Answer')).status(), 400);
+    const first = await json(await visit('interview', dateAt(0, 14), 'Interview Guest', [{ questionId: asked.questions[0].id, answer: 'Designer' }]), 201);
+    assert.deepEqual((await db.query('SELECT question_label, answer FROM booking_answer JOIN booking ON booking.id=booking_id WHERE confirmation_token=$1', [first.confirmationToken])).rows, [{ question_label: 'Which role?', answer: 'Designer' }]);
+
+    // Meetings of two kinds never overlap, with the break that belongs to each.
+    assert.ok(!(await slots()).includes(dateAt(0, 14, 30)));
+    assert.ok((await slots()).includes(dateAt(0, 15)));
+    for (const limits of [{ dailyMeetingLimit: null }, { bufferAfterMinutes: 121 }, { other: 1 }, []]) assert.equal((await change(interview.id, { savedAt, limits })).status(), 400);
+    await save({ limits: { bufferAfterMinutes: 30 } });
+    assert.ok(!(await slots()).includes(dateAt(0, 15)), 'The break after the interview is kept free for all');
+    assert.ok((await slots()).includes(dateAt(0, 15, 30)));
+
+    // Its own limit counts only its own meetings, the usual one counts all.
+    await save({ limits: { dailyMeetingLimit: 1 } });
+    assert.deepEqual(await times('interview'), []);
+    assert.ok((await slots()).length > 0);
+    await saveRules({ dailyMeetingLimit: 2 });
+    await save({ limits: {} });
+    const second = await book(dateAt(0, 9), 'Second kind');
+    assert.deepEqual([await times('interview'), await slots()], [[], []], 'The usual limit holds over both kinds');
+    await saveRules({});
+    await save({ limits: { bookingHorizonDays: 7 } });
+    assert.deepEqual(await times('interview'), []);
+    await save({ limits: { startTimeIncrementMinutes: null } });
+    assert.deepEqual(await times('interview'), [dateAt(0, 15)]);
+
+    // A copy brings hours, limits and questions along.
+    const copy = await own('/api/event-type', { name: 'Interview two', description: '', durationMinutes: 60, location: '', slug: 'interview-two', active: true, copyOf: interview.id }, 'post');
+    assert.deepEqual([copy.hoursSetId, copy.limits, copy.questions], [set, { startTimeIncrementMinutes: null }, asked.questions]);
+    for (const booked of [first, second]) await cancel(booked);
+    for (const { id } of [copy, interview]) await own('/api/event-type', { id }, 'delete');
+    await own(`/api/availability/sets/${set}`, undefined, 'delete');
+    assert.equal((await page('interview')).id, interview.id);
+    assert.deepEqual(await slots(), usual);
   });
 
   const visitor = await browser.newContext({ viewport: { width: 1440, height: 1000 }, timezoneId: 'UTC' });

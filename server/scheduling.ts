@@ -1,8 +1,8 @@
-import { and, asc, eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 
 import { invalidSlugMessage, normalizeSlug, slugProblem } from "./profile-validation";
 import { getDb } from "./db";
-import { availabilityRange, bookingQuestion, eventType, handedPage } from "./schema";
+import { availabilityRange, eventType, handedPage, type EventQuestion } from "./schema";
 
 export const invalidEventDetailsMessage = "Check the event details.";
 export const invalidQuestionDetailsMessage = "Check the question.";
@@ -302,6 +302,45 @@ export function validateAvailabilityRulesInput(body: Record<string, unknown>): V
   };
 }
 
+const meetingLimits = ["dailyMeetingLimit", "weeklyMeetingLimit", "monthlyMeetingLimit"] as const;
+
+/** What an event type has of its own. A left out rule is as usual, and only a number can limit its meetings: the usual limit counts anyway. */
+export function validateEventLimits(value: unknown): Validated<Partial<AvailabilityRules>> {
+  const wrong = { ok: false as const, error: invalidAvailabilityRulesMessage };
+  if (!value || typeof value !== "object" || Array.isArray(value)) return wrong;
+  const own = value as Record<string, unknown>;
+  if (!hasOnlyKeys(own, Object.keys(defaultAvailabilityRules)) || meetingLimits.some(key => key in own && own[key] === null)) return wrong;
+  const checked = validateAvailabilityRulesInput({ ...defaultAvailabilityRules, ...own });
+  return checked.ok ? { ok: true, value: own as Partial<AvailabilityRules> } : wrong;
+}
+
+export const maxHoursSets = 20;
+const usualName = "usual hours";
+/** Null when it is empty, too long, or what the app calls the hours without a name. */
+export function normalizeHoursName(value: unknown) {
+  const name = typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
+  return name && name.length <= 60 && name.toLowerCase() !== usualName ? name : null;
+}
+export const invalidHoursName = () => Response.json({ error: "Enter a name of up to 60 characters, other than “Usual hours”.", field: "name" }, { status: 400 });
+export const hoursNameTaken = () => Response.json({ error: "You have hours with this name already.", field: "name" }, { status: 409 });
+
+export const maxQuestions = 20;
+
+/** The whole list of one event type. A question it has already keeps its ID. */
+export function validateQuestions(value: unknown, known: EventQuestion[]): Validated<EventQuestion[]> {
+  if (!Array.isArray(value)) return { ok: false, error: invalidQuestionDetailsMessage };
+  if (value.length > maxQuestions) return { ok: false, error: `An event type can have up to ${maxQuestions} questions.` };
+  const questions: EventQuestion[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object" || !hasOnlyKeys(item, ["id", "label", "questionType", "options", "required"])) return { ok: false, error: invalidQuestionDetailsMessage };
+    const checked = validateQuestionInput(item);
+    if (!checked.ok) return checked;
+    const same = known.some(({ id }) => id === item.id) && !questions.some(({ id }) => id === item.id);
+    questions.push({ id: same ? item.id : crypto.randomUUID(), ...checked.value });
+  }
+  return { ok: true, value: questions };
+}
+
 export function validateAvailabilityOverrideInput(body: Record<string, unknown>): Validated<AvailabilityOverrideInput> {
   if (!isCalendarDate(body.date)) return { ok: false, error: invalidOverrideDateMessage };
   if (typeof body.unavailable !== "boolean" || !Array.isArray(body.ranges)) {
@@ -438,12 +477,9 @@ export async function ensureSchedulingDefaults(userId: string) {
   await ensureAvailabilityDefaults(userId);
 }
 
-export async function getQuestions(userId: string) {
-  return getDb()
-    .select()
-    .from(bookingQuestion)
-    .where(eq(bookingQuestion.userId, userId))
-    .orderBy(asc(bookingQuestion.position));
+export async function getQuestions(eventTypeId: string): Promise<EventQuestion[]> {
+  const [event] = await getDb().select({ questions: eventType.questions }).from(eventType).where(eq(eventType.id, eventTypeId)).limit(1);
+  return event?.questions ?? [];
 }
 
 export function isUniqueViolation(error: unknown, constraint?: string): boolean {

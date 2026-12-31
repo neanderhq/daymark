@@ -38,7 +38,7 @@ export async function POST(request: Request) {
   }
   const { event, host } = result;
 
-  const questions = await getQuestions(host.id);
+  const questions = await getQuestions(event.id);
   const validated = validateBookingInput(body, questions);
   if (!validated.ok) return Response.json({ error: validated.error }, { status: 400 });
 
@@ -46,6 +46,7 @@ export async function POST(request: Request) {
   const endUtc = new Date(value.startUtc.getTime() + event.durationMinutes * 60_000);
   const availableSlots = await getAvailableSlots({
     hostId: host.id,
+    eventTypeId: event.id,
     hostTimezone: host.timezone,
     durationMinutes: event.durationMinutes,
     date: getDateInTimezone(value.startUtc, value.inviteeTimezone),

@@ -500,9 +500,9 @@ try {
     assert.ok(!(await foreign.text()).includes(shortEvent.name), 'Another host never sees the event type');
     assert.equal((await owner.patch('/api/event-type', { data: { ...short, slug: 'changed' } })).status(), 400);
     await desktop.goto(`${origin.origin}/dashboard/event-type?page=${short.id}`);
-    const opened = desktop.getByRole('dialog', { name: 'Edit event type', exact: true });
+    const opened = desktop.getByRole('form', { name: 'Details', exact: true });
     await expect(opened.getByLabel(/^Where/)).toHaveValue(shortEvent.location);
-    // An open drawer hides the page behind it from assistive tools, so read the list by its marker.
+    await desktop.goto(`${origin.origin}/dashboard/event-type`);
     await expect(desktop.locator('[data-row-open]')).toHaveText([defaultEvent.name, longEvent.name, shortEvent.name]);
     await capture(desktop, 'pages-desktop');
     const [first, second] = await Promise.all([book(short.slug, at(0, 9), 'race-short'), book(long.slug, at(0, 9), 'race-long')]);

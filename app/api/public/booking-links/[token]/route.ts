@@ -18,7 +18,7 @@ import {
 } from "../../../../../server/booking-links";
 import { publicJsonLimits, readPublicJsonBody } from "../../../../../server/public-json-body";
 import { getQuestions, hasOnlyKeys } from "../../../../../server/scheduling";
-import { getAvailabilityRules, getAvailableProposedStarts, getAvailableSlots } from "../../../../../server/slots";
+import { getAvailableProposedStarts, getAvailableSlots, getSchedule } from "../../../../../server/slots";
 import { getDateInTimezone } from "../../../../../server/timezone";
 
 type RouteContext = { params: Promise<{ token: string }> };
@@ -44,8 +44,8 @@ export async function GET(_request: Request, context: RouteContext) {
 
   try {
     const link = await getPublicBookingLink(token);
-    const questions = link.kind === "event_type" ? await getQuestions(link.hostId) : [];
-    const rules = await getAvailabilityRules(link.hostId);
+    const questions = link.kind === "event_type" ? await getQuestions(link.eventTypeId) : [];
+    const { rules } = await getSchedule(link.hostId, link.eventTypeId);
     return Response.json({
       requiresCode: link.kind === "event_type" && link.requireEmailCode,
       canSendEmail: bookingEmailConfigured(),
@@ -58,13 +58,7 @@ export async function GET(_request: Request, context: RouteContext) {
         description: link.description,
         location: link.location,
       },
-      questions: questions.map(({ id, label, questionType, options, required }) => ({
-        id,
-        label,
-        questionType,
-        options,
-        required,
-      })),
+      questions,
       ...(link.kind === "one_off" ? { proposedStarts: link.proposedStarts.map((start) => start.toISOString()) } : {}),
     });
   } catch (error) {
@@ -87,7 +81,7 @@ export async function POST(request: Request, context: RouteContext) {
 
   try {
     const link = await getPublicBookingLink(token);
-    const questions = link.kind === "event_type" ? await getQuestions(link.hostId) : [];
+    const questions = link.kind === "event_type" ? await getQuestions(link.eventTypeId) : [];
     const validated = validateBookingInput(body, questions);
     if (!validated.ok) return Response.json({ error: validated.error }, { status: 400 });
 
@@ -100,7 +94,7 @@ export async function POST(request: Request, context: RouteContext) {
         ...query, starts: link.proposedStarts.filter(start => start.getTime() === startUtc.getTime()),
       })
       : await getAvailableSlots({
-        ...query, date: getDateInTimezone(startUtc, inviteeTimezone), timezone: inviteeTimezone,
+        ...query, eventTypeId: link.eventTypeId, date: getDateInTimezone(startUtc, inviteeTimezone), timezone: inviteeTimezone,
       });
     if (!available.some(start => start.getTime() === startUtc.getTime())) throw new StaleBookingDetailsError();
 

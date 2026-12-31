@@ -3,7 +3,7 @@ import { and, eq, gt, gte, inArray, lt, ne } from "drizzle-orm";
 
 import { getDb } from "./db";
 import { type AvailabilityRules, defaultAvailabilityRules } from "./scheduling";
-import { availabilityOverride, availabilityRange, availabilityRule, blockedTime, booking } from "./schema";
+import { availabilityOverride, availabilityRange, availabilityRule, blockedTime, booking, eventType, hoursSet } from "./schema";
 import {
   addDaysToDateString,
   createZonedWallCalendar,
@@ -58,25 +58,67 @@ export function normalizeAvailabilityRules(
 
 type SlotExecutor = Pick<ReturnType<typeof getDb>, "select">;
 
+const ruleFields = {
+  bufferBeforeMinutes: availabilityRule.bufferBeforeMinutes,
+  bufferAfterMinutes: availabilityRule.bufferAfterMinutes,
+  minimumNoticeHours: availabilityRule.minimumNoticeHours,
+  bookingHorizonDays: availabilityRule.bookingHorizonDays,
+  startTimeIncrementMinutes: availabilityRule.startTimeIncrementMinutes,
+  dailyMeetingLimit: availabilityRule.dailyMeetingLimit,
+  weeklyMeetingLimit: availabilityRule.weeklyMeetingLimit,
+  monthlyMeetingLimit: availabilityRule.monthlyMeetingLimit,
+};
+
 export async function getAvailabilityRules(
   userId: string,
   executor: SlotExecutor = getDb(),
 ): Promise<AvailabilityRules> {
-  const [row] = await executor
-    .select({
-      bufferBeforeMinutes: availabilityRule.bufferBeforeMinutes,
-      bufferAfterMinutes: availabilityRule.bufferAfterMinutes,
-      minimumNoticeHours: availabilityRule.minimumNoticeHours,
-      bookingHorizonDays: availabilityRule.bookingHorizonDays,
-      startTimeIncrementMinutes: availabilityRule.startTimeIncrementMinutes,
-      dailyMeetingLimit: availabilityRule.dailyMeetingLimit,
-      weeklyMeetingLimit: availabilityRule.weeklyMeetingLimit,
-      monthlyMeetingLimit: availabilityRule.monthlyMeetingLimit,
-    })
-    .from(availabilityRule)
-    .where(eq(availabilityRule.userId, userId))
-    .limit(1);
+  const [row] = await executor.select(ruleFields).from(availabilityRule).where(eq(availabilityRule.userId, userId)).limit(1);
   return normalizeAvailabilityRules(row ?? null);
+}
+
+type OwnRules = Partial<AvailabilityRules> | null | undefined;
+
+/** The usual rules with what an event type has of its own. Limits on the number of meetings stay the usual ones, which count for all together. */
+export function rulesWith(usual: AvailabilityRules, own: OwnRules): AvailabilityRules {
+  if (!own || !Object.keys(own).length) return usual;
+  const { dailyMeetingLimit, weeklyMeetingLimit, monthlyMeetingLimit } = usual;
+  return normalizeAvailabilityRules({ ...usual, ...own, dailyMeetingLimit, weeklyMeetingLimit, monthlyMeetingLimit });
+}
+
+/** The rules and hours for one event type. Without one, such as for a poll or fixed times, everything is as usual. */
+export async function getSchedule(hostId: string, eventTypeId?: string | null, executor: SlotExecutor = getDb()) {
+  if (!eventTypeId) {
+    const usual = await getAvailabilityRules(hostId, executor);
+    return { usual, rules: usual, own: null, hours: null };
+  }
+  const own = { limits: eventType.limits, ranges: hoursSet.ranges, days: hoursSet.days };
+  const [row] = await executor.select({ ...ruleFields, ...own }).from(availabilityRule).leftJoin(eventType, eq(eventType.id, eventTypeId))
+    .leftJoin(hoursSet, eq(hoursSet.id, eventType.hoursSetId)).where(eq(availabilityRule.userId, hostId)).limit(1);
+  // An account from before the usual rules were saved may still have an event type with its own.
+  const [event] = row ? [row] : await executor.select(own).from(eventType).leftJoin(hoursSet, eq(hoursSet.id, eventType.hoursSetId)).where(eq(eventType.id, eventTypeId)).limit(1);
+  const usual = normalizeAvailabilityRules(row ?? null), limits = event?.limits ?? null;
+  return { usual, rules: rulesWith(usual, limits), own: limits, hours: event?.ranges ? { ranges: event.ranges, days: event.days ?? [] } : null };
+}
+
+// The longest breaks that an event type can have. A meeting this close may still be in the way.
+const longestBreakMs = 120 * 60_000;
+
+/** Booked meetings near a time, each with the breaks of its own event type. */
+export async function takenTimes(hostId: string, from: Date, until: Date, usual: AvailabilityRules, executor: SlotExecutor = getDb()) {
+  const rows = await executor
+    .select({ id: booking.id, startUtc: booking.startUtc, endUtc: booking.endUtc, pollId: booking.pollId, limits: eventType.limits })
+    .from(booking)
+    .leftJoin(eventType, eq(eventType.id, booking.eventTypeId))
+    .where(
+      and(
+        eq(booking.hostId, hostId),
+        eq(booking.status, "active"),
+        lt(booking.startUtc, new Date(until.getTime() + longestBreakMs)),
+        gt(booking.endUtc, new Date(from.getTime() - longestBreakMs)),
+      ),
+    );
+  return rows.map(({ id, startUtc, endUtc, pollId, limits }) => ({ id, pollId, startUtc, ...bufferedInterval(startUtc, endUtc, rulesWith(usual, pollId ? null : limits)) }));
 }
 
 export function bufferedInterval(start: Date, end: Date, rules: AvailabilityRules): { start: Date; end: Date } {
@@ -116,6 +158,8 @@ function continuousUtcCoverage(intervals: { start: Date; end: Date }[]) {
 
 type SlotQuery = {
   hostId: string;
+  /** Left out for a meeting that belongs to no event type. */
+  eventTypeId?: string | null;
   hostTimezone: string;
   durationMinutes: number;
   timezone: string;
@@ -151,7 +195,7 @@ export async function getAvailableSlotsForDates(
   const upcomingDates = query.dates.filter(date => typeof date === "string" && isValidDateString(date) && date >= today);
   if (!upcomingDates.length) return [];
 
-  const rules = await getAvailabilityRules(query.hostId, query.executor);
+  const schedule = await getSchedule(query.hostId, query.eventTypeId, query.executor), { rules, hours } = schedule;
   const applySchedulingLimits = query.applySchedulingLimits !== false;
   const lastDate = addDaysToDateString(today, rules.bookingHorizonDays - 1);
   const eligibleDates = new Set(applySchedulingLimits ? upcomingDates.filter(date => date <= lastDate) : upcomingDates);
@@ -164,7 +208,7 @@ export async function getAvailableSlotsForDates(
   ))].filter(isValidDateString);
 
   const [weeklyRanges, overrides, blockedTimes] = await Promise.all([
-    database
+    hours ? hours.ranges : database
       .select({
         weekday: availabilityRange.weekday,
         startMinute: availabilityRange.startMinute,
@@ -205,9 +249,11 @@ export async function getAvailableSlotsForDates(
     } else {
       const overrideRanges: { startMinute: number; endMinute: number }[] = [];
       for (const override of dateOverrides) {
-        if (override.kind !== "available" || override.startMinute === null || override.endMinute === null) continue;
+        // A day with other hours belongs to the usual hours. Only a closed day counts for all.
+        if (hours || override.kind !== "available" || override.startMinute === null || override.endMinute === null) continue;
         overrideRanges.push({ startMinute: override.startMinute, endMinute: override.endMinute });
       }
+      overrideRanges.push(...hours?.days.find(({ date }) => date === hostDate)?.ranges ?? []);
       if (overrideRanges.length > 0) {
         effectiveRanges = overrideRanges;
       } else {
@@ -254,7 +300,8 @@ export async function getAvailableSlotsForDates(
     starts: slots,
     executor: query.executor,
     excludeBookingId: query.excludeBookingId,
-    rules,
+    schedule,
+    eventTypeId: query.eventTypeId,
     hostTimezone: query.hostTimezone,
     applySchedulingLimits,
     busyTimes: query.busyTimes,
@@ -308,7 +355,7 @@ export async function getAvailableProposedStarts(query: {
   ]);
   const unavailableDates = new Set(overrides.filter((override) => override.kind === "unavailable").map((override) => override.date));
   const blockedIntervals = blockedUtcIntervals(blockedTimes, query.hostCalendar ?? createZonedWallCalendar(query.hostTimezone));
-  const rules = await getAvailabilityRules(query.hostId, query.executor);
+  const schedule = await getSchedule(query.hostId, null, query.executor);
   const unblocked = starts.filter((start) => {
     const end = new Date(start.getTime() + query.durationMinutes * 60_000);
     const firstDate = getDateInTimezone(start, query.hostTimezone);
@@ -321,7 +368,7 @@ export async function getAvailableProposedStarts(query: {
     durationMinutes: query.durationMinutes,
     starts: unblocked,
     executor: query.executor,
-    rules,
+    schedule,
     hostTimezone: query.hostTimezone,
     applySchedulingLimits: false,
     busyTimes: query.busyTimes,
@@ -335,7 +382,8 @@ async function filterAvailableStarts(query: {
   starts: Date[];
   executor?: SlotExecutor;
   excludeBookingId?: string;
-  rules: AvailabilityRules;
+  schedule: Awaited<ReturnType<typeof getSchedule>>;
+  eventTypeId?: string | null;
   hostTimezone: string;
   applySchedulingLimits?: boolean;
   busyTimes?: BusyInterval[];
@@ -343,9 +391,8 @@ async function filterAvailableStarts(query: {
   now?: Date;
 }): Promise<Date[]> {
   const now = query.now ?? new Date();
-  const rules = query.rules;
+  const { rules, usual } = query.schedule;
   const minimumNoticeMs = rules.minimumNoticeHours * 3_600_000;
-  const bufferMs = (rules.bufferBeforeMinutes + rules.bufferAfterMinutes) * 60_000;
   const starts = [...new Map(
     query.starts
       .filter((start) => start.getTime() >= now.getTime() + minimumNoticeMs)
@@ -355,23 +402,13 @@ async function filterAvailableStarts(query: {
 
   const busyTimes = query.loadBusyTimes ? await query.loadBusyTimes(starts) : query.busyTimes;
   const candidateEnds = starts.map((start) => new Date(start.getTime() + query.durationMinutes * 60_000));
-  const windowStart = new Date(starts[0].getTime() - bufferMs);
-  const windowEnd = new Date(candidateEnds[candidateEnds.length - 1].getTime() + bufferMs);
+  const { start: windowStart } = bufferedInterval(starts[0], candidateEnds[0], rules);
+  const { end: windowEnd } = bufferedInterval(starts[0], candidateEnds[candidateEnds.length - 1], rules);
   const database = query.executor ?? getDb();
-  const existingBookings = await database
-    .select({ id: booking.id, startUtc: booking.startUtc, endUtc: booking.endUtc })
-    .from(booking)
-    .where(
-      and(
-        eq(booking.hostId, query.hostId),
-        eq(booking.status, "active"),
-        lt(booking.startUtc, windowEnd),
-        gt(booking.endUtc, windowStart),
-      ),
-    );
+  const existingBookings = await takenTimes(query.hostId, windowStart, windowEnd, usual, database);
 
   const withinMeetingLimits = query.applySchedulingLimits !== false
-    ? await getMeetingLimitCheck(query, starts, rules, database)
+    ? await getMeetingLimitCheck(query, starts, database)
     : undefined;
 
   const excludedStart = existingBookings.find(row => row.id === query.excludeBookingId)?.startUtc.getTime();
@@ -379,7 +416,7 @@ async function filterAvailableStarts(query: {
     ...(busyTimes ?? []),
     ...existingBookings
       .filter(row => row.id !== query.excludeBookingId)
-      .map(row => bufferedInterval(row.startUtc, row.endUtc, rules)),
+      .map(({ start, end }) => ({ start, end })),
   ]);
   // Both starts and conflicts are ordered. Each expired conflict is skipped once across the range.
   let conflictIndex = 0;
@@ -399,16 +436,17 @@ function weekStartFor(date: string) {
 }
 
 async function getMeetingLimitCheck(
-  query: { hostId: string; hostTimezone: string; excludeBookingId?: string },
+  query: { hostId: string; hostTimezone: string; excludeBookingId?: string; eventTypeId?: string | null; schedule: { usual: AvailabilityRules; own: OwnRules } },
   starts: Date[],
-  rules: AvailabilityRules,
   database: SlotExecutor,
 ) {
-  const limits = [
-    { limit: rules.dailyMeetingLimit, keyFor: (date: string) => date },
-    { limit: rules.weeklyMeetingLimit, keyFor: weekStartFor },
-    { limit: rules.monthlyMeetingLimit, keyFor: (date: string) => `${date.slice(0, 7)}-01` },
-  ].flatMap(({ limit, keyFor }) => limit === null ? [] : [{ limit, keyFor, counts: new Map<string, number>() }]);
+  // The usual limits count all meetings together, an event type's own ones only its meetings.
+  const { usual, own } = query.schedule;
+  const limits = [{ from: usual, mine: false }, { from: own ?? {}, mine: true }].flatMap(({ from, mine }) => [
+    { limit: from.dailyMeetingLimit, keyFor: (date: string) => date },
+    { limit: from.weeklyMeetingLimit, keyFor: weekStartFor },
+    { limit: from.monthlyMeetingLimit, keyFor: (date: string) => `${date.slice(0, 7)}-01` },
+  ].flatMap(({ limit, keyFor }) => limit ? [{ limit, keyFor, mine, counts: new Map<string, number>() }] : []));
   if (!limits.length) return;
 
   const localDates = starts.map(start => getDateInTimezone(start, query.hostTimezone));
@@ -418,14 +456,14 @@ async function getMeetingLimitCheck(
   const dayMs = 86_400_000;
   const from = Math.min(...limits.map(({ keyFor }) => Date.parse(keyFor(first))));
   const until = [Date.parse(last) + dayMs];
-  if (rules.weeklyMeetingLimit !== null) until.push(Date.parse(weekStartFor(last)) + 7 * dayMs);
-  if (rules.monthlyMeetingLimit !== null) {
+  if (usual.weeklyMeetingLimit || own?.weeklyMeetingLimit) until.push(Date.parse(weekStartFor(last)) + 7 * dayMs);
+  if (usual.monthlyMeetingLimit || own?.monthlyMeetingLimit) {
     const lastMonth = new Date(`${last.slice(0, 7)}-01`);
     until.push(lastMonth.setUTCMonth(lastMonth.getUTCMonth() + 1));
   }
   // Pad the UTC bounds by a day for the host's offset, then count by host-local period.
   const activeStarts = await database
-    .select({ startUtc: booking.startUtc })
+    .select({ startUtc: booking.startUtc, eventTypeId: booking.eventTypeId, pollId: booking.pollId })
     .from(booking)
     .where(and(
       eq(booking.hostId, query.hostId),
@@ -434,9 +472,10 @@ async function getMeetingLimitCheck(
       lt(booking.startUtc, new Date(Math.max(...until) + dayMs)),
       ...(query.excludeBookingId ? [ne(booking.id, query.excludeBookingId)] : []),
     ));
-  for (const { startUtc } of activeStarts) {
+  for (const { startUtc, eventTypeId, pollId } of activeStarts) {
     const date = getDateInTimezone(startUtc, query.hostTimezone);
-    for (const { keyFor, counts } of limits) {
+    for (const { keyFor, counts, mine } of limits) {
+      if (mine && (pollId || eventTypeId !== query.eventTypeId)) continue;
       const key = keyFor(date);
       counts.set(key, (counts.get(key) ?? 0) + 1);
     }
