@@ -2,6 +2,7 @@ import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { and, asc, count, eq, inArray, isNotNull, isNull, like, lte, ne, or, sql } from "drizzle-orm";
 
 import { emailHtml, emailText } from "../lambda/email-layout.mjs";
+import { tenantAuth } from "./auth";
 import { bookingEmailConfigured, sendSecurityEmail } from "./booking-email";
 import { getDb, type DbTransaction } from "./db";
 import { workspaceLogo } from "./profile-photo";
@@ -185,6 +186,13 @@ export async function moveTo(token: unknown, personId: string) {
     const others = old ? await transaction.select({ role: user.role, left: user.deactivatedAt }).from(user).where(and(eq(user.workspaceId, old), ne(user.id, person.id))) : [];
     const active = others.filter(({ left }) => !left);
     if (person.role === "admin" && active.length && !active.some(({ role }) => role === "admin")) throw new InvitationError("You are the only admin of your workspace, and others are in it. Make one of them an admin first, under Settings, then People.", "LAST_ADMIN");
+    // The email proof must confirm the native identity as well as the local profile.
+    // Otherwise an account that joined through a copied link cannot sign in again.
+    if (found.proven) {
+      const auth = tenantAuth(), account = await auth.getUser(person.id);
+      if (account.email?.toLowerCase() !== found.email) throw new InvitationError("This invitation is for another email address.", "OTHER_EMAIL");
+      if (!account.emailVerified) await auth.updateUser(person.id, { emailVerified: true });
+    }
     await transaction.update(user).set({
       workspaceId: found.workspaceId, role: found.role, ...(found.proven ? { emailVerified: true, emailUnconfirmed: false } : {}),
     }).where(eq(user.id, person.id));

@@ -256,7 +256,7 @@ test('availability and booking writes honor elapsed meeting time across a clock 
   const fixtures = new Map([
     ['./db', database],
     ['./google-calendar', calendar],
-    ['./auth', moduleUrl('export const getAuth = () => { throw new Error("Public availability does not need a session"); };')],
+    ['./auth', moduleUrl('export const getAuth = () => { throw new Error("Public availability does not need a session"); }; export const tenantAuth = () => { throw new Error("Public availability must not access the auth provider"); };')],
     ['./booking-email', moduleUrl(`
       export const queueBookingEmails = () => [];
       export const deliverBookingEmails = () => {};
