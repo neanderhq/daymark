@@ -31,7 +31,7 @@ import {
   normalizeUserName,
 } from "./profile-validation";
 import { invalidQuestionDetailsMessage, isUniqueViolation } from "./scheduling";
-import { booking, bookingAnswer, bookingAttendee, bookingLink, eventType, poll, pollOption, user } from "./schema";
+import { booking, bookingAnswer, bookingAttendee, bookingLink, eventType, poll, pollOption, user, usualReminders } from "./schema";
 import {
   bufferedInterval,
   getAvailableProposedStarts,
@@ -299,7 +299,8 @@ async function writeBooking(input: NewBooking, publicChecks?: { proof?: BookingR
       eventId: input.eventTypeId,
     } : null, async () => {
       let resolvedEventTypeId = input.eventTypeId ?? null;
-      let meetingDuration: number;
+    let meetingDuration: number;
+    let chosenReminders = usualReminders;
       let link: typeof bookingLink.$inferSelect | null = null;
       if (input.bookingLinkId) {
         const [lockedLink] = await transaction
@@ -321,6 +322,7 @@ async function writeBooking(input: NewBooking, publicChecks?: { proof?: BookingR
           if (!lockedEvent.active) throw new StaleBookingDetailsError();
           if (lockedEvent.requireEmailCode && !publicChecks?.proof) return { kind: "code-needed" as const };
           meetingDuration = lockedEvent.durationMinutes;
+          chosenReminders = lockedEvent.reminders;
         } else {
           if (!lockedLink.durationMinutes || !lockedLink.proposedStarts) throw new BookingLinkUnavailableError();
           if (!lockedLink.proposedStarts.some((start) => start.getTime() === input.startUtc.getTime())) {
@@ -335,6 +337,7 @@ async function writeBooking(input: NewBooking, publicChecks?: { proof?: BookingR
         if (!lockedEvent.active && !input.pollId) throw new StaleBookingDetailsError();
         if (publicChecks && lockedEvent.requireEmailCode && !publicChecks.proof) return { kind: "code-needed" as const };
         meetingDuration = input.durationMinutes ?? lockedEvent.durationMinutes;
+        if (!input.pollId) chosenReminders = lockedEvent.reminders;
       }
 
     const endUtc = new Date(input.startUtc.getTime() + meetingDuration * 60_000);
@@ -463,6 +466,7 @@ async function writeBooking(input: NewBooking, publicChecks?: { proof?: BookingR
       confirmationToken,
       location: input.location,
       pollId: input.pollId ?? null,
+      reminders: chosenReminders,
     });
 
     if (input.answers.length > 0) {
@@ -561,7 +565,7 @@ async function lockEventForBooking(
   eventTypeId: string,
 ) {
   const [event] = await transaction
-    .select({ id: eventType.id, userId: eventType.userId, active: eventType.active, durationMinutes: eventType.durationMinutes, requireEmailCode: eventType.requireEmailCode })
+    .select({ id: eventType.id, userId: eventType.userId, active: eventType.active, durationMinutes: eventType.durationMinutes, requireEmailCode: eventType.requireEmailCode, reminders: eventType.reminders })
     .from(eventType)
     .where(and(eq(eventType.id, eventTypeId), eq(eventType.userId, hostId)))
     .for("update");

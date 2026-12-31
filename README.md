@@ -22,7 +22,7 @@ Of 32 launches from December 1 to 21, 2026, [18 went live in under 10 minutes](h
 
 - Create event types, one-off links and meeting polls. An event type can ask guests to confirm their email address with a code. Each host has a private contact list and can upload a profile photo in Settings.
 - Set availability, add buffers between calls and cap how many meetings guests can book.
-- Send confirmation and change emails. Neander Meeting Booking schedules a reminder five minutes before the meeting when the guest books far enough ahead.
+- Send confirmation and change emails. Neander Meeting Booking reminds guests a day and an hour before the meeting, or at up to three times you choose for each event type. A reminder whose time has passed when the guest books is left out.
 - Download a calendar file from the receipt. Google Calendar sync requires a separate OAuth setup.
 
 <details>

@@ -1,17 +1,19 @@
-import { asc, eq } from "drizzle-orm";
+import { asc, desc, eq } from "drizzle-orm";
 
 import { CalendarPlus } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { CopyButton } from "../../components/copy-button";
 import { Facts, Place } from "../../components/booking-detail";
+import { GuestReminders } from "../../components/forms/guest-reminders";
 import { GuestSpan } from "../../components/guest-clock";
 import { PublicPage } from "../../components/public-page";
 import { PublicReceipt } from "../../components/public-receipt";
+import { listed, span } from "../../components/reminder-words";
 import { Status } from "../../components/ui";
 import { bookingEmailStatus } from "../../../server/booking-email";
 import { getDb } from "../../../server/db";
-import { booking, bookingAnswer, bookingLink, bookingReminder, eventType, poll, user, workspace } from "../../../server/schema";
+import { booking, bookingAnswer, bookingLink, meetingReminder, eventType, poll, user, workspace } from "../../../server/schema";
 import { meetingFields, meetingLocation } from "../../../server/meeting-details";
 import { publicPictures } from "../../../server/public-pictures";
 import { getSchedule } from "../../../server/slots";
@@ -30,10 +32,6 @@ const deliveryLabels = {
 };
 
 const reminderLabels = {
-  scheduled: "You’ll get a reminder five minutes before the meeting.",
-  cancelled: null,
-  "too-soon": "The meeting starts too soon for a reminder.",
-  unconfigured: null,
   failed: "You may not get a reminder, so add the meeting to your calendar.",
   limited: "You won’t get a reminder, so add the meeting to your calendar.",
 };
@@ -49,6 +47,7 @@ export default async function BookingConfirmationPage({ params }: { params: Prom
       startUtc: booking.startUtc,
       endUtc: booking.endUtc,
       status: booking.status,
+      remindersOff: booking.remindersOff,
       rescheduleHistory: booking.rescheduleHistory,
       cancellationActor: booking.cancellationActor,
       cancellationReason: booking.cancellationReason,
@@ -90,10 +89,13 @@ export default async function BookingConfirmationPage({ params }: { params: Prom
     .where(eq(bookingAnswer.bookingId, confirmedBooking.id))
     .orderBy(asc(bookingAnswer.position));
   const [{ rules }, delivery] = await Promise.all([getSchedule(confirmedBooking.hostId, confirmedBooking.pollId ? null : confirmedBooking.eventTypeId), bookingEmailStatus(confirmedBooking.id)]);
-  const [reminder] = await getDb().select().from(bookingReminder).where(eq(bookingReminder.bookingId, confirmedBooking.id)).limit(1);
+  const reminders = await getDb().select().from(meetingReminder).where(eq(meetingReminder.bookingId, confirmedBooking.id)).orderBy(desc(meetingReminder.minutes));
   const hasStarted = confirmedBooking.startUtc.getTime() <= Date.now();
   const location = meetingLocation(confirmedBooking);
-  const reminderLabel = reminder && confirmedBooking.status === "active" && !hasStarted ? reminderLabels[reminder.status] : null;
+  const waiting = confirmedBooking.status === "active" && !hasStarted ? reminders.filter(({ claimedAt }) => !claimedAt) : [];
+  const planned = waiting.filter(({ status, scheduledFor }) => status === "scheduled" && scheduledFor.getTime() > Date.now());
+  const trouble = waiting.find(({ status }) => status === "failed") ?? waiting.find(({ status }) => status === "limited");
+  const reminderLabel = trouble ? reminderLabels[trouble.status as keyof typeof reminderLabels] : waiting.length && waiting.length === reminders.length && waiting.every(({ status }) => status === "too-soon") ? "The meeting starts too soon for a reminder." : null;
   const isOneOffBooking = confirmedBooking.bookingLinkKind === "one_off";
   const cancelled = confirmedBooking.status === "cancelled", { hostName, inviteeTimezone: zone, startUtc, endUtc } = confirmedBooking;
   const over = endUtc.getTime() <= Date.now();
@@ -125,7 +127,7 @@ export default async function BookingConfirmationPage({ params }: { params: Prom
           ["Earlier times", confirmedBooking.rescheduleHistory.length > 0 && <ul>{confirmedBooking.rescheduleHistory.map((previous, index) => <li key={index}>{formatInstant(new Date(previous.startUtc), zone)}</li>)}</ul>],
           ...answers.map(({ questionLabel, answer }): [string, string] => [questionLabel, answer]),
         ]} />
-        <p data-note="">{deliveryNote}{reminderLabel && ` ${reminderLabel}`}</p>
+        <div data-note=""><span>{deliveryNote}{reminderLabel && ` ${reminderLabel}`} </span>{!trouble && planned.length > 0 && <GuestReminders token={token} off={confirmedBooking.remindersOff} text={`You’ll get a reminder ${listed(planned.map(({ minutes }) => span(minutes)))} before the meeting.`} />}</div>
         {!cancelled && <div data-receipt-actions="">{!over && <Button asChild data-action="secondary"><a href={`/api/public/bookings/${token}/calendar`} download><CalendarPlus aria-hidden />Add to your calendar</a></Button>}<CopyButton value={new URL(`/booking/${token}`, process.env.DAYMARK_APP_URL).href} label="Copy link to this page" /></div>}
     </PublicReceipt>
   </main>;

@@ -157,7 +157,7 @@ function NewEvent({ source, from, copyOf, together, done: created, taken, addres
   return <FormDrawer open close={close} title="New event type" save={save} unsaved={!done && JSON.stringify(form) !== JSON.stringify(start)} action="Create event type" shown={["slug"]}>
     <EventFields form={form} set={set} name={name => set({ name, ...(ownSlug ? {} : { slug: ending(name) && freeEnding(ending(name), taken) }) })} slug={slug => { setOwnSlug(true); set({ slug }); }} slugError={save.errorFor("slug")}
       hint={from && `Not copied, because it is where guests meet ${from}. `} together={together} address={address} canSendEmail={canSendEmail} asked={start.requireEmailCode} />
-    {source && <p data-note="">{from ? "Its questions are copied too. Hours and limits are your usual ones." : "Its hours, limits and questions are copied too."}</p>}
+    {source && <p data-note="">{from ? "Its questions are copied too. Hours and limits are your usual ones, with a reminder a day and an hour before." : "Its hours, limits, questions and reminders are copied too."}</p>}
   </FormDrawer>;
 }
 

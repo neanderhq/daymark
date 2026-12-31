@@ -1,4 +1,4 @@
-import { and, eq, gt, inArray, like, lt, lte, ne, notInArray, notLike, or, sql } from "drizzle-orm";
+import { and, eq, gt, inArray, like, lt, lte, notInArray, notLike, or, sql } from "drizzle-orm";
 import type { DbTransaction } from "./db";
 import { booking, bookingEmail, bookingNotificationReservation } from "./schema";
 
@@ -15,26 +15,26 @@ export function reminderReservationId(emailId: string) {
   return `reminder:${emailId}`;
 }
 
-export async function retireReminderReservation(transaction: Pick<DbTransaction, "update">, id: string) {
+export async function retireReminderReservations(transaction: Pick<DbTransaction, "update">, ids: string[]) {
   const table = bookingNotificationReservation;
   // A successful deletion or replacement ends the outstanding delivery.
   // Keep it charged for up to one more window.
   await transaction.update(table).set({
     expiresAt: sql`least(${table.expiresAt}, ${rollingExpiry})`,
-  }).where(eq(table.id, id));
+  }).where(inArray(table.id, ids));
 }
 
 export async function retireSupersededReminderReservations(
-  transaction: DbTransaction, bookingId: string, revision: number, installedRevision: number | null,
+  transaction: DbTransaction, bookingId: string, revision: number, installed: number[],
 ) {
-  // The booking lock keeps the installed revision stable while skipped
-  // revisions are retired. The installed reminder still needs provider confirmation.
+  // The booking lock keeps the installed revisions stable while skipped
+  // revisions are retired. An installed reminder still needs provider confirmation.
   const superseded = transaction.select({ id: sql<string>`'reminder:' || ${bookingEmail.id}` })
     .from(bookingEmail).where(and(
       eq(bookingEmail.bookingId, bookingId),
       eq(bookingEmail.audience, "guest"),
       lt(bookingEmail.revision, revision),
-      installedRevision === null ? undefined : ne(bookingEmail.revision, installedRevision),
+      installed.length ? notInArray(bookingEmail.revision, installed) : undefined,
     ));
   const table = bookingNotificationReservation;
   await transaction.update(table).set({ expiresAt: rollingExpiry })

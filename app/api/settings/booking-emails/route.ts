@@ -8,7 +8,7 @@ export async function PATCH(request: Request) {
   const session = await getAuth().api.getSession({ headers: request.headers });
   if (!session) return Response.json({ error: "Sign in to change your emails." }, { status: 401 });
   const body = await request.json().catch(() => null);
-  const chosen = Object.fromEntries((["bookingEmails", "teamEmails"] as const).filter(key => typeof body?.[key] === "boolean").map(key => [key, body[key] as boolean]));
+  const chosen = Object.fromEntries((["bookingEmails", "reminderEmails", "teamEmails"] as const).filter(key => typeof body?.[key] === "boolean").map(key => [key, body[key] as boolean]));
   if (!Object.keys(chosen).length) return Response.json({ error: "Choose on or off." }, { status: 400 });
   await getDb().update(user).set(chosen).where(eq(user.id, session.user.id));
   return Response.json(chosen);

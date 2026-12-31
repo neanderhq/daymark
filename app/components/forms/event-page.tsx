@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent, type ReactNode } from "react";
-import { CircleHelp, Clock, Copy, Gauge, Plus, SlidersHorizontal } from "lucide-react";
+import { Bell, CircleHelp, Clock, Copy, Gauge, Plus, SlidersHorizontal } from "lucide-react";
 import { Input as TextField } from "../../../components/ui/input";
 import { formatMinute } from "../../../server/timezone";
 import { PageHeading, PanelHeading } from "../app-shell";
@@ -12,6 +12,7 @@ import { CopyButton } from "../copy-button";
 import { FormWindow, SaveWords, useNewer, useSave } from "../form-drawer";
 import { LeaveGuard } from "../leave-guard";
 import { notify } from "../notices";
+import { reminderChoices, span } from "../reminder-words";
 import { RowMenu } from "../row-menu";
 import { SectionsFrame } from "../sections-frame";
 import { send, words } from "../send";
@@ -19,12 +20,13 @@ import { SettingRow, SettingRows } from "../setting-row";
 import { Button, Choice, EmptyState, Field, Input, Status, TextArea, Tick } from "../ui";
 import { ahead, breaks, choices, notices, steps, type Rules, type Weekly } from "./availability";
 
-export type EventSection = "details" | "hours" | "limits" | "questions";
+export type EventSection = "details" | "hours" | "limits" | "questions" | "reminders";
 const sections = [
   { id: "details", label: "Details", help: "What guests see when they book.", icon: SlidersHorizontal },
   { id: "hours", label: "Hours", help: "When guests can book this event type.", icon: Clock },
   { id: "limits", label: "Limits", help: "Everything is as usual until you change it here.", icon: Gauge },
   { id: "questions", label: "Questions", help: "Guests are asked for name and email, and these.", icon: CircleHelp },
+  { id: "reminders", label: "Reminders", help: "Emails before the meeting. Meetings that are booked already keep theirs.", icon: Bell },
 ];
 
 export function EventFrame({ id, name, active, link, section, children }: { id: string; name: string; active: boolean; /** Empty while guests can't book it. */ link: string; section: EventSection; children: ReactNode }) {
@@ -172,5 +174,42 @@ function QuestionForm({ question, store, close }: { question?: QuestionRecord; s
     <Field id="question-type" label="Kind of answer"><Choice id="question-type" value={form.questionType} options={kinds} onChange={questionType => set({ questionType: questionType as QuestionRecord["questionType"] })} /></Field>
     {form.questionType === "single_choice" && <TextArea id="question-options" label="Choices" hint="One on each line." error={save.errorFor("options")} rows={4} required value={form.options} onChange={({ target }) => set({ options: target.value })} />}
     <Tick checked={form.required} onChange={required => set({ required })}>Guests must answer it</Tick>
+  </FormWindow>;
+}
+
+type Reminder = { minutes: number; host: boolean };
+const mostReminders = 3, whoGets = [{ value: "guest", label: "The guest" }, { value: "both", label: "The guest and you" }];
+
+export function EventReminders({ id, savedAt, saved, canSendEmail, hostWants }: Event & { saved: Reminder[]; canSendEmail: boolean; hostWants: boolean }) {
+  const router = useRouter();
+  const [rows, setRows] = useState(saved), [at, setAt] = useState(savedAt), [editing, setEditing] = useState<Reminder | "new">(), [removing, setRemoving] = useState<Reminder>();
+  useNewer([saved, savedAt], false, () => { setRows(saved); setAt(savedAt); });
+  const store = async (next: Reminder[]) => { const done = await patch(id, { savedAt: at, reminders: next }); setRows([...next].sort((a, b) => b.minutes - a.minutes)); setAt(done.savedAt); router.refresh(); };
+  return <section data-panel="" aria-labelledby="reminders-title">
+    <PanelHeading id="reminders-title" title="Reminders">
+      <Button type="button" variant="secondary" disabled={rows.length >= mostReminders} onClick={() => setEditing("new")}><Plus aria-hidden />Add reminder</Button>
+    </PanelHeading>
+    {!canSendEmail && <p data-panel-note="">This app can’t send emails yet, so nobody gets a reminder for now.</p>}
+    {canSendEmail && !hostWants && rows.some(({ host }) => host) && <p data-panel-note="">You don’t get yours: you turned reminders off in <Link data-link="" href="/settings/notifications">Settings</Link>.</p>}
+    {rows.length ? <ul data-panel-list="">{rows.map(reminder => <li key={reminder.minutes}>
+      <div data-grow=""><strong>{span(reminder.minutes)} before</strong><span>To {reminder.host ? "the guest and you" : "the guest"}</span></div>
+      <RowMenu name={`${span(reminder.minutes)} before`} actions={[{ label: "Edit", onSelect: () => setEditing(reminder) }, { label: "Delete reminder", destructive: true, onSelect: () => setRemoving(reminder) }]} />
+    </li>)}</ul> : <EmptyState icon={<Bell aria-hidden="true" />} title="No reminders" description="Guests get an email when they book and when something changes." />}
+    {editing && <ReminderForm key={editing === "new" ? "new" : editing.minutes} reminder={editing === "new" ? undefined : editing} taken={rows.filter(row => row !== editing).map(({ minutes }) => minutes)} close={() => setEditing(undefined)}
+      store={reminder => store([...rows.filter(row => row !== editing), reminder])} />}
+    <Confirm open={!!removing} title="Delete this reminder?" description="Meetings booked from now on don’t get it. Meetings that are booked already keep it." action="Delete reminder"
+      onClose={() => setRemoving(undefined)} onConfirm={async () => { await store(rows.filter(row => row !== removing)); notify("Reminder deleted."); }} />
+  </section>;
+}
+
+function ReminderForm({ reminder, taken, store, close }: { reminder?: Reminder; taken: number[]; store: (reminder: Reminder) => Promise<void>; close: () => void }) {
+  const free = [...new Set([...reminderChoices, ...(reminder ? [reminder.minutes] : [])])].filter(minutes => !taken.includes(minutes)).sort((a, b) => a - b);
+  const start = reminder ?? { minutes: [1440, 60, 30].find(minutes => free.includes(minutes)) ?? free[0], host: false };
+  const [form, setForm] = useState(start);
+  const set = (change: Partial<Reminder>) => { save.clear(); setForm(now => ({ ...now, ...change })); };
+  const save = useSave(async () => { await store(form); close(); notify(reminder ? "Reminder saved." : "Reminder added."); });
+  return <FormWindow open close={close} title={reminder ? "Edit reminder" : "Add a reminder"} save={save} unsaved={form.minutes !== start.minutes || form.host !== start.host} action={reminder ? "Save" : "Add reminder"}>
+    <Field id="reminder-time" label="When" hint="Whoever books later than this doesn’t get it."><Choice id="reminder-time" value={String(form.minutes)} onChange={value => set({ minutes: Number(value) })} options={free.map(minutes => ({ value: String(minutes), label: `${span(minutes)} before` }))} /></Field>
+    <Field id="reminder-who" label="Who gets it"><Choice id="reminder-who" value={form.host ? "both" : "guest"} onChange={value => set({ host: value === "both" })} options={whoGets} /></Field>
   </FormWindow>;
 }

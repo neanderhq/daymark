@@ -27,6 +27,11 @@ export const hoursSet = pgTable(
   (table) => [uniqueIndex("hours_set_userId_name_unique").on(table.userId, sql`lower(${table.name})`)],
 );
 
+/** `host` is true when the host gets this one too. */
+export type ReminderTime = { minutes: number; host: boolean };
+/** For new event types, polls and links with fixed times. */
+export const usualReminders: ReminderTime[] = [{ minutes: 1440, host: false }, { minutes: 60, host: false }];
+
 export const eventType = pgTable(
   "event_type",
   {
@@ -49,6 +54,7 @@ export const eventType = pgTable(
     /** Only what this event type has of its own. Everything else is as usual. */
     limits: jsonb("limits").$type<Partial<AvailabilityRules>>().default({}).notNull(),
     questions: jsonb("questions").$type<EventQuestion[]>().default([]).notNull(),
+    reminders: jsonb("reminders").$type<ReminderTime[]>().default(usualReminders).notNull(),
     /** Meetings keep the name and the place of an event type that was deleted, so its row stays. */
     deletedAt: timestamp("deleted_at"),
     createdAt: timestamp("created_at").defaultNow().notNull(),
@@ -223,6 +229,10 @@ export const booking = pgTable(
     location: text("location"),
     /** Every change of the place or the host counts like a move, so emails, calendars and the reminder know the newest version. */
     placeChanges: integer("place_changes").default(0).notNull(),
+    /** What its event type said when it was booked. Empty for meetings from before reminders could be chosen: they keep one, five minutes before. */
+    reminders: jsonb("reminders").$type<ReminderTime[]>(),
+    /** The guest turned them off on the booking page. */
+    remindersOff: boolean("reminders_off").default(false).notNull(),
     confirmationToken: text("confirmation_token").notNull(),
     pollId: text("poll_id").references(() => poll.id, { onDelete: "set null" }),
     bookingLinkId: text("booking_link_id").references(() => bookingLink.id, { onDelete: "set null" }),
@@ -445,6 +455,7 @@ export const bookingNotificationReservation = pgTable(
 );
 
 export type BookingReminderStatus = "scheduled" | "cancelled" | "too-soon" | "unconfigured" | "failed" | "limited";
+/** From before a meeting could have several reminders. Only versions before that still write it. */
 export const bookingReminder = pgTable("booking_reminder", {
   bookingId: text("booking_id").primaryKey().references(() => booking.id, { onDelete: "cascade" }),
   scheduleName: text("schedule_name").notNull(),
@@ -456,6 +467,21 @@ export const bookingReminder = pgTable("booking_reminder", {
   scheduledFor: timestamp("scheduled_for"),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 });
+
+/** One entry in the scheduler for each time before the meeting. Who gets it is decided when it is sent. */
+export const meetingReminder = pgTable("meeting_reminder", {
+  bookingId: text("booking_id").notNull().references(() => booking.id, { onDelete: "cascade" }),
+  minutes: integer("minutes").notNull(),
+  scheduleName: text("schedule_name").notNull(),
+  revision: integer("revision").notNull(),
+  installedRevision: integer("installed_revision"),
+  claimKey: text("claim_key"),
+  claimedAt: timestamp("claimed_at"),
+  /** What it means for the guest. The host may still get one when the guest does not. */
+  status: text("status").$type<BookingReminderStatus>().notNull(),
+  scheduledFor: timestamp("scheduled_for").notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+}, (table) => [primaryKey({ columns: [table.bookingId, table.minutes] })]);
 
 export const googleCalendarConnection = pgTable("google_calendar_connection", {
   hostId: text("host_id").primaryKey().references(() => user.id, { onDelete: "cascade" }),

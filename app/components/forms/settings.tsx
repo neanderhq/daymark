@@ -141,8 +141,8 @@ export function AppearanceSettings() {
   return <SettingRows><SettingRow id="look" control="wide" label="Colors"><ChoiceCards legend="Colors" options={looks} value={look} onChange={choose} /></SettingRow></SettingRows>;
 }
 
-export function NotificationSettings({ enabled, team, ready, unconfirmed }: { enabled: boolean; team: boolean; ready: boolean; unconfirmed: boolean }) {
-  const router = useRouter(), [on, setOn] = useState({ bookingEmails: enabled, teamEmails: team }), [problem, setProblem] = useState<Partial<Record<keyof typeof on, string>>>({});
+export function NotificationSettings({ enabled, reminders, team, ready, unconfirmed }: { enabled: boolean; reminders: boolean; team: boolean; ready: boolean; unconfirmed: boolean }) {
+  const router = useRouter(), [on, setOn] = useState({ bookingEmails: enabled, reminderEmails: reminders, teamEmails: team }), [problem, setProblem] = useState<Partial<Record<keyof typeof on, string>>>({});
   async function change(key: keyof typeof on, next: boolean) {
     setOn(now => ({ ...now, [key]: next })); setProblem({});
     try { await send("/api/settings/booking-emails", "PATCH", { [key]: next }); notify("Saved."); router.refresh(); } catch (error) { setOn(now => ({ ...now, [key]: !next })); setProblem({ [key]: words(error) }); }
@@ -153,6 +153,7 @@ export function NotificationSettings({ enabled, team, ready, unconfirmed }: { en
   </SettingRow>;
   return <SettingRows>
     {row("bookingEmails", "booking-emails", "Meetings", "Email me when somebody books, moves or cancels.")}
+    {row("reminderEmails", "reminder-emails", "Reminders", "Email me before a meeting, when its event type reminds me too.")}
     {row("teamEmails", "team-emails", "Team", "Email me when a colleague shares bookings with me, or when I get the work of somebody who left.")}
   </SettingRows>;
 }

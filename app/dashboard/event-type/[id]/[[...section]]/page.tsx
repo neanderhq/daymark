@@ -3,11 +3,12 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 
 import { PageHeading } from "../../../../components/app-shell";
-import { EventFrame, EventHours, EventLimits, EventQuestions, type EventSection } from "../../../../components/forms/event-page";
+import { EventFrame, EventHours, EventLimits, EventQuestions, EventReminders, type EventSection } from "../../../../components/forms/event-page";
 import { EventDetails } from "../../../../components/forms/event-types";
 import { EmptyState } from "../../../../components/ui";
 import { WorkspaceHeader } from "../../../../components/workspace-header";
 import { bookingEmailConfigured } from "../../../../../server/booking-email";
+import { reminderConfigured } from "../../../../../server/booking-reminders";
 import { getDb } from "../../../../../server/db";
 import { requireHost } from "../../../../../server/host-page";
 import { hoursSets } from "../../../../../server/hours";
@@ -18,7 +19,7 @@ import { getAvailabilityRules } from "../../../../../server/slots";
 export const dynamic = "force-dynamic";
 export const metadata = { title: "Event type" };
 
-const sections: EventSection[] = ["details", "hours", "limits", "questions"];
+const sections: EventSection[] = ["details", "hours", "limits", "questions", "reminders"];
 
 export default async function EventTypePage({ params }: { params: Promise<{ id: string; section?: string[] }> }) {
   const host = await requireHost(), { id, section: [section = "details", more] = [] } = await params, open = sections.find(name => name === section);
@@ -41,6 +42,7 @@ export default async function EventTypePage({ params }: { params: Promise<{ id: 
       {open === "hours" && <EventHours id={id} savedAt={savedAt} chosen={event.hoursSetId} usual={await usualHours()} sets={(await hoursSets(host.id)).map(({ id, name, ranges }) => ({ id, name, ranges }))} />}
       {open === "limits" && <EventLimits id={id} savedAt={savedAt} saved={event.limits} usual={await getAvailabilityRules(host.id)} />}
       {open === "questions" && <EventQuestions id={id} savedAt={savedAt} saved={event.questions} others={events.filter(other => other.id !== id && other.questions.length).map(({ id, name, questions }) => ({ id, name, questions }))} />}
+      {open === "reminders" && <EventReminders id={id} savedAt={savedAt} saved={event.reminders} canSendEmail={bookingEmailConfigured() && reminderConfigured()} hostWants={host.reminderEmails} />}
     </EventFrame>
   </>;
 }

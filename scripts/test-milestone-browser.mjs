@@ -9,9 +9,11 @@ import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium, request, expect as playwrightExpect } from '@playwright/test';
+import { SESv2Client } from '@aws-sdk/client-sesv2';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import { Client } from 'pg';
+import { handler } from '../lambda/booking-reminder.mjs';
 import { DEMO_HOST_ID, seed } from '../.neander/seed.mjs';
 import { controlledProviders } from './test-milestone-providers.mjs';
 import { startAuthEmulator, nativeLogin } from './test-native-auth.mjs';
@@ -555,7 +557,7 @@ try {
     const pendingRows = () => db.query(`SELECT
       (SELECT count(*) FROM booking WHERE host_id=$1) AS bookings,
       (SELECT count(*) FROM booking_email JOIN booking ON booking.id=booking_email.booking_id WHERE host_id=$1) AS outbox,
-      (SELECT count(*) FROM booking_reminder JOIN booking ON booking.id=booking_reminder.booking_id WHERE host_id=$1) AS reminders`, [host.id]);
+      (SELECT count(*) FROM meeting_reminder JOIN booking ON booking.id=meeting_reminder.booking_id WHERE host_id=$1) AS reminders`, [host.id]);
     const sends = () => provider.state.attempts.length;
     const before = (await pendingRows()).rows;
     const scheduledBefore = provider.state.scheduleCalls.length;
@@ -624,7 +626,7 @@ try {
       verificationCode: readCode(email('verify-link')),
     }), 201);
     assert.equal((await visitor.get(path)).status(), 410);
-    assert.equal(provider.state.scheduleCalls.length, scheduledBefore + 3);
+    assert.equal(provider.state.scheduleCalls.length, scheduledBefore + 6, 'Two reminders for each booking, and both taken back once');
     assert.equal(provider.state.attempts.filter(forBookingRecipient(details.email)).length, 2);
     assert.equal(provider.state.attempts.filter(forBookingRecipient(email('verify-link'))).length, 1);
     await data(await visitor.post(`/api/public/bookings/${once.confirmationToken}/cancel`, { data: {} }));
@@ -789,19 +791,125 @@ try {
     await capture(desktop, 'receipt-calendar-desktop');
   });
 
+  await check('legacy-reminder-claim-bridge', async () => {
+    const eventId = (await db.query('SELECT id FROM event_type WHERE user_id=$1 AND slug=$2', [host.id, defaultEvent.slug])).rows[0].id;
+    const ids = [], unique = () => randomUUID().replaceAll('-', '');
+    const make = async (expires = false) => {
+      const bookingId = randomUUID(), token = unique(), recipient = email('legacy-' + ids.length), claimKey = unique() + unique();
+      const startsAt = new Date(Date.now() + (expires ? -1 : 4) * 60_000).toISOString();
+      ids.push(bookingId);
+      await db.query('INSERT INTO booking (id,host_id,event_type_id,invitee_name,invitee_email,invitee_timezone,start_utc,end_utc,confirmation_token) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)', [bookingId,host.id,eventId,'Fixture guest',recipient,'UTC',startsAt,new Date(Date.parse(startsAt)+30*60_000).toISOString(),token]);
+      const scheduledFor = new Date(Date.parse(startsAt)-5*60_000).toISOString();
+      await db.query("INSERT INTO booking_reminder (booking_id,schedule_name,revision,installed_revision,claim_key,status,scheduled_for) VALUES ($1,$2,0,0,$3,'scheduled',$4)",[bookingId,'fixture-'+bookingId,claimKey,scheduledFor]);
+      await db.query("INSERT INTO meeting_reminder (booking_id,minutes,schedule_name,revision,installed_revision,claim_key,status,scheduled_for,updated_at) SELECT booking_id,5,schedule_name,revision,installed_revision,claim_key,status,scheduled_for,updated_at FROM booking_reminder WHERE booking_id=$1",[bookingId]);
+      return { bookingId, token, recipient, startsAt, claimKey };
+    };
+    const claim = async (payload) => (await visitor.post('/api/public/booking-reminder/claim',{data:payload})).status();
+    // Earlier app versions lock this same booking and claim their own table.
+    const oldClaim = async ({ bookingId, token, recipient, startsAt, claimKey }) => {
+      await db.query('BEGIN');
+      try {
+        const locked = await db.query("SELECT reschedule_history,place_changes FROM booking WHERE id=$1 AND confirmation_token=$2 AND invitee_email=$3 AND status='active' AND start_utc=$4 AND start_utc>now() AT TIME ZONE 'UTC' FOR UPDATE",[bookingId,token,recipient,startsAt]);
+        if (!locked.rowCount) return 404;
+        const row=locked.rows[0], revision=row.reschedule_history.length+row.place_changes;
+        const claimed=await db.query("UPDATE booking_reminder SET claimed_at=now() AT TIME ZONE 'UTC' WHERE booking_id=$1 AND installed_revision=$2 AND claim_key=$3 AND claimed_at IS NULL RETURNING booking_id",[bookingId,revision,claimKey]);
+        return claimed.rowCount?204:404;
+      } finally { await db.query('COMMIT'); }
+    };
+    try {
+      const first=await make(), second=await make(), concurrent=await make(), wrong=await make(), off=await make(), expired=await make(true), newPayload=await make(), moved=await make();
+      assert.deepEqual([await oldClaim(first),await claim(first)],[204,404],'An earlier worker claimed it first');
+      assert.deepEqual([await claim(second),await oldClaim(second)],[204,404],'A new worker claimed it first');
+      assert.deepEqual((await Promise.all([oldClaim(concurrent),claim(concurrent)])).sort(),[204,404]);
+      assert.equal(await claim({...wrong,claimKey:'0'.repeat(64)}),404);
+      assert.deepEqual([await oldClaim(wrong),await claim(wrong)],[204,404],'Wrong key must not consume the legacy row');
+      await data(await visitor.post('/api/public/bookings/'+off.token+'/reminders',{data:{on:false}}));
+      assert.equal(await claim(off),404);
+      await data(await visitor.post('/api/public/bookings/'+off.token+'/reminders',{data:{on:true}}));
+      assert.deepEqual([await claim(off),await oldClaim(off)],[204,404]);
+      assert.deepEqual([await claim(expired),await oldClaim(expired)],[404,404]);
+      assert.deepEqual([await claim({bookingId:newPayload.bookingId,minutes:5,claimKey:newPayload.claimKey}),await oldClaim(newPayload)],[200,404]);
+      assert.equal(await oldClaim(moved),204);
+      const start=new Date(Date.parse(moved.startsAt)+30*60_000).toISOString(), end=new Date(Date.parse(start)+30*60_000).toISOString(), key=unique()+unique();
+      await db.query('UPDATE booking SET start_utc=$2,end_utc=$3,reschedule_history=$4 WHERE id=$1',[moved.bookingId,start,end,JSON.stringify([{startUtc:moved.startsAt,endUtc:new Date(Date.parse(moved.startsAt)+30*60_000).toISOString()}])]);
+      await db.query('UPDATE meeting_reminder SET revision=1,installed_revision=1,claim_key=$2,claimed_at=NULL,scheduled_for=$3,updated_at=now() WHERE booking_id=$1',[moved.bookingId,key,new Date(Date.parse(start)-5*60_000).toISOString()]);
+      assert.deepEqual([await claim(moved),await oldClaim(moved),await claim({bookingId:moved.bookingId,minutes:5,claimKey:key}),await claim({bookingId:moved.bookingId,minutes:5,claimKey:key})],[404,404,200,404],'A genuinely moved meeting has a new eligible reminder');
+    } finally {
+      if(ids.length) await db.query('DELETE FROM booking WHERE id=ANY($1)',[ids]);
+    }
+  });
+
   await check('native-scheduler-create-reschedule-cancel', async () => {
+    const event = (await db.query('SELECT id, reminders FROM event_type WHERE user_id=$1 AND slug=$2', [host.id, defaultEvent.slug])).rows[0];
+    assert.deepEqual(event.reminders, [{ minutes: 1440, host: false }, { minutes: 60, host: false }], 'A day and an hour before, from the start');
+    const choose = async (reminders, status = 200) => {
+      const { savedAt } = (await db.query(`SELECT to_char(date_trunc('milliseconds', updated_at), 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "savedAt" FROM event_type WHERE id=$1`, [event.id])).rows[0];
+      return data(await owner.patch(`/api/event-type/${event.id}`, { data: { savedAt, reminders } }), status);
+    };
+    await choose([{ minutes: 5, host: false }], 400);
+    await choose([{ minutes: 60, host: true }, { minutes: 1440, host: false }]);
     const created=await data(await book(defaultEvent.slug,at(3,14),'scheduled-proof'),201);
-    const stored=async()=>(await db.query('SELECT * FROM booking_reminder WHERE booking_id=$1',[created.id])).rows[0];
-    const first=await stored();assert.equal(first.status,'scheduled');
-    const schedule=provider.state.schedules.get(first.schedule_name);assert.ok(schedule);
-    assert.equal(schedule.ScheduleExpression,'at('+new Date(Date.parse(at(3,14))-5*60_000).toISOString().slice(0,19)+')');
-    const payload=JSON.parse(schedule.Target.Input);assert.equal(payload.recipient,email('scheduled-proof'));assert.equal(payload.token,created.confirmationToken);
-    await data(await visitor.post('/api/public/bookings/'+created.confirmationToken+'/reschedule',{data:{startUtc:at(3,15)}}));
-    const changed=await stored();assert.equal(changed.schedule_name,first.schedule_name);assert.equal(changed.revision,1);
-    assert.equal(JSON.parse(provider.state.schedules.get(first.schedule_name).Target.Input).startsAt,at(3,15));
-    assert.equal(provider.state.scheduleCalls.filter(call=>call.name===first.schedule_name).at(-1).method,'PUT');
+    await choose(event.reminders);
+    const stored=async(id=created.id)=>(await db.query('SELECT * FROM meeting_reminder WHERE booking_id=$1 ORDER BY minutes DESC',[id])).rows;
+    const first=await stored();assert.deepEqual(first.map(row=>[row.minutes,row.status]),[[1440,'scheduled'],[60,'scheduled']]);
+    const payloads=(rows)=>rows.map(row=>{
+      const schedule=provider.state.schedules.get(row.schedule_name);assert.ok(schedule);
+      const payload=JSON.parse(schedule.Target.Input);assert.deepEqual(Object.keys(payload),['bookingId','minutes','claimKey'],'The Scheduler holds nobody\'s name or address');
+      return { payload, expression: schedule.ScheduleExpression };
+    });
+    const time=(start,minutes)=>'at('+new Date(Date.parse(start)-minutes*60_000).toISOString().slice(0,19)+')';
+    const before=payloads(first);assert.deepEqual(before.map(({expression})=>expression),[time(at(3,14),1440),time(at(3,14),60)]);
+
+    // The function itself, with every email caught here.
+    const sent=[];
+    const send=SESv2Client.prototype.send,kept={NEANDER_EMAIL_FROM:process.env.NEANDER_EMAIL_FROM,AWS_SES_CONFIGURATION_SET:process.env.AWS_SES_CONFIGURATION_SET};
+    Object.assign(process.env,{NEANDER_EMAIL_FROM:'daymark@example.invalid',AWS_SES_CONFIGURATION_SET:'fixture-config'});
+    SESv2Client.prototype.send=async command=>{sent.push({to:command.input.Destination.ToAddresses[0],text:command.input.Content.Simple.Body.Text.Data});return{MessageId:'fixture'}};
+    const fire=async({payload})=>{sent.length=0;await handler(payload);return sent.map(({to})=>to).sort()};
+    const guestAddress=email('scheduled-proof'),receiptPath='/booking/'+created.confirmationToken;
+    const turn=(on)=>visitor.post('/api/public/bookings/'+created.confirmationToken+'/reminders',{data:{on}});
+    try{
+      assert.deepEqual(await fire({payload:{...before[0].payload,claimKey:'0'.repeat(64)}}),[],'A wrong key sends nothing');
+      assert.deepEqual(await fire({payload:{...before[0].payload,minutes:60}}),[],'A key fits one reminder');
+      await guest.goto(origin.origin+receiptPath);
+      await expect(guest.getByText('You’ll get a reminder 1 day and 1 hour before the meeting.')).toBeVisible();
+
+      // Moved: only the new time reminds, even if the old entry still fires.
+      await data(await visitor.post('/api/public/bookings/'+created.confirmationToken+'/reschedule',{data:{startUtc:at(3,15)}}));
+      const changed=await stored();assert.deepEqual(changed.map(row=>[row.schedule_name,row.revision]),first.map(row=>[row.schedule_name,1]));
+      const after=payloads(changed);assert.deepEqual(after.map(({expression})=>expression),[time(at(3,15),1440),time(at(3,15),60)]);
+      for(const old of before)assert.deepEqual(await fire(old),[],'An old reminder stays silent');
+
+      // One that went out stays sent, and is never handed out again.
+      sent.length=0;const twice=await Promise.all([handler(after[0].payload),handler(after[0].payload)]);
+      assert.equal(twice.filter(result=>result.skipped).length,1);assert.deepEqual(sent.map(({to})=>to),[guestAddress],'The day before is only for the guest');
+      assert.match(sent[0].text,/Starts: .*3:00 PM/);assert.ok(sent[0].text.includes(origin.origin+receiptPath));
+      const puts=provider.state.scheduleCalls.length;
+      await data(await owner.post(`/api/bookings/${created.id}/place`,{data:{location:'Studio 9'}}));
+      assert.equal(provider.state.scheduleCalls.length,puts+2,'Only the reminder that waits is replaced');
+      assert.ok((await stored())[0].claimed_at);assert.deepEqual(await fire(after[0]),[]);
+
+      // Off is for the guest alone, and works at once.
+      assert.equal((await turn('no')).status(),400);
+      await guest.reload();await guest.getByRole('button',{name:'Turn off reminders'}).click();
+      await expect(guest.getByText('Reminders are off.')).toBeVisible();
+      const [,hour]=payloads(await stored());assert.deepEqual(await fire(after[1]),[]);
+      const hostAddress=(await db.query('SELECT email FROM "user" WHERE id=$1',[host.id])).rows[0].email;
+      assert.deepEqual(await fire(hour),[hostAddress]);assert.match(sent[0].text,/Where: Studio 9/);assert.ok(sent[0].text.includes('/dashboard/bookings/'+created.id));
+      assert.deepEqual(await fire(hour),[]);
+      await data(await turn(true));
+
+      const another=await data(await book(defaultEvent.slug,at(3,10),'cancelled-proof'),201);
+      const waiting=payloads(await stored(another.id));
+      await data(await visitor.post('/api/public/bookings/'+another.confirmationToken+'/cancel',{data:{}}));
+      for(const row of await stored(another.id)){assert.equal(row.status,'cancelled');assert.equal(provider.state.schedules.has(row.schedule_name),false);}
+      for(const old of waiting)assert.deepEqual(await fire(old),[],'A cancelled meeting reminds nobody');
+      assert.equal((await visitor.post('/api/public/bookings/'+another.confirmationToken+'/reminders',{data:{on:false}})).status(),409);
+    }finally{
+      SESv2Client.prototype.send=send;
+      for(const[key,value]of Object.entries(kept))if(value===undefined)delete process.env[key];else process.env[key]=value;
+    }
     await data(await visitor.post('/api/public/bookings/'+created.confirmationToken+'/cancel',{data:{}}));
-    assert.equal((await stored()).status,'cancelled');assert.equal(provider.state.schedules.has(first.schedule_name),false);
     const cancelledMail = provider.state.attempts.filter(({ payload }) => payload.to[0] === email('scheduled-proof')).at(-1).payload;
     assert.match(cancelledMail.text, /^Booking cancelled/);
     assert.match(cancelledMail.html, /<h1[^>]*>Booking cancelled<\/h1>/);
@@ -1066,11 +1174,11 @@ try {
       await startApp(databaseUrl, `http://${hostname}:${scheduler.address().port}`);
       const label = 'scheduler-rejected';
       const created = await data(await book(defaultEvent.slug, at(4, 14), label), 201);
-      const { rows: [reminder] } = await db.query(
-        'SELECT status, schedule_name FROM booking_reminder WHERE booking_id=$1', [created.id],
+      const { rows: reminders } = await db.query(
+        'SELECT status, schedule_name FROM meeting_reminder WHERE booking_id=$1 ORDER BY minutes DESC', [created.id],
       );
-      assert.equal(reminder?.status, 'failed');
-      assert.deepEqual(schedulerCalls, [['POST', `/scheduler/schedules/${reminder.schedule_name}`]]);
+      assert.deepEqual(reminders.map(({ status }) => status), ['failed', 'failed']);
+      assert.deepEqual(schedulerCalls, reminders.map(({ schedule_name }) => ['POST', `/scheduler/schedules/${schedule_name}`]));
 
       const { stdout, stderr } = await exec('docker', ['logs', name]);
       const warning = stderr.match(/Booking reminder Scheduler operation failed \{[^}]*\}/)?.[0];

@@ -120,7 +120,11 @@ async function certify(t, { missingGuest = false } = {}) {
     if (at === 'GET /api/me') return json({ id: 'host-id' });
     if (at === 'PATCH /api/event-type') {
       title = body.name;
-      return json({ username: 'host', slug: body.slug });
+      return json({ id: 'event', updatedAt: '2030-01-01T00:00:00.000Z', username: 'host', slug: body.slug });
+    }
+    if (at === 'PATCH /api/event-type/event') {
+      assert.deepEqual(body, { savedAt: '2030-01-01T00:00:00.000Z', reminders: [{ minutes: 10, host: false }] });
+      return json({});
     }
     if (['PUT /api/availability', 'PUT /api/availability/rules', 'DELETE /api/polls/poll'].includes(at)) return json({});
     throw new Error('Unexpected request ' + at);

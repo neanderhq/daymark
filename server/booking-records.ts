@@ -1,8 +1,9 @@
 import { and, asc, count, desc, eq, exists, gt, ilike, inArray, isNull, lte, or, type SQL } from "drizzle-orm";
 
 import { getDb } from "./db";
+import { reminderTimes } from "./booking-reminders";
 import { meetingFields, meetingLocation, meetingTitle } from "./meeting-details";
-import { booking, bookingAnswer, bookingAttendee, bookingEmail, bookingLink, eventType, poll } from "./schema";
+import { booking, bookingAnswer, bookingAttendee, bookingEmail, bookingLink, eventType, meetingReminder, poll } from "./schema";
 
 export type BookingView = "upcoming" | "past" | "cancelled";
 export type BookingRecord = Awaited<ReturnType<typeof listBookings>>[number];
@@ -46,7 +47,7 @@ export async function listBookings(hostId: string, filter: Filter, limit: number
     id: booking.id, pollId: booking.pollId, startUtc: booking.startUtc, endUtc: booking.endUtc, status: booking.status,
     cancellationActor: booking.cancellationActor, cancellationReason: booking.cancellationReason, rescheduleHistory: booking.rescheduleHistory,
     inviteeName: booking.inviteeName, inviteeEmail: booking.inviteeEmail, inviteeTimezone: booking.inviteeTimezone,
-    linkKind: bookingLink.kind, linkDescription: bookingLink.description, eventSlug: eventType.slug, limits: eventType.limits, ...meetingFields,
+    linkKind: bookingLink.kind, linkDescription: bookingLink.description, eventSlug: eventType.slug, limits: eventType.limits, reminders: booking.reminders, remindersOff: booking.remindersOff, ...meetingFields,
   }).from(booking)
     .leftJoin(eventType, eq(booking.eventTypeId, eventType.id))
     .leftJoin(poll, eq(booking.pollId, poll.id))
@@ -57,13 +58,14 @@ export async function listBookings(hostId: string, filter: Filter, limit: number
   if (!rows.length) return [];
 
   const ids = rows.map(row => row.id);
-  const [answers, attendees, emails] = await Promise.all([
+  const [answers, attendees, emails, reminders] = await Promise.all([
     getDb().select({ bookingId: bookingAnswer.bookingId, question: bookingAnswer.questionLabel, answer: bookingAnswer.answer })
       .from(bookingAnswer).where(inArray(bookingAnswer.bookingId, ids)).orderBy(asc(bookingAnswer.position)),
     getDb().select({ bookingId: bookingAttendee.bookingId, name: bookingAttendee.name, email: bookingAttendee.email })
       .from(bookingAttendee).where(inArray(bookingAttendee.bookingId, ids)).orderBy(asc(bookingAttendee.position)),
     getDb().select({ bookingId: bookingEmail.bookingId, audience: bookingEmail.audience, recipient: bookingEmail.recipient, status: bookingEmail.status, revision: bookingEmail.revision })
       .from(bookingEmail).where(inArray(bookingEmail.bookingId, ids)).orderBy(desc(bookingEmail.revision), asc(bookingEmail.recipient)),
+    getDb().select().from(meetingReminder).where(inArray(meetingReminder.bookingId, ids)).orderBy(desc(meetingReminder.minutes)),
   ]);
   const now = Date.now();
   return rows.map(({ startUtc, endUtc, rescheduleHistory, linkKind, linkDescription, ...row }) => {
@@ -80,6 +82,10 @@ export async function listBookings(hostId: string, filter: Filter, limit: number
       attendees: attendees.filter(item => item.bookingId === row.id && item.email !== row.inviteeEmail).map(({ name, email }) => ({ name, email })),
       answers: answers.filter(item => item.bookingId === row.id).map(({ question, answer }) => ({ question, answer })),
       emails: sent.filter(item => item.revision === sent[0].revision).map(({ audience, recipient, status }) => ({ audience, recipient, status })),
+      remindersOff: row.remindersOff,
+      reminders: reminders.filter(item => item.bookingId === row.id).map(({ minutes, status, scheduledFor, claimedAt }) => ({
+        minutes, status, at: scheduledFor.toISOString(), sent: !!claimedAt, host: reminderTimes(row.reminders).some(time => time.minutes === minutes && time.host),
+      })),
     };
   });
 }

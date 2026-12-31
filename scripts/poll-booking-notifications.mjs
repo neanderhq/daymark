@@ -69,14 +69,11 @@ export async function checkPollBookingNotifications({ db, owner, otherOwner, ano
   const [delivered] = crossHostBookings.filter(booking => mail(booking).length === 1);
   assert.ok(delivered, 'One confirmation and its reminder fit the destination allowance');
   assert.equal(mail(delivered)[0].payload.to[0], mailbox);
-  assert.equal(writes(delivered).length, 1);
+  assert.equal(writes(delivered).length, 2, 'A day and an hour before');
   const denied = crossHostBookings.find(booking => booking !== delivered);
   assert.equal(mail(denied).length, 0, 'An over-budget destination sends no booking mail');
   assert.equal(writes(denied).length, 0, 'An over-budget destination schedules no reminder');
-  const { rows: [deniedBooking] } = await db.query('SELECT confirmation_token FROM booking WHERE id=$1', [denied.id]);
-  const deniedEvent = {
-    ...reminder(delivered), bookingId: denied.id, token: deniedBooking.confirmation_token, startsAt: denied.startUtc,
-  };
+  const deniedEvent = { ...reminder(delivered), bookingId: denied.id };
 
   // The winning host has two units left, even across different destinations.
   const sameHost = await Promise.all([
@@ -92,7 +89,7 @@ export async function checkPollBookingNotifications({ db, owner, otherOwner, ano
   }
   const [throttled] = sameHostBookings.filter(booking => mail(booking).length === 1);
   assert.ok(throttled, 'The remaining host allowance covers one more confirmation and reminder');
-  assert.equal(writes(throttled).length, 1);
+  assert.equal(writes(throttled).length, 2);
   const hostDenied = sameHostBookings.find(booking => booking !== throttled);
   assert.equal(mail(hostDenied).length, 0, 'The host allowance is shared across destinations');
   assert.equal(writes(hostDenied).length, 0, 'The paired reminder is suppressed with its email');
@@ -108,6 +105,8 @@ export async function checkPollBookingNotifications({ db, owner, otherOwner, ano
       const results = await Promise.all([handler(allowed), handler(allowed)]);
       assert.equal(results.filter(result => result.messageId).length, 1);
       assert.deepEqual(attempts, [[mailbox]], 'Concurrent function invocations claim one SES attempt');
+      // An entry that fired is gone from the Scheduler (ActionAfterCompletion).
+      for (const [name, { Target }] of provider.state.schedules) if (JSON.parse(Target.Input).claimKey === allowed.claimKey) provider.state.schedules.delete(name);
       assert.deepEqual(await handler(deniedEvent), { skipped: true });
       assert.equal(attempts.length, 1, 'A booking without an approved reminder produces no SES attempt');
       assert.deepEqual(await handler(reminder(throttled)), { skipped: true });
@@ -130,7 +129,7 @@ export async function checkPollBookingNotifications({ db, owner, otherOwner, ano
     data: { startUtc: nextStart.toISOString() },
   }), 200);
   assert.equal(mail(throttled).length, 1, 'An over-budget change sends no mail');
-  assert.equal(writes(throttled).length, 1, 'An over-budget change schedules no replacement reminder');
+  assert.equal(writes(throttled).length, 2, 'An over-budget change schedules no replacement reminder');
   assert.equal(scheduled(throttled), false, 'The superseded reminder is removed');
   await checked(await delivered.host.post(`/api/bookings/${delivered.id}/cancel`, { data: {} }), 200);
   assert.equal(mail(delivered).length, 1, 'An over-budget cancellation sends no mail');
@@ -143,7 +142,7 @@ export async function checkPollBookingNotifications({ db, owner, otherOwner, ano
   }), 201);
   const verifiedBooking = await finalize(verified);
   assert.equal(mail(verifiedBooking).length, 1, 'The verified primary still receives the confirmation');
-  assert.equal(writes(verifiedBooking).length, 1, 'The verified primary still gets a reminder');
+  assert.equal(writes(verifiedBooking).length, 2, 'The verified primary still gets both reminders');
   await withReminderMailFixture(async (attempts) => {
     const result = await handler(reminder(verifiedBooking));
     assert.ok(result.messageId, 'The verified reminder is claimed while the allowance is exhausted');
@@ -162,7 +161,7 @@ export async function checkPollBookingNotifications({ db, owner, otherOwner, ano
   `, [delivered.id]);
   const afterWindow = await finalize(await create(delivered.host, 30, mailbox));
   assert.equal(mail(afterWindow).length, 1, 'Expired reservations restore the host and destination allowance');
-  assert.equal(writes(afterWindow).length, 1);
+  assert.equal(writes(afterWindow).length, 2);
 
   // The confirmation has aged out, while the installed future reminder still holds a unit.
   const { rows: [confirmation] } = await db.query(
@@ -180,9 +179,9 @@ export async function checkPollBookingNotifications({ db, owner, otherOwner, ano
     provider.state.rejectScheduleUpdate = false;
   }
   const { rows: [failed] } = await db.query(
-    'SELECT status, installed_revision FROM booking_reminder WHERE booking_id=$1', [afterWindow.id],
+    'SELECT array_agg(status) AS status, array_agg(installed_revision) AS installed FROM meeting_reminder WHERE booking_id=$1', [afterWindow.id],
   );
-  assert.deepEqual(failed, { status: 'failed', installed_revision: 0 });
+  assert.deepEqual(failed, { status: ['failed', 'failed'], installed: [0, 0] });
   assert.ok(scheduled(afterWindow), 'The failed change leaves the previously installed schedule');
   const { rows: [stillInstalled] } = await db.query(`
     SELECT expires_at > (now() AT TIME ZONE 'UTC') + interval '25 hours' AS held

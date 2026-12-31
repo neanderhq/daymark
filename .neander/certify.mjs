@@ -194,7 +194,7 @@ async function chooseBooking(username, slug) {
     const result = await data(await app('/api/public/availability?' + query), 200, 'Read persisted availability');
     const slot = result.slots.find((value, index) => {
       const start = Date.parse(value);
-      return start >= now + 12 * 60_000 && start < now + 40 * 60_000
+      return start >= now + 17 * 60_000 && start < now + 45 * 60_000
         && Date.parse(result.slots[index + 1]) === start + 5 * 60_000;
     });
     if (slot) return slot;
@@ -238,6 +238,10 @@ await data(await app('/api/availability/rules', 'PUT', {
   bufferBeforeMinutes: 0, bufferAfterMinutes: 0, minimumNoticeHours: 0, bookingHorizonDays: 2,
   startTimeIncrementMinutes: 5, dailyMeetingLimit: null, weeklyMeetingLimit: null, monthlyMeetingLimit: null,
 }, true), 200, 'Save test scheduling rules');
+// The shortest reminder an event type can have, so the run doesn't wait for hours.
+await data(await app('/api/event-type/' + encodeURIComponent(event.id), 'PATCH', {
+  savedAt: event.updatedAt, reminders: [{ minutes: 10, host: false }],
+}, true), 200, 'Save the test reminder');
 const start = await chooseBooking(event.username, slug);
 const details = {
   username: event.username, eventSlug: slug, startUtc: start, timezone: 'UTC',
@@ -286,7 +290,7 @@ try {
     'Reject an unchanged-time submission from a stale client');
   assert.equal(unchanged.error, 'Choose an available time in the future.');
   const confirmation = await received('Booking confirmed: ' + title, Date.now() + 180_000);
-  const reminder = await received('Meeting reminder: ' + title, Date.parse(start) + 120_000);
+  const reminder = await received('Meeting reminder: ' + title, Date.parse(start) - 10 * 60_000 + 420_000);
   await writeFile(process.argv[2], JSON.stringify({
     database: check(booking.id),
     auth: check(userId),

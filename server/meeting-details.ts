@@ -28,3 +28,6 @@ export function meetingLocation(meeting: Meeting) {
 export function bookingRevision({ history, placeChanges, cancelled = false }: { history: unknown[]; placeChanges: number; cancelled?: boolean }) {
   return history.length + placeChanges + (cancelled ? 1 : 0);
 }
+
+/** Guest's words for somebody else's mailbox: short and without links. */
+export const plainWords = (value: string) => value.replace(/(?:[a-z][a-z\d+.-]*:\/\/|www\.)\S+/gi, "[link removed]").slice(0, 200);
