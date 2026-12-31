@@ -156,8 +156,12 @@ async function tellColleague(next: { name: string; email: string }, from: string
 
 /** They can sign in again. What was handed over stays with the colleague. */
 export async function reactivate(workspaceId: string, id: string) {
-  await colleague(getDb(), workspaceId, id);
-  await getDb().update(user).set({ deactivatedAt: null, role: "member" }).where(eq(user.id, id));
+  return getDb().transaction(async (transaction) => {
+    await lockPeople(transaction, workspaceId);
+    const person = await colleague(transaction, workspaceId, id);
+    if (!person.deactivatedAt) throw new PeopleError("This person is already active.");
+    await transaction.update(user).set({ deactivatedAt: null, role: "member" }).where(eq(user.id, id));
+  });
 }
 
 /** The first person starts with the samples: they show how the app looks in use. The sample host then disappears. */

@@ -85,6 +85,14 @@ export async function peopleJourney({ origin, database, databaseUrl, auth, provi
     // The last admin stays one.
     assert.equal((await admin.patch(`/api/people/${maraId}`, { data: { role: 'member' } })).status(), 409);
     assert.equal((await admin.delete(`/api/people/${maraId}`, { data: { to: samId, meetings: 'hand' } })).status(), 409);
+    assert.equal((await admin.patch(`/api/people/${maraId}`, { data: { active: true } })).status(), 409, 'Reactivating a sole active admin cannot demote them');
+    assert.equal((await database.query('SELECT role FROM "user" WHERE id=$1', [maraId])).rows[0].role, 'admin');
+    await data(await admin.patch(`/api/people/${samId}`, { data: { role: 'admin' } }));
+    assert.equal((await admin.patch(`/api/people/${samId}`, { data: { active: true } })).status(), 409, 'Reactivating another active admin cannot change their role');
+    assert.equal((await database.query('SELECT role FROM "user" WHERE id=$1', [samId])).rows[0].role, 'admin');
+    await data(await admin.patch(`/api/people/${samId}`, { data: { role: 'member' } }));
+    assert.equal((await stranger.patch(`/api/people/${maraId}`, { data: { active: true } })).status(), 404);
+    assert.equal((await sam.patch(`/api/people/${maraId}`, { data: { active: true } })).status(), 403);
 
     // Sam takes bookings. One clashes with a meeting that Ada has.
     const always = { ranges: [0, 1, 2, 3, 4, 5, 6].map(weekday => ({ weekday, startMinute: 0, endMinute: 1439 })) };
@@ -131,6 +139,8 @@ export async function peopleJourney({ origin, database, databaseUrl, auth, provi
 
     // Back in, Sam starts empty and can't take the shared address again. Then Ada leaves and the meetings are cancelled.
     await data(await admin.patch(`/api/people/${samId}`, { data: { active: true } }));
+    assert.deepEqual((await database.query('SELECT role, deactivated_at FROM "user" WHERE id=$1', [samId])).rows[0], { role: 'member', deactivated_at: null });
+    assert.equal((await admin.patch(`/api/people/${samId}`, { data: { active: true } })).status(), 409);
     const again = await visitor();
     await nativeLogin(again, origin, { name: 'Sam Okoye', email: 'sam' + at, password });
     assert.match(await (await again.get('/dashboard/bookings/' + secret)).text(), /Booking not found/);
