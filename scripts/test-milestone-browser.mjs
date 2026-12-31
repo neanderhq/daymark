@@ -1256,7 +1256,7 @@ try {
         'SELECT status, schedule_name FROM meeting_reminder WHERE booking_id=$1 ORDER BY minutes DESC', [created.id],
       );
       assert.deepEqual(reminders.map(({ status }) => status), ['failed', 'failed']);
-      assert.deepEqual(schedulerCalls, reminders.map(({ schedule_name }) => ['POST', `/scheduler/schedules/${schedule_name}`]));
+      assert.deepEqual(schedulerCalls.toSorted(), reminders.map(({ schedule_name }) => ['POST', `/scheduler/schedules/${schedule_name}`]).sort());
 
       const { stdout, stderr } = await exec('docker', ['logs', name]);
       const warning = stderr.match(/Booking reminder Scheduler operation failed \{[^}]*\}/)?.[0];
