@@ -9,6 +9,7 @@ import {
   StaleBookingDetailsError,
   validateBookingInput,
 } from "../../../../server/bookings";
+import { BroughtError, readBrought } from "../../../../server/brought";
 import { normalizeSlug } from "../../../../server/profile-validation";
 import { RetiredPublicBookingLinkError, StalePublicBookingDetailsError } from "../../../../server/public-booking-identity";
 import { getPublicEvent, retiredUsernameMessage } from "../../../../server/public-usernames";
@@ -17,7 +18,7 @@ import { getQuestions, hasOnlyKeys } from "../../../../server/scheduling";
 import { getAvailableSlots } from "../../../../server/slots";
 import { getDateInTimezone } from "../../../../server/timezone";
 
-const allowedKeys = ["username", "eventSlug", "startUtc", "timezone", "name", "email", "answers", "verificationCode", "resendCode"];
+const allowedKeys = ["username", "eventSlug", "startUtc", "timezone", "name", "email", "answers", "verificationCode", "resendCode", "people"];
 
 export async function POST(request: Request) {
   const body = await readPublicJsonBody(request, publicJsonLimits.booking);
@@ -68,8 +69,10 @@ export async function POST(request: Request) {
       inviteeEmail: value.inviteeEmail,
       inviteeTimezone: value.inviteeTimezone,
       answers: value.answers,
+      brought: readBrought(body.people, value.inviteeEmail),
     }, { verificationCode: body.verificationCode, resendCode: body.resendCode === true, sender: trustedClientSource(request.headers) });
   } catch (error) {
+    if (error instanceof BroughtError) return Response.json({ error: error.message }, { status: error.status });
     if (error instanceof RetiredPublicBookingLinkError) {
       return Response.json({ error: retiredUsernameMessage }, { status: 410 });
     }

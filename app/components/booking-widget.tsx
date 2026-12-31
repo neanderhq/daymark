@@ -9,6 +9,7 @@ import { BookingCard, Pair, type About } from "./booking-card";
 import { monthDays, shiftMonth, weekOf } from "./booking-days";
 import { BookingWeek } from "./booking-week";
 import { useBookingView, useClock } from "./guest-clock";
+import { PeopleFields } from "./forms/brought";
 import { LogoLoader } from "./logo-loader";
 import { ProductMark } from "./product-mark";
 import { Tip } from "./tip";
@@ -44,6 +45,8 @@ type BookingWidgetProps = {
   offeredStarts?: string[];
   /** The host asks for a code from an email before the meeting is booked. */
   requiresCode?: boolean;
+  /** The guest may add people. Then the code is needed as well. */
+  bringsOthers?: boolean;
   canSendEmail?: boolean;
   hostName?: string;
   onBookingLinkUnavailable?: (message: "This link has already been used" | "This link is no longer available") => void;
@@ -94,6 +97,7 @@ export function BookingWidget({
   bookingLink,
   offeredStarts,
   requiresCode = false,
+  bringsOthers = false,
   canSendEmail = true,
   hostName = "the host",
   onBookingLinkUnavailable,
@@ -121,6 +125,7 @@ export function BookingWidget({
   const [refreshKey, setRefreshKey] = useState(0);
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
+  const [people, setPeople] = useState<string[]>([]);
   const [verifyingEmail, setVerifyingEmail] = useState(false);
   const [verificationCode, setVerificationCode] = useState("");
   const [codeNote, setCodeNote] = useState("");
@@ -298,6 +303,7 @@ export function BookingWidget({
           timezone,
           name,
           email,
+          ...(people.length ? { people } : {}),
           ...(resend ? { resendCode: true } : verifyingEmail ? { verificationCode: verificationCode.trim() } : {}),
           answers: questions.map((question) => ({
             questionId: question.id,
@@ -403,7 +409,7 @@ export function BookingWidget({
     ? { heading: "Confirm your new time", submit: "Confirm new time", pending: "Moving…" }
     : verifyingEmail
       ? { heading: "Check your email", submit: "Book meeting", pending: "Booking…" }
-      : requiresCode ? { heading: "Your details", submit: "Send email code", pending: "Sending code…" }
+      : requiresCode || people.length ? { heading: "Your details", submit: "Send email code", pending: "Sending code…" }
         : { heading: "Your details", submit: "Book meeting", pending: "Booking…" };
 
   const paused = !reschedule && requiresCode && !canSendEmail;
@@ -499,7 +505,7 @@ export function BookingWidget({
           {!about && <p data-note=""><strong>{formatInstant(new Date(selected), timezone, h24)}</strong><br />{zoneName(timezone, new Date(selected))} · {durationMinutes} minutes</p>}
           {!reschedule && !verifyingEmail && <>
             <Input id={`${idPrefix}-name`} label="Your name" name="name" autoComplete="name" value={name} onChange={(event) => setName(event.target.value)} maxLength={80} required />
-            <Input id={`${idPrefix}-email`} label="Email" name="email" type="email" autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} maxLength={254} disabled={submitPending} hint={requiresCode || !canSendEmail ? undefined : "We send the booking to this address."} required />
+            <Input id={`${idPrefix}-email`} label="Email" name="email" type="email" autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} maxLength={254} disabled={submitPending} hint={requiresCode || people.length || !canSendEmail ? undefined : "We send the booking to this address."} required />
             {questions.map((question) => {
               const inputId = `${idPrefix}-question-${question.id}`;
               const value = answers[question.id] ?? "";
@@ -512,6 +518,7 @@ export function BookingWidget({
                 ? <TextArea key={question.id} {...field} rows={4} maxLength={2000} onChange={(event) => updateAnswer(event.target.value)} />
                 : <Input key={question.id} {...field} maxLength={500} onChange={(event) => updateAnswer(event.target.value)} />;
             })}
+            {bringsOthers && canSendEmail && <PeopleFields people={people} set={setPeople} max={5} disabled={submitPending} note="We send a code to your own address first." />}
           </>}
           {verifyingEmail && <>
             <p>We sent a code to {email}. It works for 10 minutes. Your time is booked when you enter it.</p>

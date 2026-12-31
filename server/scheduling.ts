@@ -18,6 +18,7 @@ export type EventTypeInput = {
   active: boolean;
   /** Left out by older callers, which leaves it as it is. */
   requireEmailCode?: boolean;
+  bringsOthers?: boolean;
 };
 
 export type QuestionInput = {
@@ -137,6 +138,7 @@ export function validateEventInput(body: Record<string, unknown>): Validated<Eve
     body.durationMinutes > 480 ||
     typeof body.active !== "boolean" ||
     (body.requireEmailCode !== undefined && typeof body.requireEmailCode !== "boolean") ||
+    (body.bringsOthers !== undefined && typeof body.bringsOthers !== "boolean") ||
     (body.team !== undefined && typeof body.team !== "boolean")
   ) {
     return { ok: false, error: invalidEventDetailsMessage };
@@ -159,6 +161,7 @@ export function validateEventInput(body: Record<string, unknown>): Validated<Eve
       slug,
       active: body.active,
       ...(typeof body.requireEmailCode === "boolean" ? { requireEmailCode: body.requireEmailCode } : {}),
+      ...(typeof body.bringsOthers === "boolean" ? { bringsOthers: body.bringsOthers } : {}),
       ...(typeof body.team === "boolean" ? { team: body.team } : {}),
     },
   };

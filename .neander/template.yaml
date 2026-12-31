@@ -25,6 +25,7 @@ features:
   - Managed sign-in and private profile photos
   - Booking confirmation and change emails
   - Meeting reminders a day and an hour before, or at the times you choose
+  - Guests can bring others, if you allow it
 included:
   - Neander Meeting Booking application
   - PostgreSQL migrations

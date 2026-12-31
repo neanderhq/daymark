@@ -916,6 +916,84 @@ try {
     assert.ok(cancelledMail.html.includes('href="' + origin.origin + '/booking/' + created.confirmationToken + '"'));
   });
 
+  await check('guests-bring-others', async () => {
+    const codesBefore=(await db.query('SELECT id FROM verification')).rows.map(({id})=>id);
+    const [one,two,three,later]=['bring-one','bring-two','bring-three','bring-later'].map(email),guestAddress=email('bring-guest');
+    const mails=address=>provider.state.attempts.filter(({payload})=>payload.to[0]===address).map(({payload})=>payload);
+    const details={...input(longEvent.slug,at(3,11),'bring-guest'),people:[one,two,three]};
+    const allow=on=>db.query('UPDATE event_type SET brings_others=$3 WHERE user_id=$1 AND slug=$2',[host.id,longEvent.slug,on]);
+    const contacts=async()=>(await db.query('SELECT email FROM contact WHERE host_id=$1 AND email=ANY($2)',[host.id,[one,two,three,later]])).rowCount;
+    await db.query('UPDATE event_type SET active=true WHERE user_id=$1 AND slug=$2',[host.id,longEvent.slug]);
+    assert.equal((await postBooking(details)).status(),400,'Only where the host allows it');
+    await allow(true);
+    for(const people of [Array.from({length:6},(_,index)=>email('many-'+index)),['nobody'],[one,one.toUpperCase()],[guestAddress],'text'])assert.equal((await postBooking({...details,people})).status(),400);
+
+    // Without the code nobody is written to, not even with a wrong one.
+    assert.deepEqual(await data(await postBooking(details),202),{verificationRequired:true});
+    assert.equal((await postBooking({...details,verificationCode:readCode(guestAddress)==='000000'?'111111':'000000'})).status(),422);
+    for(const address of [one,two,three])assert.equal(mails(address).length,0);
+    const created=await data(await postBooking({...details,verificationCode:readCode(guestAddress)}),201),path='/api/public/bookings/'+created.confirmationToken;
+    const guestOnly='/booking/'+created.confirmationToken;
+    for(const address of [one,two,three]){
+      const [mail,...more]=mails(address);assert.equal(more.length,0);assert.match(mail.subject,/^You were added to a meeting/);assert.match(mail.text,/Added by: Morgan Ellis/);
+      assert.ok(!mail.text.includes(created.confirmationToken),'The guest\'s own link stays with the guest');assert.match(mail.text,/\/booking\/with\/[A-Za-z0-9_-]{32}/);
+    }
+    assert.equal(await contacts(),0,'They are no contacts of the host');
+    const ownPage=address=>mails(address)[0].text.match(/\/booking\/with\/([A-Za-z0-9_-]{32})/)[1];
+    await guest.goto(origin.origin+guestOnly);
+    for(const address of [one,two,three])await expect(guest.getByText(address,{exact:true})).toBeVisible();
+    await guest.goto(origin.origin+'/booking/with/'+ownPage(one));await expect(guest.getByRole('heading',{name:'You are in this meeting'})).toBeVisible();
+    await expect(guest.getByRole('button',{name:'Cancel meeting'})).toHaveCount(0);
+    for(const action of ['cancel','reschedule','people'])assert.equal((await visitor.post('/api/public/bookings/'+ownPage(one)+'/'+action,{data:action==='people'?{people:[later]}:action==='cancel'?{}:{startUtc:at(3,12)}})).status(),404,'Their link changes nothing for others');
+
+    // A guest is already an attendee, even when adding people later through their receipt.
+    const guestMailCount=mails(guestAddress).length;
+    assert.equal((await visitor.post(path+'/people',{data:{people:[guestAddress.toUpperCase()]}})).status(),400);
+    assert.equal(mails(guestAddress).length,guestMailCount);
+    assert.equal((await db.query('SELECT email FROM booking_attendee WHERE booking_id=$1 AND email=$2',[created.id,guestAddress])).rowCount,0);
+    assert.equal((await visitor.post(path+'/people',{data:{people:[one.toUpperCase()]}})).status(),400);
+
+    // Moved: one more for each. Taken off, or gone by themselves: nothing more.
+    await data(await visitor.post(path+'/reschedule',{data:{startUtc:at(3,12)}}));
+    for(const address of [one,two,three])assert.equal(mails(address).length,2);
+    await data(await visitor.delete(path+'/people',{data:{email:two}}));
+    const threeLink=ownPage(three);await data(await visitor.delete('/api/public/brought/'+threeLink));
+    assert.equal((await visitor.delete('/api/public/brought/'+threeLink)).status(),404);
+    assert.equal((await visitor.post(path+'/people',{data:{people:[three]}})).status(),409,'Whoever left is not added again');
+    await data(await visitor.post(path+'/people',{data:{people:[later]}}));
+    assert.deepEqual([one,two,three,later].map(address=>mails(address).length),[2,2,2,1],'Only the new person hears of it');
+
+    // A reminder goes to the guest and to everybody who still comes.
+    const sent=[],send=SESv2Client.prototype.send,kept={NEANDER_EMAIL_FROM:process.env.NEANDER_EMAIL_FROM,AWS_SES_CONFIGURATION_SET:process.env.AWS_SES_CONFIGURATION_SET};
+    Object.assign(process.env,{NEANDER_EMAIL_FROM:'daymark@example.invalid',AWS_SES_CONFIGURATION_SET:'fixture-config'});
+    SESv2Client.prototype.send=async command=>{sent.push(command.input.Destination.ToAddresses[0]);return{MessageId:'fixture'}};
+    try{
+      const row=(await db.query('SELECT schedule_name FROM meeting_reminder WHERE booking_id=$1 AND minutes=60',[created.id])).rows[0];
+      const payload=JSON.parse(provider.state.schedules.get(row.schedule_name).Target.Input);
+      await handler(payload);assert.deepEqual(sent.sort(),[guestAddress,one,later].sort());
+      sent.length=0;await handler(payload);assert.deepEqual(sent,[]);
+    }finally{SESv2Client.prototype.send=send;for(const[key,value]of Object.entries(kept))if(value===undefined)delete process.env[key];else process.env[key]=value;}
+
+    // Not more than five at once, nor ten over the whole life of a meeting.
+    for(let index=0;index<6;index++){await data(await visitor.post(path+'/people',{data:{people:[email('cycle-'+index)]}}));await data(await visitor.delete(path+'/people',{data:{email:email('cycle-'+index)}}));}
+    assert.equal((await visitor.post(path+'/people',{data:{people:[email('cycle-6')]}})).status(),409);assert.equal(mails(email('cycle-6')).length,0);
+
+    await data(await visitor.post(path+'/cancel',{data:{}}));
+    assert.deepEqual([one,two,three,later].map(address=>mails(address).length),[3,2,2,2]);
+    assert.match(mails(one).at(-1).text,/^Booking cancelled/);assert.equal(mails(email('cycle-0')).length,1);
+    assert.equal((await visitor.post(path+'/people',{data:{people:[email('too-late')]}})).status(),409);
+
+    // Booked alone and without a code: the code comes first, once somebody is added.
+    const alone=await data(await postBooking({...input(longEvent.slug,at(3,11),'bring-alone')}),201),alonePath='/api/public/bookings/'+alone.confirmationToken+'/people',added=email('bring-after');
+    assert.deepEqual(await data(await visitor.post(alonePath,{data:{people:[added]}}),202),{verificationRequired:true});
+    assert.equal((await visitor.post(alonePath,{data:{people:[added],verificationCode:readCode(email('bring-alone'))==='000000'?'111111':'000000'}})).status(),422);assert.equal(mails(added).length,0);
+    await data(await visitor.post(alonePath,{data:{people:[added],verificationCode:readCode(email('bring-alone'))}}));assert.equal(mails(added).length,1);
+    await allow(false);assert.equal((await visitor.post(alonePath,{data:{people:[later]}})).status(),409);
+    await data(await visitor.post('/api/public/bookings/'+alone.confirmationToken+'/cancel',{data:{}}));assert.equal(mails(added).length,2);
+    // The whole suite runs inside one window of the host's code limit, so the codes of this check go again.
+    await db.query('DELETE FROM verification WHERE NOT (id=ANY($1))',[codesBefore]);
+  });
+
   await check('unknown-native-email-is-not-resent', async () => {
     const { verified } = await requestBookingProof(postBooking, input(defaultEvent.slug, at(2,9), 'unknown-mail'), readCode);
     assert.ok(verified);

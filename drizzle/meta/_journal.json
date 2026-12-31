@@ -183,6 +183,13 @@
       "when": 1798642314813,
       "tag": "0025_reminders",
       "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1798643260100,
+      "tag": "0026_guests_bring_others",
+      "breakpoints": true
     }
   ]
 }

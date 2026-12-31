@@ -15,7 +15,7 @@ export function reminderEmail(event, env = process.env) {
   if (origin.protocol !== "https:" && !(origin.protocol === "http:" && ["127.0.0.1", "localhost"].includes(origin.hostname))) throw new Error("Invalid application origin");
   const path = event?.path ?? "/booking/" + event?.token, person = event?.with ?? event?.hostName;
   if (!event || typeof event.title !== "string" || event.title.length > 200 || /[\r\n]/.test(event.title)
-    || !/^\/(?:booking\/[A-Za-z0-9_-]{32,64}|dashboard\/bookings\/[a-f0-9-]{36})$/.test(path) || !/^[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+$/.test(event.recipient)
+    || !/^\/(?:booking\/(?:with\/)?[A-Za-z0-9_-]{32,64}|dashboard\/bookings\/[a-f0-9-]{36})$/.test(path) || !/^[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+$/.test(event.recipient)
     || !Number.isFinite(Date.parse(event.startsAt)) || !optionalText(event.timezone, 100) || !optionalText(event.action, 100) || !optionalText(event.note, 200)
     || !optionalText(person, 200) || !optionalText(event.location, 2000)) throw new Error("Invalid booking reminder");
   if (!env.NEANDER_EMAIL_FROM || !env.AWS_SES_CONFIGURATION_SET) throw new Error("Managed email not ready");
@@ -48,12 +48,13 @@ export async function handler(event) {
   });
   if (claim.status === 404) return { skipped: true };
   if (claim.status !== (earlier ? 204 : 200)) throw new Error("Booking reminder could not be claimed");
-  const emails = earlier ? [earlier] : (await claim.json()).messages.map((message) => reminderEmail(message));
+  const emails = earlier ? [earlier] : (await claim.json()).messages;
 
   // The reminder is claimed now. A duplicate invocation must never retry an ambiguous SES outcome.
   const client = new SESv2Client({ maxAttempts: 1 });
   try {
-    const sent = await Promise.allSettled(emails.map((email) => client.send(new SendEmailCommand(email))));
+    // One that can't be written holds back nobody else's.
+    const sent = await Promise.allSettled(emails.map(async (email) => client.send(new SendEmailCommand(earlier ? email : reminderEmail(email)))));
     const messageIds = sent.flatMap(({ value }) => value?.MessageId ?? []);
     console.info(JSON.stringify({ bookingId, minutes, status: "ses-accepted", messageIds }));
     if (messageIds.length < emails.length) throw new Error(`${emails.length - messageIds.length} of ${emails.length} reminders were not accepted`);

@@ -56,7 +56,7 @@ export function colleagues(workspaceId: string, me: string) {
 export function teamEventTypes(workspaceId: string, me: string) {
   return getDb().select({
     id: eventType.id, name: eventType.name, description: eventType.description, durationMinutes: eventType.durationMinutes, slug: eventType.slug, active: eventType.active,
-    requireEmailCode: eventType.requireEmailCode, host: { id: user.id, name: user.name }, username: user.username,
+    requireEmailCode: eventType.requireEmailCode, bringsOthers: eventType.bringsOthers, host: { id: user.id, name: user.name }, username: user.username,
   }).from(eventType).innerJoin(user, eq(user.id, eventType.userId))
     .where(and(eq(eventType.team, true), isNull(eventType.deletedAt), eq(user.workspaceId, workspaceId), isNull(user.deactivatedAt), ne(user.id, me)))
     .orderBy(desc(eventType.active), asc(sql`lower(${user.name})`), asc(eventType.name), asc(eventType.id));

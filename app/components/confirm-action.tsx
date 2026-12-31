@@ -7,8 +7,8 @@ import { words } from "./send";
 import { ErrorField } from "./ui";
 
 /** Asks before something is taken away. It stays open while it runs and says so when it failed. */
-export function Confirm({ open, title, description, action, onConfirm, onClose }: {
-  open: boolean; title: string; description: string; action: string; onConfirm: () => Promise<unknown>; onClose: () => void;
+export function Confirm({ open, title, description, action, keep = "Keep it", onConfirm, onClose }: {
+  open: boolean; title: string; description: string; action: string; /** The button that changes nothing. */ keep?: string; onConfirm: () => Promise<unknown>; onClose: () => void;
 }) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
@@ -24,7 +24,7 @@ export function Confirm({ open, title, description, action, onConfirm, onClose }
       </AlertDialogHeader>
       {error && <ErrorField>{error}</ErrorField>}
       <AlertDialogFooter>
-        <AlertDialogCancel disabled={pending}>Keep it</AlertDialogCancel>
+        <AlertDialogCancel disabled={pending}>{keep}</AlertDialogCancel>
         <Button type="button" variant="destructive" disabled={pending} onClick={() => void run()}>{pending ? "One moment…" : action}</Button>
       </AlertDialogFooter>
     </AlertDialogContent>

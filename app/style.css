@@ -215,6 +215,12 @@
 [data-side-body] [data-facts] > div { grid-template-columns: minmax(0, 1fr); }
 
 /* One booking: the same in the drawer and on its own page. */
+[data-brought] [data-attendee] { justify-self: stretch; }
+[data-brought-list] { display: grid; gap: 8px; justify-items: start; }
+[data-brought-list] > h3 { font-size: 14px; font-weight: 500; }
+[data-brought-list] > ul { display: grid; width: 100%; margin: 0; padding: 0; list-style: none; }
+[data-brought-list] li { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 36px; }
+[data-brought-list] li > span { min-width: 0; overflow-wrap: anywhere; }
 [data-booking-detail] { display: grid; gap: 24px; }
 [data-booking-detail] > section { display: grid; gap: 12px; padding-top: 20px; border-top: 1px solid var(--edge); }
 [data-record-page] { max-width: 720px; padding: 24px; }

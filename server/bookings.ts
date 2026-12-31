@@ -7,7 +7,8 @@ import {
   snapshotBookingCalendar,
   type BookingCalendarSnapshot,
 } from "./google-calendar";
-import { deliverBookingEmails, queueBookingEmails } from "./booking-email";
+import { BroughtError, deleteBrought, insertBrought, notWithOthersMessage } from "./brought";
+import { bookingEmailConfigured, deliverBookingEmails, queueBookingEmails } from "./booking-email";
 import {
   bookingVerificationResponse,
   consumeBookingRecipient,
@@ -232,6 +233,8 @@ type NewBooking = {
   durationMinutes?: number;
   pollId?: string;
   attendees?: Attendee[];
+  /** Emails of the people the guest brings. */
+  brought?: string[];
   /** A place for this meeting alone. */
   location?: string;
 };
@@ -253,9 +256,12 @@ export async function createPublicBooking(
   const email = normalizeEmail(input.inviteeEmail);
   if (email === null) throw new Error(invalidBookingDetailsMessage);
   // The host chooses per event type. A one-off link was sent to somebody and has no event type.
-  const [event] = input.eventTypeId ? await getDb().select({ requireEmailCode: eventType.requireEmailCode }).from(eventType).where(eq(eventType.id, input.eventTypeId)) : [];
+  const [event] = input.eventTypeId ? await getDb().select({ bringsOthers: eventType.bringsOthers, requireEmailCode: eventType.requireEmailCode }).from(eventType).where(eq(eventType.id, input.eventTypeId)) : [];
+  // Whoever writes to others through this form first shows that their own address is real.
+  const withOthers = !!input.brought?.length;
+  if (withOthers && (!event?.bringsOthers || !bookingEmailConfigured())) throw new BroughtError(notWithOthersMessage);
   let proof: BookingRecipientProof | undefined;
-  if (event?.requireEmailCode) {
+  if (event?.requireEmailCode || withOthers) {
     const recipient = await prepareBookingRecipient(input.hostId, email, verificationCode, resendCode);
     if (recipient.kind !== "verified") return bookingVerificationResponse(recipient);
     proof = recipient.proof;
@@ -301,6 +307,7 @@ async function writeBooking(input: NewBooking, publicChecks?: { proof?: BookingR
       let resolvedEventTypeId = input.eventTypeId ?? null;
     let meetingDuration: number;
     let chosenReminders = usualReminders;
+    let broughtAllowed = false;
       let link: typeof bookingLink.$inferSelect | null = null;
       if (input.bookingLinkId) {
         const [lockedLink] = await transaction
@@ -323,6 +330,7 @@ async function writeBooking(input: NewBooking, publicChecks?: { proof?: BookingR
           if (lockedEvent.requireEmailCode && !publicChecks?.proof) return { kind: "code-needed" as const };
           meetingDuration = lockedEvent.durationMinutes;
           chosenReminders = lockedEvent.reminders;
+          broughtAllowed = lockedEvent.bringsOthers;
         } else {
           if (!lockedLink.durationMinutes || !lockedLink.proposedStarts) throw new BookingLinkUnavailableError();
           if (!lockedLink.proposedStarts.some((start) => start.getTime() === input.startUtc.getTime())) {
@@ -337,9 +345,10 @@ async function writeBooking(input: NewBooking, publicChecks?: { proof?: BookingR
         if (!lockedEvent.active && !input.pollId) throw new StaleBookingDetailsError();
         if (publicChecks && lockedEvent.requireEmailCode && !publicChecks.proof) return { kind: "code-needed" as const };
         meetingDuration = input.durationMinutes ?? lockedEvent.durationMinutes;
-        if (!input.pollId) chosenReminders = lockedEvent.reminders;
+        if (!input.pollId) { chosenReminders = lockedEvent.reminders; broughtAllowed = lockedEvent.bringsOthers; }
       }
 
+    if (input.brought?.length && (!broughtAllowed || !publicChecks?.proof)) throw new BroughtError(notWithOthersMessage);
     const endUtc = new Date(input.startUtc.getTime() + meetingDuration * 60_000);
     if (endUtc.getTime() !== input.endUtc.getTime()) throw new StaleBookingDetailsError();
 
@@ -508,6 +517,8 @@ async function writeBooking(input: NewBooking, publicChecks?: { proof?: BookingR
       }
     }
 
+    await insertBrought(transaction, id, input.brought ?? []);
+
     if (input.pollId) {
       await transaction
         .update(poll)
@@ -565,7 +576,7 @@ async function lockEventForBooking(
   eventTypeId: string,
 ) {
   const [event] = await transaction
-    .select({ id: eventType.id, userId: eventType.userId, active: eventType.active, durationMinutes: eventType.durationMinutes, requireEmailCode: eventType.requireEmailCode, reminders: eventType.reminders })
+    .select({ id: eventType.id, userId: eventType.userId, active: eventType.active, durationMinutes: eventType.durationMinutes, requireEmailCode: eventType.requireEmailCode, bringsOthers: eventType.bringsOthers, reminders: eventType.reminders })
     .from(eventType)
     .where(and(eq(eventType.id, eventTypeId), eq(eventType.userId, hostId)))
     .for("update");
@@ -723,4 +734,48 @@ export function rescheduleBookingAsHost(input: { hostId: string; bookingId: stri
 
 export function rescheduleBookingByConfirmationToken(input: { confirmationToken: string; startUtc: Date }) {
   return rescheduleBooking({ kind: "invitee", confirmationToken: input.confirmationToken }, input.startUtc);
+}
+
+/** Later, on the guest's own page. Everybody else keeps what they know, so only the new people get an email. */
+export async function bringOthers({ confirmationToken, emails, verificationCode, resendCode = false }: { confirmationToken: string; emails: string[]; verificationCode?: unknown; resendCode?: boolean }): Promise<Response> {
+  const [record] = await getDb().select({ hostId: booking.hostId, email: booking.inviteeEmail, unproven: booking.limitNotifications, status: booking.status, start: booking.startUtc, allowed: eventType.bringsOthers, pollId: booking.pollId })
+    .from(booking).leftJoin(eventType, eq(booking.eventTypeId, eventType.id)).where(eq(booking.confirmationToken, confirmationToken));
+  if (!record) throw new BookingNotFoundError();
+  if (record.status !== "active" || record.start.getTime() <= Date.now()) throw new BookingNotAvailableError();
+  if (!record.allowed || record.pollId || !bookingEmailConfigured()) throw new BroughtError("You can’t bring others to this meeting.", 409);
+  let proof: BookingRecipientProof | undefined;
+  if (record.unproven) {
+    const recipient = await prepareBookingRecipient(record.hostId, record.email, verificationCode, resendCode);
+    if (recipient.kind !== "verified") return bookingVerificationResponse(recipient);
+    proof = recipient.proof;
+  }
+  const deliveryIds = await getDb().transaction(async (transaction) => {
+    const existing = await getLockedBooking(transaction, { kind: "invitee", confirmationToken });
+    if (existing.status !== "active" || existing.startUtc.getTime() <= Date.now()) throw new BookingNotAvailableError();
+    if (existing.limitNotifications) {
+      if (!proof || !await consumeBookingRecipient(transaction, proof)) return null;
+      await transaction.update(booking).set({ limitNotifications: false }).where(eq(booking.id, existing.id));
+    }
+    await insertBrought(transaction, existing.id, emails);
+    return queueBookingEmails(transaction, existing.id, "confirmed", [], emails);
+  });
+  if (!deliveryIds) return bookingVerificationResponse({ kind: "invalid" });
+  await deliverBookingEmails(deliveryIds);
+  return Response.json({ ok: true });
+}
+
+/** The guest takes somebody off. That person gets nothing more. */
+export async function removeBrought(confirmationToken: string, email: string) {
+  await getDb().transaction(async (transaction) => {
+    const existing = await getLockedBooking(transaction, { kind: "invitee", confirmationToken });
+    if (existing.status !== "active" || existing.startUtc.getTime() <= Date.now()) throw new BookingNotAvailableError();
+    await deleteBrought(transaction, existing.id, { email });
+  });
+}
+
+/** Somebody the guest brought takes themselves off. */
+export async function leaveAsBrought(token: string) {
+  const [record] = await getDb().select({ confirmationToken: booking.confirmationToken }).from(bookingAttendee).innerJoin(booking, eq(booking.id, bookingAttendee.bookingId)).where(eq(bookingAttendee.token, token));
+  if (!record) return false;
+  return getDb().transaction(async (transaction) => deleteBrought(transaction, (await getLockedBooking(transaction, { kind: "invitee", ...record })).id, { token }));
 }

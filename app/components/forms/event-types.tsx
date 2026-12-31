@@ -17,12 +17,12 @@ import { RowMenu } from "../row-menu";
 import { send, words } from "../send";
 import { Button, EmptyState, Input, Status, TextArea } from "../ui";
 
-export type EventRecord = { id: string; name: string; description: string | null; durationMinutes: number; location: string | null; slug: string; active: boolean; requireEmailCode: boolean; team: boolean; isDefault: boolean; updatedAt: string; /** Booked and still to come. */ meetings: number };
+export type EventRecord = { id: string; name: string; description: string | null; durationMinutes: number; location: string | null; slug: string; active: boolean; requireEmailCode: boolean; bringsOthers: boolean; team: boolean; isDefault: boolean; updatedAt: string; /** Booked and still to come. */ meetings: number };
 /** What a colleague shows to the team. */
-export type TeamEvent = { id: string; name: string; description: string | null; durationMinutes: number; slug: string; active: boolean; requireEmailCode: boolean; username: string | null; host: { id: string; name: string } };
+export type TeamEvent = { id: string; name: string; description: string | null; durationMinutes: number; slug: string; active: boolean; requireEmailCode: boolean; bringsOthers: boolean; username: string | null; host: { id: string; name: string } };
 
 const ending = (name: string) => name.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60).replace(/-+$/, "");
-const fields = ({ name, description, durationMinutes, location, slug, active, requireEmailCode, team }: EventRecord) => ({ name, description, durationMinutes, location, slug, active, requireEmailCode, team });
+const fields = ({ name, description, durationMinutes, location, slug, active, requireEmailCode, bringsOthers, team }: EventRecord) => ({ name, description, durationMinutes, location, slug, active, requireEmailCode, bringsOthers, team });
 
 export function EventTypes({ events, username, origin, canSendEmail, team, together }: { canSendEmail: boolean; team: TeamEvent[]; /** Whether anybody else is in the workspace. */ together: boolean; events: EventRecord[]; username: string | null; origin: string }) {
   const router = useRouter(), params = useSearchParams(), wanted = params.get("page"), copied = params.get("copy"), showsTeam = together && params.get("view") === "team";
@@ -117,8 +117,8 @@ function freeEnding(wanted: string, taken: string[]) {
   return slug;
 }
 
-type EventDraft = { name: string; description: string; duration: string; location: string; slug: string; active: boolean; requireEmailCode: boolean; team: boolean };
-const draftOf = (event: EventRecord): EventDraft => ({ name: event.name, description: event.description ?? "", duration: String(event.durationMinutes), location: event.location ?? "", slug: event.slug, active: event.active, requireEmailCode: event.requireEmailCode, team: event.team });
+type EventDraft = { name: string; description: string; duration: string; location: string; slug: string; active: boolean; requireEmailCode: boolean; bringsOthers: boolean; team: boolean };
+const draftOf = (event: EventRecord): EventDraft => ({ name: event.name, description: event.description ?? "", duration: String(event.durationMinutes), location: event.location ?? "", slug: event.slug, active: event.active, requireEmailCode: event.requireEmailCode, bringsOthers: event.bringsOthers, team: event.team });
 const sent = ({ duration, ...draft }: EventDraft) => ({ ...draft, durationMinutes: Number(duration) });
 
 function EventFields({ event, form, set, name, slug, slugError, hint, together, address, canSendEmail, asked }: {
@@ -139,14 +139,17 @@ function EventFields({ event, form, set, name, slug, slugError, hint, together, 
     <label data-switch="" htmlFor="event-code"><span>Ask for an email code<small>{canSendEmail ? "Guests confirm their address with six digits before the meeting is booked."
       : form.requireEmailCode ? "This app can’t send emails, so guests can’t book this right now. Turn it off to let them book." : "This app can’t send emails yet, so there is no code to ask for."}</small></span>
       <Switch id="event-code" disabled={!canSendEmail && !form.requireEmailCode && !asked} checked={form.requireEmailCode} onCheckedChange={requireEmailCode => set({ requireEmailCode })} /></label>
+    <label data-switch="" htmlFor="event-others"><span>Guests can bring others<small>{canSendEmail ? "Up to five people, who get the emails about the meeting too. The guest confirms their own address with a code first."
+      : "This app can’t send emails yet, so guests can’t bring others for now."}</small></span>
+      <Switch id="event-others" disabled={!canSendEmail} checked={form.bringsOthers && canSendEmail} onCheckedChange={bringsOthers => set({ bringsOthers })} /></label>
   </>;
 }
 
-function NewEvent({ source, from, copyOf, together, done: created, taken, address, canSendEmail, close }: { canSendEmail: boolean; /** What it is a copy of. */ source?: Pick<EventRecord, "name" | "description" | "durationMinutes" | "location" | "active" | "requireEmailCode" | "team">; /** The colleague whose event type is copied. */ from?: string; copyOf?: string; together: boolean; /** Where to go once it is saved. */ done: () => void; taken: string[]; address: string; close: () => void }) {
+function NewEvent({ source, from, copyOf, together, done: created, taken, address, canSendEmail, close }: { canSendEmail: boolean; /** What it is a copy of. */ source?: Pick<EventRecord, "name" | "description" | "durationMinutes" | "location" | "active" | "requireEmailCode" | "bringsOthers" | "team">; /** The colleague whose event type is copied. */ from?: string; copyOf?: string; together: boolean; /** Where to go once it is saved. */ done: () => void; taken: string[]; address: string; close: () => void }) {
   const router = useRouter();
   const [start] = useState((): EventDraft => {
     const name = from ? source!.name : source ? `Copy of ${source.name}`.slice(0, 80).trim() : "";
-    return { name, description: source?.description ?? "", duration: String(source?.durationMinutes ?? 30), location: source?.location ?? "", slug: freeEnding(ending(name), taken), active: from ? true : source?.active ?? true, requireEmailCode: (source?.requireEmailCode ?? false) && (!from || canSendEmail), team: false };
+    return { name, description: source?.description ?? "", duration: String(source?.durationMinutes ?? 30), location: source?.location ?? "", slug: freeEnding(ending(name), taken), active: from ? true : source?.active ?? true, requireEmailCode: (source?.requireEmailCode ?? false) && (!from || canSendEmail), bringsOthers: (source?.bringsOthers ?? false) && canSendEmail, team: false };
   });
   const [form, setForm] = useState(start), [ownSlug, setOwnSlug] = useState(false), [done, setDone] = useState(false);
   const set = (change: Partial<EventDraft>) => { save.clear(); setForm(now => ({ ...now, ...change })); };

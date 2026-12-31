@@ -26,7 +26,7 @@ export default async function PublicEventPage({ params }: { params: Promise<{ us
   const { event, host } = result;
   const [questions, { rules }] = await Promise.all([getQuestions(event.id), getSchedule(host.id, event.id)]);
   return <PublicBooking host={{ name: host.name, username: host.username ?? publicUsername, ...publicPictures(host) }} meeting={event} username={publicUsername} eventSlug={publicEventSlug}
-    questions={questions} horizonDays={rules.bookingHorizonDays} requiresCode={event.requireEmailCode} canSendEmail={bookingEmailConfigured()} />;
+    questions={questions} horizonDays={rules.bookingHorizonDays} requiresCode={event.requireEmailCode} bringsOthers={event.bringsOthers} canSendEmail={bookingEmailConfigured()} />;
 }
 
 export const metadata = { title: "Schedule a meeting" };

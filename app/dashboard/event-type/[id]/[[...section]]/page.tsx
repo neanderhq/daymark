@@ -38,7 +38,7 @@ export default async function EventTypePage({ params }: { params: Promise<{ id: 
     <WorkspaceHeader user={host} record={event.name} />
     <EventFrame id={id} name={event.name} active={event.active} section={open} link={event.active && host.username ? `${origin.origin}/${host.username}/${event.slug}` : ""}>
       {open === "details" && <EventDetails address={`${origin.host}/${host.username ?? "your-name"}`} canSendEmail={bookingEmailConfigured()} together={(await colleagues(host.workspace.id, host.id)).length > 0}
-        event={{ id, name: event.name, description: event.description, durationMinutes: event.durationMinutes, location: event.location, slug: event.slug, active: event.active, requireEmailCode: event.requireEmailCode, team: event.team, isDefault: event.isDefault, updatedAt: savedAt, meetings: 0 }} />}
+        event={{ id, name: event.name, description: event.description, durationMinutes: event.durationMinutes, location: event.location, slug: event.slug, active: event.active, requireEmailCode: event.requireEmailCode, bringsOthers: event.bringsOthers, team: event.team, isDefault: event.isDefault, updatedAt: savedAt, meetings: 0 }} />}
       {open === "hours" && <EventHours id={id} savedAt={savedAt} chosen={event.hoursSetId} usual={await usualHours()} sets={(await hoursSets(host.id)).map(({ id, name, ranges }) => ({ id, name, ranges }))} />}
       {open === "limits" && <EventLimits id={id} savedAt={savedAt} saved={event.limits} usual={await getAvailabilityRules(host.id)} />}
       {open === "questions" && <EventQuestions id={id} savedAt={savedAt} saved={event.questions} others={events.filter(other => other.id !== id && other.questions.length).map(({ id, name, questions }) => ({ id, name, questions }))} />}
