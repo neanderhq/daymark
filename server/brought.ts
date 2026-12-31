@@ -30,7 +30,9 @@ export function readBrought(value: unknown, guest: string): string[] {
 /** Under the lock of the booking. They are no contacts of the host: they only get the emails about this meeting. */
 export async function insertBrought(transaction: DbTransaction, bookingId: string, emails: string[]) {
   if (!emails.length) return;
-  const [meeting] = await transaction.select({ timezone: booking.inviteeTimezone, ever: booking.broughtEver, left: booking.broughtLeft }).from(booking).where(eq(booking.id, bookingId));
+  const [meeting] = await transaction.select({ guest: booking.inviteeEmail, timezone: booking.inviteeTimezone, ever: booking.broughtEver, left: booking.broughtLeft }).from(booking).where(eq(booking.id, bookingId));
+  // The guest cannot be brought a second time, including from the receipt page.
+  readBrought(emails, meeting.guest);
   const [now] = await transaction.select({
     brought: count(bookingAttendee.token), last: max(bookingAttendee.position), again: sql<string | null>`min(${bookingAttendee.email}) filter (where ${inArray(bookingAttendee.email, emails)})`,
   }).from(bookingAttendee).where(eq(bookingAttendee.bookingId, bookingId));

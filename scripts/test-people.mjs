@@ -84,6 +84,14 @@ export async function peopleJourney({ origin, database, databaseUrl, auth, provi
     // The last admin stays one.
     assert.equal((await admin.patch(`/api/people/${maraId}`, { data: { role: 'member' } })).status(), 409);
     assert.equal((await admin.delete(`/api/people/${maraId}`, { data: { to: samId, meetings: 'hand' } })).status(), 409);
+    assert.equal((await admin.patch(`/api/people/${maraId}`, { data: { active: true } })).status(), 409, 'Reactivating a sole active admin cannot demote them');
+    assert.equal((await database.query('SELECT role FROM "user" WHERE id=$1', [maraId])).rows[0].role, 'admin');
+    await data(await admin.patch(`/api/people/${samId}`, { data: { role: 'admin' } }));
+    assert.equal((await admin.patch(`/api/people/${samId}`, { data: { active: true } })).status(), 409, 'Reactivating another active admin cannot change their role');
+    assert.equal((await database.query('SELECT role FROM "user" WHERE id=$1', [samId])).rows[0].role, 'admin');
+    await data(await admin.patch(`/api/people/${samId}`, { data: { role: 'member' } }));
+    assert.equal((await stranger.patch(`/api/people/${maraId}`, { data: { active: true } })).status(), 404);
+    assert.equal((await sam.patch(`/api/people/${maraId}`, { data: { active: true } })).status(), 403);
 
     // Sam takes bookings. One clashes with a meeting that Ada has.
     const always = { ranges: [0, 1, 2, 3, 4, 5, 6].map(weekday => ({ weekday, startMinute: 0, endMinute: 1439 })) };
@@ -181,6 +189,8 @@ export async function peopleJourney({ origin, database, databaseUrl, auth, provi
 
     // Back in, Sam starts empty and can't take the shared address again. Then Ada leaves and the meetings are cancelled.
     await data(await admin.patch(`/api/people/${samId}`, { data: { active: true } }));
+    assert.deepEqual((await database.query('SELECT role, deactivated_at FROM "user" WHERE id=$1', [samId])).rows[0], { role: 'member', deactivated_at: null });
+    assert.equal((await admin.patch(`/api/people/${samId}`, { data: { active: true } })).status(), 409);
     const again = await visitor();
     await nativeLogin(again, origin, { name: 'Sam Okoye', email: 'sam' + at, password });
     assert.match(await (await again.get('/dashboard/bookings/' + secret)).text(), /Booking not found/);
@@ -201,6 +211,8 @@ export async function peopleJourney({ origin, database, databaseUrl, auth, provi
     const invited2 = async (by, email, role) => (await data(await by.post('/api/people/invitations', { data: { emails: [email], role } }), 201)).invited[0].link;
     const { context: pia } = await join('Pia Sund', 'pia' + at, tokenIn(await invited2(stranger, 'pia' + at, 'member')));
     const piaId = await personId('pia' + at);
+    const { context: nora } = await join('Nora Vale', 'nora' + at, tokenIn(await invited2(stranger, 'nora' + at, 'member')));
+    const noraId = await personId('nora' + at);
     await data(await share(stranger, piaId, 'manage'));
     const here = tokenIn(await invited2(admin, 'olga' + at, 'member')), accept = (context, token) => context.post('/api/invitations/accept', { data: { token } });
     assert.deepEqual(await opened(here), { state: 'open', email: 'olga' + at, workspace: 'My workspace', account: true, signedIn: false });
@@ -220,10 +232,35 @@ export async function peopleJourney({ origin, database, databaseUrl, auth, provi
     assert.doesNotMatch(await teamPage(admin), /Olga talks/, 'Nothing is shown to the new team');
     for (const path of ['/dashboard/bookings?of=' + olgaId, '/dashboard/bookings']) for (const outsider of [admin, pia]) assert.doesNotMatch(await (await outsider.get(path)).text(), /guesto@/, path);
     assert.equal((await database.query('SELECT 1 FROM booking_share WHERE owner_id=$1 OR viewer_id=$1', [olgaId])).rowCount, 0);
+    // Moving via a copied link does not confirm an unconfirmed native account.
+    await data(await accept(nora, tokenIn(await invited2(admin, 'nora' + at, 'member'))));
+    assert.deepEqual((await database.query('SELECT role,email_verified,email_unconfirmed FROM "user" WHERE id=$1', [noraId])).rows[0], { role: 'member', email_verified: false, email_unconfirmed: true });
+    assert.equal((await auth.getUser(noraId)).emailVerified, false);
+    await nativeLogin(await visitor(), origin, { name: 'Nora Vale', email: 'nora' + at, password });
     // Pia is the last one there, so the empty workspace goes when she comes too.
-    await data(await accept(pia, tokenIn(await invited2(admin, 'pia' + at, 'admin'))));
+    await invited2(admin, 'pia' + at, 'admin');
+    assert.equal((await auth.getUser(piaId)).emailVerified, false, 'Copied-link account has not proved the mailbox yet');
+    const emailedMove = mailed('pia' + at);
+    assert.equal((await data(await accept(stranger, emailedMove), 409)).code, 'OTHER_EMAIL');
+    assert.equal((await auth.getUser(piaId)).emailVerified, false, 'A different account may not verify this mailbox');
+    // Even if the native provider confirms the mailbox and the DB commit fails,
+    // the invitation remains usable and the next attempt can finish the move.
+    await database.query("CREATE FUNCTION fixture_fail_invitation_update() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'Fictional invitation write failure'; END; $$");
+    await database.query('CREATE TRIGGER fixture_fail_invitation_update BEFORE UPDATE ON invitation FOR EACH ROW EXECUTE FUNCTION fixture_fail_invitation_update()');
+    try {
+      assert.equal((await accept(pia, emailedMove)).status(), 500);
+      assert.equal((await auth.getUser(piaId)).emailVerified, true);
+      assert.equal((await opened(emailedMove)).state, 'open');
+      assert.deepEqual((await database.query('SELECT workspace_id,role,email_unconfirmed FROM "user" WHERE id=$1', [piaId])).rows[0], { workspace_id: oldHome, role: 'admin', email_unconfirmed: true });
+    } finally {
+      await database.query('DROP TRIGGER fixture_fail_invitation_update ON invitation');
+      await database.query('DROP FUNCTION fixture_fail_invitation_update()');
+    }
+    await data(await accept(pia, emailedMove));
     assert.equal((await database.query('SELECT 1 FROM workspace WHERE id=$1', [oldHome])).rowCount, 0);
-    assert.equal((await database.query('SELECT role FROM "user" WHERE id=$1', [piaId])).rows[0].role, 'admin');
+    assert.deepEqual((await database.query('SELECT role,email_verified,email_unconfirmed FROM "user" WHERE id=$1', [piaId])).rows[0], { role: 'admin', email_verified: true, email_unconfirmed: false });
+    await nativeLogin(await visitor(), origin, { name: 'Pia Sund', email: 'pia' + at, password });
+    assert.equal((await auth.getUser(piaId)).emailVerified, true, 'The emailed invitation also confirms the provider identity');
     // Somebody who was deactivated elsewhere can't sign in to say yes, so the invitation says so at once.
     await database.query('INSERT INTO workspace (id,name) VALUES ($1,$2)', ['elsewhere', 'Elsewhere']);
     await database.query('UPDATE "user" SET workspace_id=$2, deactivated_at=now() WHERE id=$1', [samId, 'elsewhere']);
