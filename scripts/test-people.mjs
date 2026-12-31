@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { request } from '@playwright/test';
 import { nativeLogin } from './test-native-auth.mjs';
 
-/** Invitations, privacy between colleagues, the last admin, and handing work over when somebody leaves. */
+/** Invitations, privacy between colleagues, sharing, the last admin, handing work over, and moving here with an account. */
 export async function peopleJourney({ origin, database, databaseUrl, auth, provider }) {
   const contexts = [];
   const visitor = async () => {
@@ -33,7 +33,6 @@ export async function peopleJourney({ origin, database, databaseUrl, auth, provi
 
     // Inviting
     assert.equal((await data(await admin.post('/api/people/invitations', { data: { emails: ['no-address'], role: 'member' } }), 400)).field, 'emails');
-    assert.equal((await data(await admin.post('/api/people/invitations', { data: { emails: ['olga' + at], role: 'member' } }), 400)).field, 'emails', 'An address with an account can’t be invited yet');
     const { invited } = await data(await admin.post('/api/people/invitations', { data: { emails: ['sam' + at, 'ada' + at, 'late' + at], role: 'member' } }), 201);
     assert.ok(invited.every(({ sent: arrived }) => arrived));
     const mailed = email => tokenIn(sent(email, '').at(-1).text.match(/https?:\/\/\S+\/invite#token=\S+/)[0]);
@@ -114,6 +113,56 @@ export async function peopleJourney({ origin, database, databaseUrl, auth, provi
     for (const path of ['/dashboard', '/dashboard/bookings', '/dashboard/contacts', '/dashboard/bookings?q=Guesta', '/api/contacts']) assert.doesNotMatch(await (await admin.get(path)).text(), /guesta@/i, path);
     assert.equal((await admin.post(`/api/bookings/${secret}/cancel`, { data: { reason: 'Not mine' } })).status(), 404);
 
+    // Showing an event type to the team says nothing about who booked it.
+    const teamPage = context => context.get('/dashboard/event-type?view=team').then(response => response.text());
+    assert.doesNotMatch(await teamPage(ada), /sam-okoye/);
+    const shown = (await database.query('SELECT id FROM event_type WHERE user_id=$1 AND slug=$2', [samId, 'intro'])).rows[0].id;
+    await data(await sam.patch('/api/event-type', { data: { ...page, team: true, id: shown } }));
+    await data(await sam.patch('/api/event-type', { data: { ...page, id: shown } }));
+    for (const colleague of [ada, admin]) {
+      const text = await teamPage(colleague);
+      assert.match(text, /sam-okoye/, 'An older window that doesn’t know the switch leaves it alone');
+      assert.doesNotMatch(text, /guest[ab]@|Guest[ab]/);
+    }
+    assert.doesNotMatch(await teamPage(stranger), /sam-okoye/);
+    assert.equal((await ada.patch('/api/event-type', { data: { ...page, name: 'Taken over', id: shown } })).status(), 404);
+
+    // Sharing bookings: only the owner decides, for one colleague at a time.
+    const share = (context, to, level) => context.put('/api/sharing', { data: { to, level } });
+    assert.equal((await share(anonymous, adaId, 'read')).status(), 401);
+    for (const [to, level, status] of [[olgaId, 'read', 404], [samId, 'read', 404], ['nobody', 'read', 404], [adaId, 'own', 400], [adaId, undefined, 400]]) {
+      assert.equal((await share(sam, to, level)).status(), status, `share with ${to} ${level}`);
+    }
+    const list = '/dashboard/bookings?of=' + samId, change = (context, action, body) => context.post(`/api/bookings/${secret}/${action}`, { data: body });
+    assert.doesNotMatch(await (await ada.get(list)).text(), /guesta@/);
+    const timesFor = context => context.get('/api/public/availability', { params: { username: 'sam-okoye', eventSlug: 'intro', date: day, tz: 'UTC', rescheduleBookingId: secret } });
+    await data(await share(sam, adaId, 'read'));
+    for (const context of [ada, admin, stranger, anonymous]) assert.equal((await timesFor(context)).status(), 404, 'Times for moving are only for who may move it');
+    await waitFor(1, 'ada' + at, 'Sam Okoye shared their bookings with you');
+    for (const path of [list, list + '&q=Guesta', '/dashboard/bookings/' + secret]) assert.match(await (await ada.get(path)).text(), /guesta@/, path);
+    for (const path of ['/dashboard/bookings', '/dashboard', '/dashboard/contacts', '/api/contacts']) assert.doesNotMatch(await (await ada.get(path)).text(), /guesta@/, `${path} stays Ada’s own`);
+    for (const [action, body] of [['cancel', { reason: 'No' }], ['place', { location: 'Elsewhere' }], ['reschedule', { startUtc: start('10') }]]) {
+      assert.equal((await change(ada, action, body)).status(), 403, `${action} with “can see”`);
+      assert.equal((await change(admin, action, body)).status(), 404, `${action} as an admin without a share`);
+      assert.equal((await change(stranger, action, body)).status(), 404, `${action} from another workspace`);
+    }
+    for (const outsider of [admin, stranger]) for (const path of [list, '/dashboard/bookings/' + secret]) assert.doesNotMatch(await (await outsider.get(path)).text(), /guesta@/, path);
+    await data(await share(sam, adaId, 'manage'));
+    assert.ok((await data(await timesFor(ada))).slots.includes(start('10')));
+    await data(await change(ada, 'place', { location: 'Room 4' }));
+    await data(await change(ada, 'reschedule', { startUtc: start('10') }));
+    await data(await change(ada, 'reschedule', { startUtc: start('09') }));
+    assert.equal(sent('ada' + at, 'Sam Okoye shared their bookings with you').length, 1, 'A changed share sends no second email');
+    // A share that outlived its workspace opens nothing.
+    await database.query('INSERT INTO booking_share (owner_id, viewer_id, level) VALUES ($1,$2,$3)', [samId, olgaId, 'manage']);
+    assert.doesNotMatch(await (await stranger.get(list)).text(), /guesta@/);
+    assert.equal((await change(stranger, 'cancel', { reason: 'No' })).status(), 404);
+    await database.query('DELETE FROM booking_share WHERE viewer_id=$1', [olgaId]);
+    await data(await sam.delete('/api/sharing', { data: { to: adaId } }));
+    assert.doesNotMatch(await (await ada.get('/dashboard/bookings/' + secret)).text(), /guesta@/, 'It ends at once');
+    assert.equal((await change(ada, 'cancel', { reason: 'No' })).status(), 404);
+    await data(await share(sam, maraId, 'read')); await data(await share(ada, samId, 'read'));
+
     // Leaving
     const work = await data(await admin.get(`/api/people/${samId}/leaving?to=${adaId}`));
     assert.deepEqual([work.pages, work.meetings, work.polls, work.clashes.length, work.hours], [1, 2, 0, 1, true]);
@@ -121,6 +170,7 @@ export async function peopleJourney({ origin, database, databaseUrl, auth, provi
     assert.equal((await admin.delete(`/api/people/${samId}`, { data: { to: samId, meetings: 'hand' } })).status(), 400);
     assert.deepEqual(await data(await admin.delete(`/api/people/${samId}`, { data: { to: adaId, meetings: 'hand' } })), { pages: 1, meetings: 2 });
     assert.equal((await sam.get('/api/me')).status(), 401, 'The access ends at once');
+    assert.equal((await database.query('SELECT 1 FROM booking_share WHERE owner_id=$1 OR viewer_id=$1', [samId])).rowCount, 0);
     const back = await nativeLogin(await visitor(), origin, { name: 'Sam Okoye', email: 'sam' + at, password, expectedStatus: 403 });
     assert.equal(back.code, 'DEACTIVATED');
     for (const guest of ['guesta' + at, 'guestb' + at]) await waitFor(1, guest, 'Your meeting is now with Ada Quill');
@@ -151,6 +201,70 @@ export async function peopleJourney({ origin, database, databaseUrl, auth, provi
       assert.equal((await anonymous.get(`/api/public/availability?username=sam-okoye&eventSlug=intro&date=${day}&tz=UTC`)).status(), 200);
     }
     assert.match(await (await anonymous.get('/sam-okoye/intro')).text(), /Mara Lindt/, 'A page handed over twice still opens');
+
+    // Olga runs another workspace with Pia, and moves here with everything.
+    await data(await stranger.put('/api/availability', { data: always }));
+    const olgaUrl = (await database.query('SELECT username FROM "user" WHERE id=$1', [olgaId])).rows[0].username;
+    await data(await stranger.patch('/api/event-type', { data: { ...page, name: 'Olga talks', slug: 'talk', team: true } }));
+    await data(await anonymous.post('/api/public/bookings', { data: { username: olgaUrl, eventSlug: 'talk', startUtc: start('09'), timezone: 'UTC', name: 'Guesto', email: 'guesto' + at, answers: [] } }), 201);
+    const oldHome = (await database.query('SELECT workspace_id FROM "user" WHERE id=$1', [olgaId])).rows[0].workspace_id;
+    const invited2 = async (by, email, role) => (await data(await by.post('/api/people/invitations', { data: { emails: [email], role } }), 201)).invited[0].link;
+    const { context: pia } = await join('Pia Sund', 'pia' + at, tokenIn(await invited2(stranger, 'pia' + at, 'member')));
+    const piaId = await personId('pia' + at);
+    const { context: nora } = await join('Nora Vale', 'nora' + at, tokenIn(await invited2(stranger, 'nora' + at, 'member')));
+    const noraId = await personId('nora' + at);
+    await data(await share(stranger, piaId, 'manage'));
+    const here = tokenIn(await invited2(admin, 'olga' + at, 'member')), accept = (context, token) => context.post('/api/invitations/accept', { data: { token } });
+    assert.deepEqual(await opened(here), { state: 'open', email: 'olga' + at, workspace: 'My workspace', account: true, signedIn: false });
+    assert.equal((await data(await stranger.post('/api/invitations', { data: { token: here } }))).signedIn, true);
+    assert.equal((await anonymous.put('/api/invitations', { data: { token: here, password } })).status(), 403, 'An invitation never changes the password of an account');
+    assert.equal((await accept(anonymous, here)).status(), 401);
+    assert.equal((await data(await accept(pia, here), 409)).code, 'OTHER_EMAIL');
+    assert.equal((await data(await accept(stranger, here), 409)).code, 'LAST_ADMIN');
+    assert.equal((await database.query('SELECT workspace_id FROM "user" WHERE id=$1', [olgaId])).rows[0].workspace_id, oldHome, 'A refusal changes nothing');
+    await data(await stranger.patch(`/api/people/${piaId}`, { data: { role: 'admin' } }));
+    await data(await accept(stranger, here));
+    assert.equal((await data(await accept(stranger, here), 409)).code, 'INVITATION_ENDED');
+    const [moved] = (await database.query('SELECT workspace_id = (SELECT workspace_id FROM "user" WHERE id=$2) AS here, role FROM "user" WHERE id=$1', [olgaId, maraId])).rows;
+    assert.deepEqual(moved, { here: true, role: 'member' });
+    assert.match(await (await stranger.get('/dashboard/bookings')).text(), /guesto@/, 'Her bookings came along');
+    assert.match(await (await anonymous.get(`/${olgaUrl}/talk`)).text(), /Olga/, 'Her link still opens');
+    assert.doesNotMatch(await teamPage(admin), /Olga talks/, 'Nothing is shown to the new team');
+    for (const path of ['/dashboard/bookings?of=' + olgaId, '/dashboard/bookings']) for (const outsider of [admin, pia]) assert.doesNotMatch(await (await outsider.get(path)).text(), /guesto@/, path);
+    assert.equal((await database.query('SELECT 1 FROM booking_share WHERE owner_id=$1 OR viewer_id=$1', [olgaId])).rowCount, 0);
+    // Moving via a copied link does not confirm an unconfirmed native account.
+    await data(await accept(nora, tokenIn(await invited2(admin, 'nora' + at, 'member'))));
+    assert.deepEqual((await database.query('SELECT role,email_verified,email_unconfirmed FROM "user" WHERE id=$1', [noraId])).rows[0], { role: 'member', email_verified: false, email_unconfirmed: true });
+    assert.equal((await auth.getUser(noraId)).emailVerified, false);
+    await nativeLogin(await visitor(), origin, { name: 'Nora Vale', email: 'nora' + at, password });
+    // Pia is the last one there, so the empty workspace goes when she comes too.
+    await invited2(admin, 'pia' + at, 'admin');
+    assert.equal((await auth.getUser(piaId)).emailVerified, false, 'Copied-link account has not proved the mailbox yet');
+    const emailedMove = mailed('pia' + at);
+    assert.equal((await data(await accept(stranger, emailedMove), 409)).code, 'OTHER_EMAIL');
+    assert.equal((await auth.getUser(piaId)).emailVerified, false, 'A different account may not verify this mailbox');
+    // Even if the native provider confirms the mailbox and the DB commit fails,
+    // the invitation remains usable and the next attempt can finish the move.
+    await database.query("CREATE FUNCTION fixture_fail_invitation_update() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'Fictional invitation write failure'; END; $$");
+    await database.query('CREATE TRIGGER fixture_fail_invitation_update BEFORE UPDATE ON invitation FOR EACH ROW EXECUTE FUNCTION fixture_fail_invitation_update()');
+    try {
+      assert.equal((await accept(pia, emailedMove)).status(), 500);
+      assert.equal((await auth.getUser(piaId)).emailVerified, true);
+      assert.equal((await opened(emailedMove)).state, 'open');
+      assert.deepEqual((await database.query('SELECT workspace_id,role,email_unconfirmed FROM "user" WHERE id=$1', [piaId])).rows[0], { workspace_id: oldHome, role: 'admin', email_unconfirmed: true });
+    } finally {
+      await database.query('DROP TRIGGER fixture_fail_invitation_update ON invitation');
+      await database.query('DROP FUNCTION fixture_fail_invitation_update()');
+    }
+    await data(await accept(pia, emailedMove));
+    assert.equal((await database.query('SELECT 1 FROM workspace WHERE id=$1', [oldHome])).rowCount, 0);
+    assert.deepEqual((await database.query('SELECT role,email_verified,email_unconfirmed FROM "user" WHERE id=$1', [piaId])).rows[0], { role: 'admin', email_verified: true, email_unconfirmed: false });
+    await nativeLogin(await visitor(), origin, { name: 'Pia Sund', email: 'pia' + at, password });
+    assert.equal((await auth.getUser(piaId)).emailVerified, true, 'The emailed invitation also confirms the provider identity');
+    // Somebody who was deactivated elsewhere can't sign in to say yes, so the invitation says so at once.
+    await database.query('INSERT INTO workspace (id,name) VALUES ($1,$2)', ['elsewhere', 'Elsewhere']);
+    await database.query('UPDATE "user" SET workspace_id=$2, deactivated_at=now() WHERE id=$1', [samId, 'elsewhere']);
+    assert.equal((await data(await admin.post('/api/people/invitations', { data: { emails: ['sam' + at], role: 'member' } }), 400)).field, 'emails');
   } finally {
     await Promise.all(contexts.map(context => context.dispose()));
   }

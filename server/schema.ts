@@ -22,6 +22,8 @@ export const eventType = pgTable(
     active: boolean("active").default(true).notNull(),
     requireEmailCode: boolean("require_email_code").default(false).notNull(),
     isDefault: boolean("is_default").default(false).notNull(),
+    /** Colleagues find it under "Team". They can send its link and copy it, and don't see who booked. */
+    team: boolean("team").default(false).notNull(),
     /** Meetings keep the name and the place of an event type that was deleted, so its row stays. */
     deletedAt: timestamp("deleted_at"),
     createdAt: timestamp("created_at").defaultNow().notNull(),
@@ -66,6 +68,24 @@ export const handedPage = pgTable(
     eventTypeId: text("event_type_id").notNull().references(() => eventType.id, { onDelete: "cascade" }),
   },
   (table) => [primaryKey({ columns: [table.userId, table.slug] })],
+);
+
+export type ShareLevel = "read" | "manage";
+/** Somebody lets one colleague open all their bookings. Contacts stay private. */
+export const bookingShare = pgTable(
+  "booking_share",
+  {
+    ownerId: text("owner_id").notNull().references(() => user.id, { onDelete: "cascade" }),
+    viewerId: text("viewer_id").notNull().references(() => user.id, { onDelete: "cascade" }),
+    level: text("level").$type<ShareLevel>().notNull(),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.ownerId, table.viewerId] }),
+    index("booking_share_viewerId_idx").on(table.viewerId),
+    check("booking_share_level_check", sql`${table.level} in ('read', 'manage')`),
+    check("booking_share_others_check", sql`${table.ownerId} <> ${table.viewerId}`),
+  ],
 );
 
 export const availabilityRange = pgTable(

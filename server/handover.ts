@@ -5,6 +5,7 @@ import { emailHtml, emailText } from "../lambda/email-layout.mjs";
 import { bookingEmailConfigured, deliverBookingEmails, queueBookingEmails, sendSecurityEmail } from "./booking-email";
 import { reconcileSavedBookingReminder } from "./booking-reminders";
 import { getDb, type DbTransaction } from "./db";
+import { endSharing } from "./sharing";
 import { meetingFields, meetingTitle } from "./meeting-details";
 import { availabilityOverride, availabilityRange, availabilityRule, blockedTime, booking, bookingLink, bookingQuestion, contact, eventType,
   googleCalendarConnection, googleCalendarRequest, handedPage, poll, session, user, workspace, type Role } from "./schema";
@@ -129,6 +130,7 @@ export async function deactivate(admin: { id: string; workspaceId: string }, id:
       for (const meeting of ids) emails.push(...await queueBookingEmails(transaction, meeting, "handed"));
     }
     await transaction.update(user).set({ deactivatedAt: new Date() }).where(eq(user.id, id));
+    await endSharing(transaction, id);
     await transaction.delete(googleCalendarRequest).where(eq(googleCalendarRequest.hostId, id));
     await transaction.delete(googleCalendarConnection).where(eq(googleCalendarConnection.hostId, id));
     await transaction.delete(session).where(eq(session.userId, id));

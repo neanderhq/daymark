@@ -153,7 +153,7 @@ export function NotificationSettings({ enabled, team, ready, unconfirmed }: { en
   </SettingRow>;
   return <SettingRows>
     {row("bookingEmails", "booking-emails", "Meetings", "Email me when somebody books, moves or cancels.")}
-    {row("teamEmails", "team-emails", "Team", "Email me when I get the work of a colleague who left.")}
+    {row("teamEmails", "team-emails", "Team", "Email me when a colleague shares bookings with me, or when I get the work of somebody who left.")}
   </SettingRows>;
 }
 

@@ -162,6 +162,13 @@
       "when": 1798635373526,
       "tag": "0022_workspaces_and_people",
       "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1798639708458,
+      "tag": "0023_sharing",
+      "breakpoints": true
     }
   ]
 }

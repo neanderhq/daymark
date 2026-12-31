@@ -1,6 +1,7 @@
 import { cancelBookingAsHost, validateCancellationReason } from "../../../../../server/bookings";
 import { getAuth } from "../../../../../server/auth";
 import { isRecordId } from "../../../../../server/record-id";
+import { managedHost } from "../../../../../server/sharing";
 import { hasOnlyKeys, readJsonBody } from "../../../../../server/scheduling";
 import { bookingActionErrorResponse } from "../../action-utils";
 
@@ -20,9 +21,12 @@ export async function POST(request: Request, context: RouteContext) {
   const reason = validateCancellationReason(body.reason);
   if (!reason.ok) return Response.json({ error: reason.error }, { status: 400 });
 
+  const hostId = await managedHost(session.user.id, id);
+  if (hostId instanceof Response) return hostId;
+
   try {
     const cancelled = await cancelBookingAsHost({
-      hostId: session.user.id,
+      hostId,
       bookingId: id,
       reason: reason.value,
     });

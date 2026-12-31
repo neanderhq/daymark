@@ -59,7 +59,7 @@ export function SetupForm({ email }: { email: string }) {
   </AuthFrame>;
 }
 
-type Invitation = { state: "open"; email: string; workspace: string } | { state: "used" | "ended"; workspace: string; invitedBy: string | null } | { state: "gone" };
+type Invitation = { state: "open"; email: string; workspace: string; /** The address has an account already. */ account?: boolean; signedIn?: boolean; /** They are in this workspace already. */ here?: boolean } | { state: "used" | "ended"; workspace: string; invitedBy: string | null } | { state: "gone" };
 
 export function JoinForm() {
   const [token, setToken] = useState<string | null>(null), [found, setFound] = useState<Invitation>(), [error, setError] = useState(""), [pending, setPending] = useState(false);
@@ -98,6 +98,8 @@ export function JoinForm() {
     return found.state === "used" ? <AuthFrame title="This invitation was already used" description={`If that was you, sign in. If not, ask ${who} for a new one.`} options={signInLink}>{null}</AuthFrame>
       : <AuthFrame title="This invitation has ended" description={`It worked for seven days. Ask ${who} to send it again.`} options={signInLink}>{null}</AuthFrame>;
   }
+  if (found.account && !found.signedIn) return <LoginForm email={found.email} done={() => void look()} title={`Join ${found.workspace}`} description="You have an account here already. Sign in first, then decide." footer="Nothing changes until you say yes." />;
+  if (found.account) return <MoveHere token={token!} workspace={found.workspace} here={!!found.here} />;
   return <AuthFrame title={`Join ${found.workspace}`} description="Set your hours and share a link people can use to book time with you.">
     <form data-auth-form="" method="post" onSubmit={submit}>
       <div data-auth-field=""><label htmlFor="email">Email address</label><input id="email" name="email" type="email" autoComplete="username" value={found.email} readOnly /></div>
@@ -106,6 +108,25 @@ export function JoinForm() {
       {error && <AuthMessage>{error}</AuthMessage>}
       <button type="submit" data-action="primary" disabled={pending} aria-busy={pending}>{pending ? "Joining…" : "Join"}</button>
     </form>
+  </AuthFrame>;
+}
+
+/** Somebody with an account takes their work to another workspace. */
+function MoveHere({ token, workspace, here }: { token: string; workspace: string; here: boolean }) {
+  const [error, setError] = useState(""), [pending, setPending] = useState(false);
+  if (here) return <AuthFrame title={`You are already in ${workspace}`} description="There is nothing left to do."><Link data-action="primary" href="/dashboard">Open the app</Link></AuthFrame>;
+  async function join() {
+    setPending(true); setError("");
+    try { await send("/api/invitations/accept", "POST", { token }, "Joining did not work, and nothing changed. Try again."); window.location.replace("/dashboard"); }
+    catch (failure) { setError(words(failure)); setPending(false); }
+  }
+  return <AuthFrame title={`Join ${workspace}?`} description="Your event types, bookings and links move with you and stay private.">
+    <div data-auth-form="">
+      <p data-auth-hint="">They then belong to {workspace}, and an admin there can hand them over if you leave. You leave the workspace you are in now, and what you share there ends.</p>
+      {error && <AuthMessage>{error}</AuthMessage>}
+      <button type="button" data-action="primary" disabled={pending} aria-busy={pending} onClick={() => void join()}>{pending ? "Joining…" : "Join"}</button>
+      <Link data-action="secondary" href="/dashboard">Not now</Link>
+    </div>
   </AuthFrame>;
 }
 
@@ -126,8 +147,9 @@ export function ConfirmEmail() {
     : <AuthFrame title="This link no longer works" description="A link works for one day. Send yourself a new one under Settings, then Profile."><Link data-action="primary" href="/settings/profile">Open settings</Link></AuthFrame>;
 }
 
-/** `next` is the page somebody wanted, for example from an email. */
-export function LoginForm({ next = "/dashboard" }: { next?: string }) {
+/** `next` is the page somebody wanted, for example from an email. An invitation brings its own address and goes on in the same place. */
+export function LoginForm({ next = "/dashboard", email, done, title = "Welcome back", description = "Sign in to manage your hours and bookings.",
+  footer = "Invited? Open the link in your email. No invitation yet? Ask an admin of your company." }: { next?: string; email?: string; done?: () => void; title?: string; description?: string; footer?: string }) {
   const router = useRouter();
   const ready = useClientReady();
   const [error, setError] = useState("");
@@ -136,7 +158,7 @@ export function LoginForm({ next = "/dashboard" }: { next?: string }) {
   const [showResend, setShowResend] = useState(false);
   const [pending, setPending] = useState(false);
   const [replacementCount, setReplacementCount] = useState(0);
-  const go = () => { router.replace(next); router.refresh(); };
+  const go = () => { if (done) return done(); router.replace(next); router.refresh(); };
   const recoveryId = useRef<string>(null);
 
   function clearRecovery() {
@@ -187,10 +209,9 @@ export function LoginForm({ next = "/dashboard" }: { next?: string }) {
 
   const busy = !ready || pending;
   return (
-    <AuthFrame title="Welcome back" description="Sign in to manage your hours and bookings."
-      footer="Invited? Open the link in your email. No invitation yet? Ask an admin of your company.">
+    <AuthFrame title={title} description={description} footer={footer}>
       <form data-auth-form="" method="post" onSubmit={submit} onChange={clearRecovery}>
-        <div data-auth-field=""><label htmlFor="email">Email address</label><input id="email" name="email" type="email" autoComplete="username" maxLength={254} required /></div>
+        <div data-auth-field=""><label htmlFor="email">Email address</label><input id="email" name="email" type="email" autoComplete="username" maxLength={254} defaultValue={email} readOnly={!!email} required /></div>
         <PasswordField autoComplete="current-password"><Link data-auth-link="" href="/forgot-password">Forgot password?</Link></PasswordField>
         {error && <AuthMessage>{error}</AuthMessage>}
         {notice && <AuthMessage kind="notice">{notice}</AuthMessage>}

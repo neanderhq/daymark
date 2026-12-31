@@ -136,7 +136,8 @@ export function validateEventInput(body: Record<string, unknown>): Validated<Eve
     body.durationMinutes < 5 ||
     body.durationMinutes > 480 ||
     typeof body.active !== "boolean" ||
-    (body.requireEmailCode !== undefined && typeof body.requireEmailCode !== "boolean")
+    (body.requireEmailCode !== undefined && typeof body.requireEmailCode !== "boolean") ||
+    (body.team !== undefined && typeof body.team !== "boolean")
   ) {
     return { ok: false, error: invalidEventDetailsMessage };
   }
@@ -158,6 +159,7 @@ export function validateEventInput(body: Record<string, unknown>): Validated<Eve
       slug,
       active: body.active,
       ...(typeof body.requireEmailCode === "boolean" ? { requireEmailCode: body.requireEmailCode } : {}),
+      ...(typeof body.team === "boolean" ? { team: body.team } : {}),
     },
   };
 }

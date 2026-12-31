@@ -101,7 +101,8 @@ use and both accounts of the outcome after restart. Set
 evidence directory for local review.
 
 `scripts/test-people.mjs` runs on that database next: invitations by email and by
-copied link, privacy between colleagues and workspaces, the last admin, handing work
+copied link, privacy between colleagues and workspaces, sharing bookings and event
+types, the last admin, joining with an existing account, handing work
 over to a colleague and cancelling it when somebody leaves.
 
 The same built-image suite also runs `scripts/test-scorecard-browser.mjs` against

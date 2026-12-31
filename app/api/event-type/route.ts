@@ -7,7 +7,7 @@ import { changeUsername, isRetiredDemoEvent, UsernameTakenError } from "../../..
 import { ensureSchedulingDefaults, hasOnlyKeys, invalidEventDetailsMessage, isUniqueViolation, readJsonBody, validateEventInput } from "../../../server/scheduling";
 import { bookingLink, eventType, handedPage, user } from "../../../server/schema";
 
-const fields = ["name", "description", "durationMinutes", "location", "slug", "active", "requireEmailCode"];
+const fields = ["name", "description", "durationMinutes", "location", "slug", "active", "requireEmailCode", "team"];
 const onlyEventMessage = "This is your only event type. Add another one first, or pause this one.";
 const retiredEventResponse = () => Response.json({ error: "This link can’t be used any more. Choose another ending.", field: "slug" }, { status: 409 });
 

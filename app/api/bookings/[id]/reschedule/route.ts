@@ -1,6 +1,7 @@
 import { getAuth } from "../../../../../server/auth";
 import { rescheduleBookingAsHost } from "../../../../../server/bookings";
 import { isRecordId } from "../../../../../server/record-id";
+import { managedHost } from "../../../../../server/sharing";
 import { hasOnlyKeys, readJsonBody } from "../../../../../server/scheduling";
 import { bookingActionErrorResponse, parseUtcStart } from "../../action-utils";
 
@@ -20,8 +21,11 @@ export async function POST(request: Request, context: RouteContext) {
   const startUtc = parseUtcStart(body.startUtc);
   if (!startUtc) return Response.json({ error: "Choose a time." }, { status: 400 });
 
+  const hostId = await managedHost(session.user.id, id);
+  if (hostId instanceof Response) return hostId;
+
   try {
-    const updated = await rescheduleBookingAsHost({ hostId: session.user.id, bookingId: id, startUtc });
+    const updated = await rescheduleBookingAsHost({ hostId, bookingId: id, startUtc });
     return Response.json({ ...updated, startUtc: startUtc.toISOString() });
   } catch (error) {
     return bookingActionErrorResponse(error);
