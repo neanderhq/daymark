@@ -3,7 +3,7 @@ import { CreateScheduleCommand, DeleteScheduleCommand, SchedulerClient, UpdateSc
 import { and, eq, gt, isNull, sql } from "drizzle-orm";
 import { getDb, type DbTransaction } from "./db";
 import { bookingRevision, meetingFields, meetingLocation, meetingTitle, plainWords } from "./meeting-details";
-import { booking, bookingEmail, bookingLink, bookingNotificationReservation, eventType, meetingReminder, poll, user, type BookingReminderStatus, type ReminderTime } from "./schema";
+import { booking, bookingEmail, bookingLink, bookingNotificationReservation, bookingReminder, eventType, meetingReminder, poll, user, type BookingReminderStatus, type ReminderTime } from "./schema";
 import { retireReminderReservations, retireSupersededReminderReservations } from "./booking-notification-budget";
 import { providerEndpoint } from "./provider-endpoints";
 
@@ -36,8 +36,14 @@ async function takeOver(database: Pick<DbTransaction, "execute">, bookingId: str
     select booking_id, 5, schedule_name, revision, installed_revision, claim_key, claimed_at, status, scheduled_for, updated_at
     from booking_reminder where booking_id = ${bookingId} and scheduled_for is not null
     on conflict (booking_id, minutes) do update set revision = excluded.revision, installed_revision = excluded.installed_revision, claim_key = excluded.claim_key,
-      claimed_at = excluded.claimed_at, status = excluded.status, scheduled_for = excluded.scheduled_for, updated_at = excluded.updated_at
+      claimed_at = case when excluded.scheduled_for = meeting_reminder.scheduled_for then coalesce(meeting_reminder.claimed_at, excluded.claimed_at) else excluded.claimed_at end,
+      status = excluded.status, scheduled_for = excluded.scheduled_for, updated_at = excluded.updated_at
     where excluded.updated_at > meeting_reminder.updated_at`);
+  // Earlier claims don't change updated_at. Preserve delivery for the same time even
+  // if the old scheduling row wasn't newer.
+  await database.execute(sql`update meeting_reminder as current set claimed_at = old.claimed_at
+    from booking_reminder as old where current.booking_id = ${bookingId} and old.booking_id = current.booking_id
+      and current.minutes = 5 and current.scheduled_for = old.scheduled_for and current.claimed_at is null and old.claimed_at is not null`);
 }
 
 export async function reconcileBookingReminder(bookingId: string) {
@@ -176,6 +182,16 @@ export type ReminderMessage = {
 };
 const now = sql`clock_timestamp() at time zone 'UTC'`;
 
+/** Called after a valid legacy claim, while the booking remains locked. Both app versions share delivery of the installed revision. */
+async function mirrorEarlierClaim(transaction: DbTransaction, bookingId: string, revision: number) {
+  const match = and(eq(bookingReminder.bookingId, bookingId), eq(bookingReminder.installedRevision, revision));
+  const [earlier] = await transaction.select({ claimedAt: bookingReminder.claimedAt }).from(bookingReminder).where(match);
+  if (!earlier) return true; // No old version installed this revision.
+  if (earlier.claimedAt) return false;
+  const [mirrored] = await transaction.update(bookingReminder).set({ claimedAt: now }).where(and(match, isNull(bookingReminder.claimedAt))).returning({ bookingId: bookingReminder.bookingId });
+  return Boolean(mirrored);
+}
+
 /** Hands out one reminder, once: who gets it now, and what the meeting looks like now. */
 export function claimReminder({ bookingId, minutes, claimKey }: { bookingId: string; minutes: number; claimKey: string }) {
   return getDb().transaction(async (transaction): Promise<ReminderMessage[]> => {
@@ -189,6 +205,7 @@ export function claimReminder({ bookingId, minutes, claimKey }: { bookingId: str
     const chosen = current && reminderTimes(current.reminders).find(time => time.minutes === minutes);
     if (!chosen) return [];
     const revision = bookingRevision(current);
+    if (current.reminders === null) await takeOver(transaction, bookingId);
     const { host } = current, hostEmail = host.email.toLowerCase();
     const about = { title: meetingTitle(current), startsAt: current.startsAt.toISOString(), location: meetingLocation(current) };
     const messages: ReminderMessage[] = [];
@@ -205,7 +222,8 @@ export function claimReminder({ bookingId, minutes, claimKey }: { bookingId: str
       eq(meetingReminder.bookingId, bookingId), eq(meetingReminder.minutes, minutes), eq(meetingReminder.claimKey, claimKey),
       eq(meetingReminder.installedRevision, revision), isNull(meetingReminder.claimedAt),
     )).returning({ minutes: meetingReminder.minutes });
-    return claimed ? messages : [];
+    if (!claimed || (current.reminders === null && !await mirrorEarlierClaim(transaction, bookingId, revision))) return [];
+    return messages;
   });
 }
 
@@ -234,7 +252,7 @@ export function claimEarlierReminder(event: {
       eq(meetingReminder.bookingId, event.bookingId), eq(meetingReminder.minutes, earlierReminders[0].minutes), eq(meetingReminder.installedRevision, revision),
       isNull(meetingReminder.claimedAt), capability,
     )).returning({ bookingId: meetingReminder.bookingId });
-    return Boolean(claimed);
+    return Boolean(claimed) && await mirrorEarlierClaim(transaction, event.bookingId, revision);
   });
 }
 

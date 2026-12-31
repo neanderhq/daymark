@@ -791,6 +791,54 @@ try {
     await capture(desktop, 'receipt-calendar-desktop');
   });
 
+  await check('legacy-reminder-claim-bridge', async () => {
+    const eventId = (await db.query('SELECT id FROM event_type WHERE user_id=$1 AND slug=$2', [host.id, defaultEvent.slug])).rows[0].id;
+    const ids = [], unique = () => randomUUID().replaceAll('-', '');
+    const make = async (expires = false) => {
+      const bookingId = randomUUID(), token = unique(), recipient = email('legacy-' + ids.length), claimKey = unique() + unique();
+      const startsAt = new Date(Date.now() + (expires ? -1 : 4) * 60_000).toISOString();
+      ids.push(bookingId);
+      await db.query('INSERT INTO booking (id,host_id,event_type_id,invitee_name,invitee_email,invitee_timezone,start_utc,end_utc,confirmation_token) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)', [bookingId,host.id,eventId,'Fixture guest',recipient,'UTC',startsAt,new Date(Date.parse(startsAt)+30*60_000).toISOString(),token]);
+      const scheduledFor = new Date(Date.parse(startsAt)-5*60_000).toISOString();
+      await db.query("INSERT INTO booking_reminder (booking_id,schedule_name,revision,installed_revision,claim_key,status,scheduled_for) VALUES ($1,$2,0,0,$3,'scheduled',$4)",[bookingId,'fixture-'+bookingId,claimKey,scheduledFor]);
+      await db.query("INSERT INTO meeting_reminder (booking_id,minutes,schedule_name,revision,installed_revision,claim_key,status,scheduled_for,updated_at) SELECT booking_id,5,schedule_name,revision,installed_revision,claim_key,status,scheduled_for,updated_at FROM booking_reminder WHERE booking_id=$1",[bookingId]);
+      return { bookingId, token, recipient, startsAt, claimKey };
+    };
+    const claim = async (payload) => (await visitor.post('/api/public/booking-reminder/claim',{data:payload})).status();
+    // Earlier app versions lock this same booking and claim their own table.
+    const oldClaim = async ({ bookingId, token, recipient, startsAt, claimKey }) => {
+      await db.query('BEGIN');
+      try {
+        const locked = await db.query("SELECT reschedule_history,place_changes FROM booking WHERE id=$1 AND confirmation_token=$2 AND invitee_email=$3 AND status='active' AND start_utc=$4 AND start_utc>now() AT TIME ZONE 'UTC' FOR UPDATE",[bookingId,token,recipient,startsAt]);
+        if (!locked.rowCount) return 404;
+        const row=locked.rows[0], revision=row.reschedule_history.length+row.place_changes;
+        const claimed=await db.query("UPDATE booking_reminder SET claimed_at=now() AT TIME ZONE 'UTC' WHERE booking_id=$1 AND installed_revision=$2 AND claim_key=$3 AND claimed_at IS NULL RETURNING booking_id",[bookingId,revision,claimKey]);
+        return claimed.rowCount?204:404;
+      } finally { await db.query('COMMIT'); }
+    };
+    try {
+      const first=await make(), second=await make(), concurrent=await make(), wrong=await make(), off=await make(), expired=await make(true), newPayload=await make(), moved=await make();
+      assert.deepEqual([await oldClaim(first),await claim(first)],[204,404],'An earlier worker claimed it first');
+      assert.deepEqual([await claim(second),await oldClaim(second)],[204,404],'A new worker claimed it first');
+      assert.deepEqual((await Promise.all([oldClaim(concurrent),claim(concurrent)])).sort(),[204,404]);
+      assert.equal(await claim({...wrong,claimKey:'0'.repeat(64)}),404);
+      assert.deepEqual([await oldClaim(wrong),await claim(wrong)],[204,404],'Wrong key must not consume the legacy row');
+      await data(await visitor.post('/api/public/bookings/'+off.token+'/reminders',{data:{on:false}}));
+      assert.equal(await claim(off),404);
+      await data(await visitor.post('/api/public/bookings/'+off.token+'/reminders',{data:{on:true}}));
+      assert.deepEqual([await claim(off),await oldClaim(off)],[204,404]);
+      assert.deepEqual([await claim(expired),await oldClaim(expired)],[404,404]);
+      assert.deepEqual([await claim({bookingId:newPayload.bookingId,minutes:5,claimKey:newPayload.claimKey}),await oldClaim(newPayload)],[200,404]);
+      assert.equal(await oldClaim(moved),204);
+      const start=new Date(Date.parse(moved.startsAt)+30*60_000).toISOString(), end=new Date(Date.parse(start)+30*60_000).toISOString(), key=unique()+unique();
+      await db.query('UPDATE booking SET start_utc=$2,end_utc=$3,reschedule_history=$4 WHERE id=$1',[moved.bookingId,start,end,JSON.stringify([{startUtc:moved.startsAt,endUtc:new Date(Date.parse(moved.startsAt)+30*60_000).toISOString()}])]);
+      await db.query('UPDATE meeting_reminder SET revision=1,installed_revision=1,claim_key=$2,claimed_at=NULL,scheduled_for=$3,updated_at=now() WHERE booking_id=$1',[moved.bookingId,key,new Date(Date.parse(start)-5*60_000).toISOString()]);
+      assert.deepEqual([await claim(moved),await oldClaim(moved),await claim({bookingId:moved.bookingId,minutes:5,claimKey:key}),await claim({bookingId:moved.bookingId,minutes:5,claimKey:key})],[404,404,200,404],'A genuinely moved meeting has a new eligible reminder');
+    } finally {
+      if(ids.length) await db.query('DELETE FROM booking WHERE id=ANY($1)',[ids]);
+    }
+  });
+
   await check('native-scheduler-create-reschedule-cancel', async () => {
     const event = (await db.query('SELECT id, reminders FROM event_type WHERE user_id=$1 AND slug=$2', [host.id, defaultEvent.slug])).rows[0];
     assert.deepEqual(event.reminders, [{ minutes: 1440, host: false }, { minutes: 60, host: false }], 'A day and an hour before, from the start');
