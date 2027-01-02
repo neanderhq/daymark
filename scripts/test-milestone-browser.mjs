@@ -1058,9 +1058,9 @@ try {
     assert.equal((await visitor.post(path+'/people',{data:{people:[email('too-late')]}})).status(),409);
 
     // The host's reason is for the guest alone. A name never becomes a link.
-    const other=email('bring-second'),brought=email('bring-reason'),second={...input(longEvent.slug,at(3,13),'bring-second'),name:'Win at evil-shop.com',people:[brought]};
+    const other=email('bring-second'),brought=email('bring-reason'),second={...input(longEvent.slug,at(3,13),'bring-second'),name:'Win at evil-shop.example',people:[brought]};
     await data(await postBooking(second),202);const held=await data(await postBooking({...second,verificationCode:readCode(other)}),201);
-    assert.match(mails(brought)[0].text,/Win at evil-shop\. com/);for(const mail of await everything(held.id,[brought,other,hostAddress]))assert.doesNotMatch(JSON.stringify(mail),/evil-shop\.com/,mail.recipient);
+    assert.match(mails(brought)[0].text,/Win at evil-shop\. example/);for(const mail of await everything(held.id,[brought,other,hostAddress]))assert.doesNotMatch(JSON.stringify(mail),/evil-shop\.example/,mail.recipient);
 
     // One guest uses up a tenth of what the host has for this, whatever stands after a plus, and is told who got nothing.
     const reserved=(await db.query("SELECT split_part(id,':',2) AS guest, id FROM booking_notification_reservation WHERE recipient=$1 AND id LIKE 'brought:%'",[brought])).rows[0];
