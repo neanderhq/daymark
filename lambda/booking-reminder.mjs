@@ -36,28 +36,51 @@ export function reminderEmail(event, env = process.env) {
   };
 }
 
+/** Only a clear no lets the app try again. After anything else the email may be on its way. */
+function outcome(error) {
+  const status = error?.$metadata?.httpStatusCode;
+  if (status >= 400 && status < 500 && status !== 408) return "refused";
+  return ["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN"].includes(error?.code) ? "refused" : "unknown";
+}
+
+const tell = (path, body) => fetch(new URL("/api/public/booking-reminder/" + path, process.env.DAYMARK_APP_URL), {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(body),
+  redirect: "error",
+  signal: AbortSignal.timeout(10_000),
+});
+
 export async function handler(event) {
   const { bookingId, minutes, token, recipient, startsAt, claimKey } = event;
   const earlier = minutes === undefined ? reminderEmail(event) : null;
-  const claim = await fetch(new URL("/api/public/booking-reminder/claim", process.env.DAYMARK_APP_URL), {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(earlier ? { bookingId, token, recipient, startsAt, claimKey } : { bookingId, minutes, claimKey }),
-    redirect: "error",
-    signal: AbortSignal.timeout(10_000),
-  });
+  const claim = await tell("claim", earlier ? { bookingId, token, recipient, startsAt, claimKey } : { bookingId, minutes, claimKey });
   if (claim.status === 404) return { skipped: true };
   if (claim.status !== (earlier ? 204 : 200)) throw new Error("Booking reminder could not be claimed");
-  const emails = earlier ? [earlier] : (await claim.json()).messages;
+  const messages = earlier ? [{ to: "guest", email: earlier }] : (await claim.json()).messages;
 
   // The reminder is claimed now. A duplicate invocation must never retry an ambiguous SES outcome.
   const client = new SESv2Client({ maxAttempts: 1 });
   try {
-    // One that can't be written holds back nobody else's.
-    const sent = await Promise.allSettled(emails.map(async (email) => client.send(new SendEmailCommand(earlier ? email : reminderEmail(email)))));
-    const messageIds = sent.flatMap(({ value }) => value?.MessageId ?? []);
-    console.info(JSON.stringify({ bookingId, minutes, status: "ses-accepted", messageIds }));
-    if (messageIds.length < emails.length) throw new Error(`${emails.length - messageIds.length} of ${emails.length} reminders were not accepted`);
+    const messageIds = [], results = {};
+    await Promise.all(messages.map(async (message) => {
+      // One that can't be written holds back nobody else's.
+      let email;
+      try { email = message.email ?? reminderEmail(message); } catch { results[message.to] = "refused"; return; }
+      try {
+        const { MessageId } = await client.send(new SendEmailCommand(email));
+        results[message.to] = MessageId ? "sent" : "unknown";
+        if (MessageId) messageIds.push(MessageId);
+      } catch (error) { results[message.to] = outcome(error); }
+    }));
+    console.info(JSON.stringify({ bookingId, minutes, status: messageIds.length === messages.length ? "ses-accepted" : "not-all-accepted", messageIds }));
+    // An entry from before the update may have no key. The app then keeps what it knows.
+    let told = !claimKey;
+    for (let attempt = 0; !told && attempt < 3; attempt++) {
+      if (attempt) await new Promise((resolve) => setTimeout(resolve, 1000 * attempt));
+      told = await tell("result", { bookingId, minutes: minutes ?? 5, claimKey, results }).then(({ status }) => status < 500, () => false);
+    }
+    if (!told) console.error(JSON.stringify({ bookingId, minutes, status: "result-not-told" }));
     return { messageId: messageIds[0], messageIds };
   } finally { client.destroy(); }
 }

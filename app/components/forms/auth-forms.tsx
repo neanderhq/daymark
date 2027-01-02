@@ -19,13 +19,20 @@ const signInLink = <Link data-action="secondary" href="/login">Sign in</Link>;
 /** The first person of a new app. The link in the email proves that they published it. */
 export function SetupForm({ email }: { email: string }) {
   const ready = useClientReady();
-  const [code, setCode] = useState(""), [sentTo, setSentTo] = useState(""), [error, setError] = useState(""), [pending, setPending] = useState(false);
+  const [code, setCode] = useState(""), [known, setKnown] = useState(email), [sentTo, setSentTo] = useState(""), [error, setError] = useState(""), [pending, setPending] = useState(false);
   useEffect(() => {
     const url = new URL(window.location.href), given = url.searchParams.get("oobCode");
-    if (!given) return;
-    window.history.replaceState(null, "", url.pathname);
-    setCode(given);
-  }, []);
+    if (given) {
+      window.history.replaceState(null, "", url.pathname);
+      // The address no longer holds it, so this window keeps it for a reload.
+      window.sessionStorage.setItem("setup", JSON.stringify({ code: given, email }));
+      return setCode(given);
+    }
+    try {
+      const kept = JSON.parse(window.sessionStorage.getItem("setup") ?? "null");
+      if (kept?.code) { setCode(kept.code); setKnown(kept.email || ""); }
+    } catch { /* Nothing useful is kept. */ }
+  }, [email]);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -35,6 +42,7 @@ export function SetupForm({ email }: { email: string }) {
     try {
       if (!code) { await send("/api/setup", "POST", { email: address }); setSentTo(address); return; }
       await send("/api/setup", "PUT", { email: address, code, workspace: read("workspace"), name: read("name"), password, timezone: browserZone() });
+      window.sessionStorage.removeItem("setup");
       const signedIn = await authClient.signIn.email({ email: address, password }).catch(() => null);
       window.location.replace(signedIn && !signedIn.error ? "/dashboard" : "/login");
     } catch (failure) { setError(words(failure)); }
@@ -50,11 +58,11 @@ export function SetupForm({ email }: { email: string }) {
         <div data-auth-field=""><label htmlFor="workspace">Company or team</label><input id="workspace" name="workspace" autoComplete="organization" maxLength={80} required aria-describedby="workspace-hint" /><p data-auth-hint="" id="workspace-hint">You can change it later.</p></div>
         <div data-auth-field=""><label htmlFor="name">Your name</label><input id="name" name="name" autoComplete="name" maxLength={80} required /></div>
       </>}
-      <div data-auth-field=""><label htmlFor="email">Email address</label><input id="email" name="email" type="email" autoComplete="username" maxLength={254} defaultValue={email} readOnly={!!code && !!email} required /></div>
+      <div data-auth-field=""><label htmlFor="email">Email address</label><input id="email" name="email" type="email" autoComplete="username" maxLength={254} key={known} defaultValue={known} readOnly={!!code && !!known} required /></div>
       {code && <NewPassword />}
       {error && <AuthMessage>{error}</AuthMessage>}
       <button type="submit" data-action="primary" disabled={!ready || pending} aria-busy={pending}>{code ? pending ? "Setting up…" : "Create workspace" : pending ? "Sending…" : "Send the link"}</button>
-      {code && error && <button type="button" data-action="secondary" disabled={pending} onClick={() => { setCode(""); setError(""); }}>Send a new link</button>}
+      {code && error && <button type="button" data-action="secondary" disabled={pending} onClick={() => { window.sessionStorage.removeItem("setup"); setCode(""); setError(""); }}>Send a new link</button>}
     </form>
   </AuthFrame>;
 }

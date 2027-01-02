@@ -190,6 +190,13 @@
       "when": 1798643260100,
       "tag": "0026_guests_bring_others",
       "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1798905651826,
+      "tag": "0027_reminder_outcomes",
+      "breakpoints": true
     }
   ]
 }

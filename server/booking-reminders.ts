@@ -1,10 +1,10 @@
-import { createHash, createHmac } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import { CreateScheduleCommand, DeleteScheduleCommand, SchedulerClient, UpdateScheduleCommand } from "@aws-sdk/client-scheduler";
-import { and, asc, eq, gt, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, gt, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { getDb, type DbTransaction } from "./db";
 import { bookingRevision, meetingFields, meetingLocation, meetingTitle, plainWords } from "./meeting-details";
 import { toldAbout } from "./brought";
-import { booking, bookingAttendee, bookingEmail, bookingLink, bookingNotificationReservation, bookingReminder, eventType, meetingReminder, poll, user, type BookingReminderStatus, type ReminderTime } from "./schema";
+import { booking, bookingAttendee, bookingEmail, bookingLink, bookingNotificationReservation, bookingReminder, eventType, meetingReminder, poll, user, type BookingReminderStatus, type ReminderDelivery, type ReminderTime } from "./schema";
 import { retireReminderReservations, retireSupersededReminderReservations } from "./booking-notification-budget";
 import { providerEndpoint } from "./provider-endpoints";
 
@@ -81,13 +81,18 @@ async function reconcileReminder(database: DbTransaction, bookingId: string) {
   const known = await database.select().from(meetingReminder).where(eq(meetingReminder.bookingId, bookingId));
   const times = reminderTimes(record.reminders).map(({ minutes, host }) => {
     const previous = known.find(row => row.minutes === minutes);
-    return { minutes, host, previous, installed: previous?.installedRevision ?? null, scheduledFor: new Date(record.startsAt.getTime() - minutes * minute),
+    const scheduledFor = new Date(record.startsAt.getTime() - minutes * minute), moved = previous?.scheduledFor.getTime() !== scheduledFor.getTime();
+    // Tried already, and refused. Another try waits, unless the meeting moved.
+    const again = !moved && previous?.claimedAt && previous.retryAt ? new Date(Math.max(previous.retryAt.getTime(), Date.now() + 1.5 * minute)) : null;
+    return { minutes, host, previous, moved, again, installed: previous?.installedRevision ?? null, scheduledFor,
       name: previous?.scheduleName ?? reminderName(bookingId, earlier ? undefined : minutes) };
   });
-  const persist = async ({ minutes, name, scheduledFor }: (typeof times)[number], status: BookingReminderStatus, installation?: {
-    installedRevision: number | null; claimKey: string | null; claimedAt: null;
+  const persist = async ({ minutes, name, scheduledFor, moved, again }: (typeof times)[number], status: BookingReminderStatus, installation?: {
+    installedRevision: number | null; claimKey: string | null; retryAt?: Date | null;
   }) => {
-    const values = { bookingId, minutes, scheduleName: name, revision, status, scheduledFor, updatedAt: new Date(), ...installation };
+    // Another try is part of the same reminder: it keeps who got it. Anything else starts anew.
+    const start = again || !(moved || installation) ? {} : { claimedAt: null, deliveries: {}, attempts: 0, retryAt: null };
+    const values = { bookingId, minutes, scheduleName: name, revision, status, scheduledFor, updatedAt: new Date(), ...start, ...installation };
     await database.insert(meetingReminder).values(values).onConflictDoUpdate({ target: [meetingReminder.bookingId, meetingReminder.minutes], set: values });
   };
   // What the scheduler still holds from an earlier version of the meeting keeps its allowance until it is replaced or deleted.
@@ -109,15 +114,19 @@ async function reconcileReminder(database: DbTransaction, bookingId: string) {
   const GroupName = process.env.AWS_SCHEDULER_GROUP!;
   const plan = times.map(time => {
     // It went out already, and the meeting didn't move.
-    if (time.previous?.claimedAt && time.previous.scheduledFor.getTime() === time.scheduledFor.getTime()) { time.installed = null; return { time, act: false, stop: undefined, status: undefined }; }
+    if (time.previous?.claimedAt && !time.moved && !time.again) { time.installed = null; return { time, act: false, stop: undefined, status: undefined }; }
+    if (time.again) {
+      const stop: BookingReminderStatus | undefined = record.status === "cancelled" ? "cancelled" : time.again >= record.startsAt ? "too-soon" : undefined;
+      return { time, stop, status: stop ?? "scheduled" as const, act: !!stop || time.installed !== revision };
+    }
     const refused = record.limited && (!reservation || reservation.expiresAt.getTime() < time.scheduledFor.getTime() + 86_400_000);
     const stop: BookingReminderStatus | undefined = record.status === "cancelled" ? "cancelled" : !pending(time.scheduledFor) ? "too-soon" : refused && !time.host ? "limited" : undefined;
     // Without an entry, the scheduler never got it or confirmed that it is gone.
     const never = time.installed === null && time.previous?.status !== "failed" && time.previous?.status !== "scheduled";
     return { time, stop, status: stop ?? (refused ? "limited" as const : "scheduled" as const), act: stop ? !never : time.installed !== revision };
   });
-  const reach = async ({ minutes, scheduledFor, name: Name }: (typeof times)[number], stop: boolean) => {
-    const ClientToken = createHash("sha256").update(earlier ? `${bookingId}:${revision}` : `${bookingId}:${revision}:${minutes}`).digest("hex");
+  const reach = async ({ minutes, scheduledFor, again, previous, name: Name }: (typeof times)[number], stop: boolean) => {
+    const ClientToken = createHash("sha256").update((earlier ? `${bookingId}:${revision}` : `${bookingId}:${revision}:${minutes}`) + (again ? `:${previous?.attempts}` : "")).digest("hex");
     let operation: "CreateSchedule" | "UpdateSchedule" | "DeleteSchedule" = "DeleteSchedule";
     try {
       if (stop) {
@@ -127,7 +136,7 @@ async function reconcileReminder(database: DbTransaction, bookingId: string) {
       }
       const input = {
         Name, GroupName, ClientToken, State: "ENABLED" as const,
-        ScheduleExpression: "at(" + scheduledFor.toISOString().slice(0, 19) + ")", ScheduleExpressionTimezone: "UTC",
+        ScheduleExpression: "at(" + (again ?? scheduledFor).toISOString().slice(0, 19) + ")", ScheduleExpressionTimezone: "UTC",
         FlexibleTimeWindow: { Mode: "OFF" as const }, ActionAfterCompletion: "DELETE" as const,
         Target: { Arn: process.env.DAYMARK_REMINDER_FUNCTION_ARN!, RoleArn: process.env.AWS_SCHEDULER_EXECUTION_ROLE_ARN!,
           RetryPolicy: { MaximumEventAgeInSeconds: 3600, MaximumRetryAttempts: 0 },
@@ -164,9 +173,9 @@ async function reconcileReminder(database: DbTransaction, bookingId: string) {
     // Nothing to ask of the scheduler: only what never got there is written down.
     if (reached[index] === null) { if (stop) await persist(time, stop); continue; }
     // A failed replacement cannot be claimed.
-    if (!reached[index]) { await persist(time, "failed"); continue; }
+    if (!reached[index]) { await persist(time, "failed", time.again ? { installedRevision: time.installed, claimKey: null, retryAt: null } : undefined); continue; }
     time.installed = stop ? null : revision;
-    await persist(time, status!, { installedRevision: time.installed, claimKey: stop ? null : reminderKey(bookingId, revision, time.minutes), claimedAt: null });
+    await persist(time, status!, { installedRevision: time.installed, claimKey: stop ? null : reminderKey(bookingId, revision, time.minutes), ...(time.again ? { retryAt: stop ? null : time.again } : {}) });
   }
   held.clear();
   for (const { installed } of times) if (installed !== null) held.add(installed);
@@ -179,6 +188,7 @@ const reminderKey = (bookingId: string, revision: number, minutes: number) =>
   createHmac("sha256", process.env.DAYMARK_APP_SECRET!).update(`daymark.reminder:${bookingId}:${revision}:${minutes}`).digest("hex");
 
 export type ReminderMessage = {
+  /** Who it is, for the word on what became of it. */ to: string;
   recipient: string; title: string; startsAt: string; timezone: string; with: string; location: string | null; path: string; action: string; note?: string;
 };
 const now = sql`clock_timestamp() at time zone 'UTC'`;
@@ -211,29 +221,66 @@ export function claimReminder({ bookingId, minutes, claimKey }: { bookingId: str
     const about = { title: meetingTitle(current), startsAt: current.startsAt.toISOString(), location: meetingLocation(current) };
     const messages: ReminderMessage[] = [];
     if (!current.off && (!current.limited || (await activeReservation(transaction, bookingId, revision)).length)) messages.push({
-      ...about, recipient: current.guest, timezone: current.guestTimezone, with: host.name, path: "/booking/" + current.token,
+      ...about, to: "guest", recipient: current.guest, timezone: current.guestTimezone, with: host.name, path: "/booking/" + current.token,
       action: "Open your booking", note: "You can change, cancel or turn off reminders for this meeting on that page.",
     });
     if (chosen.host && host.wants && !host.unconfirmed && !host.left && hostEmail !== current.guest) messages.push({
-      ...about, recipient: hostEmail, timezone: host.timezone, with: plainWords(current.guestName), path: "/dashboard/bookings/" + bookingId,
+      ...about, to: "host", recipient: hostEmail, timezone: host.timezone, with: plainWords(current.guestName), path: "/dashboard/bookings/" + bookingId,
       action: "Open the booking", note: "You can turn these off in Settings, under Notifications.",
     });
     // The people the guest brought, as long as an email about the meeting reached them. Their own reminders stay on when the guest's are off.
     const told = await toldAbout(transaction, bookingId);
-    for (const person of told.size ? await transaction.select({ email: bookingAttendee.email, timezone: bookingAttendee.timezone, token: bookingAttendee.token })
+    for (const person of told.size ? await transaction.select({ id: bookingAttendee.id, email: bookingAttendee.email, timezone: bookingAttendee.timezone, token: bookingAttendee.token })
       .from(bookingAttendee).where(and(eq(bookingAttendee.bookingId, bookingId), isNotNull(bookingAttendee.token))).orderBy(asc(bookingAttendee.position)) : []) {
       if (told.has(person.email) && person.email !== hostEmail) messages.push({
-        ...about, recipient: person.email, timezone: person.timezone ?? current.guestTimezone, with: host.name, path: "/booking/with/" + person.token,
+        ...about, to: person.id, recipient: person.email, timezone: person.timezone ?? current.guestTimezone, with: host.name, path: "/booking/with/" + person.token,
         action: "Open the meeting", note: `${plainWords(current.guestName)} added you. You can take yourself off on that page.`,
       });
     }
-    if (!messages.length) return [];
-    const [claimed] = await transaction.update(meetingReminder).set({ claimedAt: now }).where(and(
-      eq(meetingReminder.bookingId, bookingId), eq(meetingReminder.minutes, minutes), eq(meetingReminder.claimKey, claimKey),
-      eq(meetingReminder.installedRevision, revision), isNull(meetingReminder.claimedAt),
-    )).returning({ minutes: meetingReminder.minutes });
-    if (!claimed || (current.reminders === null && !await mirrorEarlierClaim(transaction, bookingId, revision))) return [];
-    return messages;
+    const mine = and(eq(meetingReminder.bookingId, bookingId), eq(meetingReminder.minutes, minutes), eq(meetingReminder.claimKey, claimKey),
+      eq(meetingReminder.installedRevision, revision), or(isNull(meetingReminder.claimedAt), isNotNull(meetingReminder.retryAt)));
+    const [waiting] = await transaction.select({ claimedAt: meetingReminder.claimedAt, deliveries: meetingReminder.deliveries }).from(meetingReminder).where(mine);
+    if (!waiting) return [];
+    // Another try is only for those whose email was refused.
+    const due = waiting.claimedAt ? messages.filter(({ to }) => waiting.deliveries[to] === "refused") : messages;
+    if (!due.length) return [];
+    const [claimed] = await transaction.update(meetingReminder).set(handedOut(due.map(({ to }) => to))).where(mine).returning({ minutes: meetingReminder.minutes });
+    // Another try has nothing to share with the earlier version: that one claimed it as well the first time.
+    if (!claimed || (!waiting.claimedAt && current.reminders === null && !await mirrorEarlierClaim(transaction, bookingId, revision))) return [];
+    return due;
+  });
+}
+
+/** From here on it may have reached them, so only a clear refusal brings another try. */
+const handedOut = (people: string[]) => ({
+  claimedAt: now, retryAt: null, attempts: sql`${meetingReminder.attempts} + 1`,
+  deliveries: sql`${meetingReminder.deliveries} || ${JSON.stringify(Object.fromEntries(people.map(to => [to, "unknown"])))}::jsonb`,
+});
+
+/** What the email service said. Whoever was refused gets another try, until the next reminder or shortly before the meeting. */
+export function reportReminder({ bookingId, minutes, claimKey, results }: { bookingId: string; minutes: number; claimKey: string; results: Record<string, ReminderDelivery> }) {
+  return getDb().transaction(async (transaction) => {
+    const [meeting] = await transaction.select({ status: booking.status, startsAt: booking.startUtc, reminders: booking.reminders }).from(booking).where(eq(booking.id, bookingId)).for("update");
+    const mine = and(eq(meetingReminder.bookingId, bookingId), eq(meetingReminder.minutes, minutes), eq(meetingReminder.claimKey, claimKey), isNotNull(meetingReminder.claimedAt), isNull(meetingReminder.retryAt));
+    const [reminder] = await transaction.select().from(meetingReminder).where(mine);
+    if (!meeting || !reminder) return false;
+    const news = Object.entries(results).filter(([to]) => reminder.deliveries[to] === "unknown");
+    if (!news.length) return true;
+    const deliveries = { ...reminder.deliveries, ...Object.fromEntries(news) };
+    let retryAt: Date | null = null;
+    if (meeting.status === "active" && Object.values(deliveries).includes("refused")) {
+      const times = reminderTimes(meeting.reminders), own = times.find(time => time.minutes === minutes);
+      // The next reminder says the same, as long as it goes to the same people.
+      const following = Math.max(0, ...times.filter(time => time.minutes < minutes && (time.host || !own?.host)).map(time => time.minutes));
+      const last = meeting.startsAt.getTime() - following * minute - minute, wait = Math.min(60, 2 ** reminder.attempts) * minute;
+      if (last > Date.now() + 1.5 * minute) retryAt = new Date(Math.min(Date.now() + wait, last));
+    }
+    await transaction.update(meetingReminder).set({ deliveries, updatedAt: new Date(), ...(retryAt ? {
+      // The entry that just went out may still be there, so the next one has its own name.
+      retryAt, installedRevision: null, scheduleName: `${reminderName(bookingId, minutes)}-${randomBytes(3).toString("hex")}`,
+    } : {}) }).where(mine);
+    if (retryAt) await reconcileReminder(transaction, bookingId);
+    return true;
   });
 }
 
@@ -258,7 +305,7 @@ export function claimEarlierReminder(event: {
       // Previously installed payloads only carry the receipt token.
       sql`${meetingReminder.scheduledFor} <= (${now}) + interval '1 minute'`,
     );
-    const [claimed] = await transaction.update(meetingReminder).set({ claimedAt: now }).where(and(
+    const [claimed] = await transaction.update(meetingReminder).set(event.claimKey ? handedOut(["guest"]) : { claimedAt: now }).where(and(
       eq(meetingReminder.bookingId, event.bookingId), eq(meetingReminder.minutes, earlierReminders[0].minutes), eq(meetingReminder.installedRevision, revision),
       isNull(meetingReminder.claimedAt), capability,
     )).returning({ bookingId: meetingReminder.bookingId });

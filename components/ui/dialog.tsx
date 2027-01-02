@@ -7,6 +7,7 @@ import { XIcon } from "lucide-react"
 import { Dialog as DialogPrimitive } from "radix-ui"
 
 import { Button } from "./button"
+import { Opener, useBackToOpener } from "./opener"
 
 function Dialog({
   ...props
@@ -53,11 +54,13 @@ function DialogContent({
   children,
   drawer = false,
   showCloseButton = true,
+  onCloseAutoFocus,
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Content> & {
   drawer?: boolean
   showCloseButton?: boolean
 }) {
+  const { keep, back } = useBackToOpener(onCloseAutoFocus)
   return (
     <DialogPortal data-slot="dialog-portal">
       <DialogOverlay />
@@ -69,7 +72,9 @@ function DialogContent({
           className
         )}
         {...props}
+        onCloseAutoFocus={back}
       >
+        <Opener keep={keep} />
         {children}
         {showCloseButton && (
           <Tip label="Close"><DialogPrimitive.Close

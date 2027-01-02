@@ -62,7 +62,7 @@ type EmailRecipient = {
 };
 
 /** Queues one message for everybody in the meeting: the guest, the host and all other attendees. With `only`, for the people who were just added. */
-export async function queueBookingEmails(transaction: DbTransaction, bookingId: string, kind: keyof typeof sendLabels, knownVoters?: string[], only?: string[]) {
+export async function queueBookingEmails(transaction: DbTransaction, bookingId: string, kind: keyof typeof sendLabels, knownVoters?: string[], only?: string[], /** A colleague who did it for the host. Only the host reads that. */ by?: string) {
   const [record] = await transaction.select({
     recipient: booking.inviteeEmail, guestName: booking.inviteeName, timezone: booking.inviteeTimezone,
     start: booking.startUtc, end: booking.endUtc, updatedAt: booking.updatedAt,
@@ -124,9 +124,9 @@ export async function queueBookingEmails(transaction: DbTransaction, bookingId: 
       : record.pollToken ? ["/polls/" + record.pollToken, "View poll result"]
         : ["/booking/" + record.token, cancelled ? "Open your booking" : record.linkKind === "one_off" ? "View or cancel your booking" : "View, change or cancel your booking"];
     const byGuest = record.actor !== "host";
-    const cancelledBy = !byGuest ? record.hostName : recipient.audience === "guest" ? "You" : guestName;
-    // What a guest typed goes to the host. Nobody proved the guest's address, so it is never mailed there.
-    const reason = !byGuest || forHost ? record.reason : recipient.audience === "guest" ? null : record.reason && plainWords(record.reason);
+    const cancelledBy = !byGuest ? forHost && by ? by : record.hostName : recipient.audience === "guest" ? "You" : guestName;
+    // What a guest typed goes to the host alone, and what the host typed to the guests. The page where they write it says so.
+    const reason = kind === "left" || (byGuest ? forHost : !forBrought) ? record.reason : null;
     const message = {
       heading, title,
       rows: [
@@ -135,7 +135,9 @@ export async function queueBookingEmails(transaction: DbTransaction, bookingId: 
         { label: "With", value: forHost ? `${guestName} (${record.recipient})${others}` : recipient.counterpart },
         ...(forBrought ? [{ label: "Added by", value: `${guestName} (${record.recipient})` }] : brought.length && !cancelled ? [{ label: "Also invited", value: brought.join(", ") }] : []),
         ...(cancelled ? [] : [{ label: "Where", value: location ?? (forHost ? "No place set" : `Not set yet. ${record.hostName} will let you know.`) }]),
-        ...(cancelled ? [{ label: "Cancelled by", value: cancelledBy }] : []),
+        ...(forHost && by && !cancelled ? [{ label: "Changed by", value: by }] : []),
+        // An admin did it for somebody who left, and the reason says so.
+        ...(kind === "cancelled" ? [{ label: "Cancelled by", value: cancelledBy }] : []),
         ...(cancelled && reason ? [{ label: "Reason", value: reason }] : []),
         ...(forHost ? answers.map(({ label, value }) => ({ label, value: value.length > 500 ? value.slice(0, 500) + "… (open the booking to read all of it)" : value })) : []),
       ],
@@ -242,6 +244,11 @@ export async function bookingEmailStatus(bookingId: string) {
   const [latest] = await getDb().select({ status: bookingEmail.status }).from(bookingEmail)
     .where(and(eq(bookingEmail.bookingId, bookingId), eq(bookingEmail.audience, "guest"))).orderBy(desc(bookingEmail.revision)).limit(1);
   return latest?.status;
+}
+
+/** Cancelled because the host left, so nobody in the meeting did it. */
+export async function endedByLeaving(bookingId: string) {
+  return (await getDb().select({ id: bookingEmail.id }).from(bookingEmail).where(and(eq(bookingEmail.bookingId, bookingId), eq(bookingEmail.kind, "left"))).limit(1)).length > 0;
 }
 
 /** Who the latest message went to and how that ended, for the host. */

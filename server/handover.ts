@@ -1,7 +1,7 @@
-import { and, count, eq, exists, gt, inArray, isNull, lt, not, notExists, sql } from "drizzle-orm";
+import { and, count, eq, exists, gt, gte, inArray, isNotNull, isNull, lt, not, notExists, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
-import { emailHtml, emailText } from "../lambda/email-layout.mjs";
+import { emailHtml, emailText, meetingTime } from "../lambda/email-layout.mjs";
 import { bookingEmailConfigured, deliverBookingEmails, queueBookingEmails, sendSecurityEmail } from "./booking-email";
 import { reconcileSavedBookingReminder } from "./booking-reminders";
 import { getDb, type DbTransaction } from "./db";
@@ -31,7 +31,7 @@ export function listPeople(workspaceId: string) {
 
 type Executor = Pick<DbTransaction, "select">;
 async function colleague(database: Executor, workspaceId: string, id: string) {
-  const [person] = await database.select({ id: user.id, name: user.name, email: user.email, role: user.role, deactivatedAt: user.deactivatedAt, teamEmails: user.teamEmails, emailUnconfirmed: user.emailUnconfirmed })
+  const [person] = await database.select({ id: user.id, name: user.name, email: user.email, role: user.role, timezone: user.timezone, deactivatedAt: user.deactivatedAt, teamEmails: user.teamEmails, emailUnconfirmed: user.emailUnconfirmed })
     .from(user).where(and(eq(user.id, id), eq(user.workspaceId, workspaceId))).limit(1);
   if (!person) throw new PeopleError("This person isn’t in your workspace.", 404);
   return person;
@@ -57,7 +57,14 @@ export function changeRole(workspaceId: string, id: string, role: Role) {
   });
 }
 
-/** What somebody leaves behind. It names meetings by time and title only: who booked them stays private until they are handed over. */
+/** Meetings of a host at the same time as another meeting they have. */
+const clashing = (database: Executor, hostId: string, other: string) => {
+  const own = alias(booking, "own");
+  return and(coming(hostId), exists(database.select({ one: sql`1` }).from(own)
+    .where(and(eq(own.hostId, other), eq(own.status, "active"), not(eq(own.id, booking.id)), lt(own.startUtc, booking.endUtc), gt(own.endUtc, booking.startUtc)))))!;
+};
+
+/** What somebody leaves behind, in numbers only. The meetings themselves stay private until they are handed over. */
 export async function leaving(workspaceId: string, id: string, to?: string) {
   const database = getDb(), person = await colleague(database, workspaceId, id);
   await keepAnAdmin(database, workspaceId, id);
@@ -66,16 +73,20 @@ export async function leaving(workspaceId: string, id: string, to?: string) {
     database.select({ total: count() }).from(booking).where(coming(id)),
     database.select({ total: count() }).from(poll).where(and(eq(poll.hostId, id), eq(poll.status, "open"))),
   ]);
-  const work = { name: person.name, pages: pages.total, meetings: meetings.total, polls: polls.total, clashes: [] as { id: string; title: string; start: string; end: string }[], hours: true };
+  const work = { name: person.name, pages: pages.total, meetings: meetings.total, polls: polls.total, clashes: 0, hours: true };
   if (!to || to === id) return work;
   await colleague(database, workspaceId, to);
-  const own = alias(booking, "own");
-  const rows = await database.select({ id: booking.id, start: booking.startUtc, end: booking.endUtc, ...meetingFields }).from(booking)
-    .leftJoin(eventType, eq(booking.eventTypeId, eventType.id)).leftJoin(bookingLink, eq(booking.bookingLinkId, bookingLink.id)).leftJoin(poll, eq(booking.pollId, poll.id))
-    .where(and(coming(id), exists(database.select({ one: sql`1` }).from(own)
-      .where(and(eq(own.hostId, to), eq(own.status, "active"), lt(own.startUtc, booking.endUtc), gt(own.endUtc, booking.startUtc)))))).orderBy(booking.startUtc);
+  const [clashes] = await database.select({ total: count() }).from(booking).where(clashing(database, id, to));
   const [hours] = await database.select({ id: availabilityRange.id }).from(availabilityRange).where(eq(availabilityRange.userId, to)).limit(1);
-  return { ...work, hours: !!hours, clashes: rows.map(row => ({ id: row.id, title: meetingTitle(row), start: row.start.toISOString(), end: row.end.toISOString() })) };
+  return { ...work, hours: !!hours, clashes: clashes.total };
+}
+
+/** Event types somebody took over with a place in them, as long as they were not saved since. */
+export async function placesToCheck(hostId: string) {
+  const rows = await getDb().select({ id: eventType.id, from: user.name }).from(handedPage)
+    .innerJoin(eventType, eq(eventType.id, handedPage.eventTypeId)).innerJoin(user, eq(user.id, handedPage.userId))
+    .where(and(eq(eventType.userId, hostId), isNull(eventType.deletedAt), isNotNull(eventType.location), gte(user.deactivatedAt, eventType.updatedAt)));
+  return new Map(rows.map(({ id, from }) => [id, from]));
 }
 
 /** Moves everything that belongs to somebody's meetings. An event type keeps its limits and questions, and from now on uses the colleague's usual hours. */
@@ -138,18 +149,31 @@ export async function deactivate(admin: { id: string; workspaceId: string }, id:
   });
   await deliverBookingEmails(done.emails);
   for (let index = 0; index < done.ids.length; index += 10) await Promise.all(done.ids.slice(index, index + 10).map(reconcileSavedBookingReminder));
-  if (done.next.id !== admin.id && done.next.teamEmails && !done.next.emailUnconfirmed) await tellColleague(done.next, done.person.name, done.pages, meetings === "hand" ? done.ids.length : 0);
+  if (done.next.id !== admin.id && done.next.teamEmails && !done.next.emailUnconfirmed) await tellColleague(done.next, done.person.name, done.pages, meetings === "hand" ? done.ids : []);
   return { pages: done.pages, meetings: done.ids.length };
 }
 
 const some = (total: number, one: string) => `${total} ${one}${total === 1 ? "" : "s"}`;
 
-async function tellColleague(next: { name: string; email: string }, from: string, pages: number, meetings: number) {
+/** The meetings are theirs now, so this names the ones that clash, and the places that led to somebody else. */
+async function tellColleague(next: { id: string; email: string; timezone: string }, from: string, pages: number, ids: string[]) {
+  const meetings = ids.length;
   const parts = [pages ? some(pages, "event type") : "", meetings ? some(meetings, "coming meeting") : ""].filter(Boolean);
   if (!parts.length || !bookingEmailConfigured()) return;
+  const database = getDb();
+  const clashes = ids.length ? await database.select({ start: booking.startUtc, end: booking.endUtc, ...meetingFields }).from(booking)
+    .leftJoin(eventType, eq(booking.eventTypeId, eventType.id)).leftJoin(bookingLink, eq(booking.bookingLinkId, bookingLink.id)).leftJoin(poll, eq(booking.pollId, poll.id))
+    .where(and(inArray(booking.id, ids), clashing(database, next.id, next.id))).orderBy(booking.startUtc) : [];
+  const places = pages ? await database.select({ name: eventType.name, place: eventType.location }).from(eventType)
+    .where(and(eq(eventType.userId, next.id), inArray(eventType.id, [...(await placesToCheck(next.id)).keys()]))).orderBy(eventType.name) : [];
+  const few = (values: string[]) => [...values.slice(0, 10), ...(values.length > 10 ? [`and ${values.length - 10} more`] : [])].join("\n");
   const message = {
     heading: `You now have ${parts.join(" and ")}`, title: `${from} no longer takes meetings here, so an admin gave you their work.`,
-    rows: [], note: "Their links stay the same and now show your free times and your name. Past bookings and contacts are in your lists too. Add the coming meetings to your own calendar.",
+    rows: [
+      ...(clashes.length ? [{ label: "At the same time as a meeting you have", value: few(clashes.map(meeting => `${meetingTitle(meeting)}, ${meetingTime(meeting.start, meeting.end, next.timezone)}`)) }] : []),
+      ...(places.length ? [{ label: `Check the place, it was ${from}’s`, value: few(places.map(({ name, place }) => `${name}: ${place}`)) }] : []),
+    ],
+    note: "Their links stay the same and now show your free times and your name. Past bookings and contacts are in your lists too. Add the coming meetings to your own calendar.",
     action: { label: meetings ? "See your bookings" : "See your event types", url: new URL(meetings ? "/dashboard/bookings" : "/dashboard/event-type", process.env.DAYMARK_APP_URL).href },
   };
   const outcome = await sendSecurityEmail(next.email, message.heading.replace(/[\r\n]+/g, " "), { text: emailText(message), html: emailHtml(message) });

@@ -27,6 +27,7 @@ export async function POST(request: Request, context: RouteContext) {
   try {
     const cancelled = await cancelBookingAsHost({
       hostId,
+      by: hostId === session.user.id ? undefined : session.user.name,
       bookingId: id,
       reason: reason.value,
     });

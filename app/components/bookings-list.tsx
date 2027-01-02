@@ -87,10 +87,10 @@ export function BookingsList({ rows, extra, total, page, pageSize, view, search,
           return <tr key={row.id}>
             <td><div data-person=""><InitialsAvatar id={row.guest.email} name={row.guest.name} size="small" /><div>
               <button type="button" data-row-open="" aria-label={`${row.guest.name}, ${row.title}, ${when}`} onClick={() => show(row.id)}>{row.guest.name}</button>
-              <span data-wide="">{row.guest.email}</span><span data-narrow="">{row.title}</span><span data-narrow="">{when}</span>
+              <span data-wide="">{row.guest.email}</span><span data-narrow="">{row.title}</span><span data-narrow="">{when}</span>{row.clashes.length > 0 && <span data-narrow="">Clashes with another meeting</span>}
             </div></div></td>
             <td data-wide="">{row.title}</td>
-            <td data-wide=""><time dateTime={row.start}>{when}</time></td>
+            <td data-wide=""><time dateTime={row.start}>{when}</time>{row.clashes.length > 0 && <small data-clash="">Clashes with another meeting</small>}</td>
             <td><BookingStatus state={row.state} /></td>
             <td data-menu=""><RowMenu name={row.guest.name} actions={[
               { label: "Open", onSelect: () => show(row.id) },

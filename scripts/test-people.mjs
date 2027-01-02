@@ -152,6 +152,10 @@ export async function peopleJourney({ origin, database, databaseUrl, auth, provi
     await data(await change(ada, 'place', { location: 'Room 4' }));
     await data(await change(ada, 'reschedule', { startUtc: start('10') }));
     await data(await change(ada, 'reschedule', { startUtc: start('09') }));
+    // Sam hears who did it. The guest only deals with Sam.
+    await waitFor(2, 'sam' + at, 'Booking moved'); await waitFor(2, 'guesta' + at, 'Booking rescheduled');
+    for (const mail of [...sent('sam' + at, 'Booking moved'), ...sent('sam' + at, 'Place changed')]) assert.match(mail.text, /Changed by: Ada Quill/);
+    for (const mail of sent('guesta' + at, 'Booking rescheduled')) assert.doesNotMatch(mail.text, /Ada Quill/);
     assert.equal(sent('ada' + at, 'Sam Okoye shared their bookings with you').length, 1, 'A changed share sends no second email');
     // A share that outlived its workspace opens nothing.
     await database.query('INSERT INTO booking_share (owner_id, viewer_id, level) VALUES ($1,$2,$3)', [samId, olgaId, 'manage']);
@@ -160,13 +164,18 @@ export async function peopleJourney({ origin, database, databaseUrl, auth, provi
     await database.query('DELETE FROM booking_share WHERE viewer_id=$1', [olgaId]);
     await data(await sam.delete('/api/sharing', { data: { to: adaId } }));
     assert.doesNotMatch(await (await ada.get('/dashboard/bookings/' + secret)).text(), /guesta@/, 'It ends at once');
-    assert.equal((await change(ada, 'cancel', { reason: 'No' })).status(), 404);
+    assert.match((await data(await change(ada, 'cancel', { reason: 'No' }), 404)).error, /the sharing has ended/);
     await data(await share(sam, maraId, 'read')); await data(await share(ada, samId, 'read'));
 
     // Leaving
     const work = await data(await admin.get(`/api/people/${samId}/leaving?to=${adaId}`));
-    assert.deepEqual([work.pages, work.meetings, work.polls, work.clashes.length, work.hours], [1, 2, 0, 1, true]);
-    assert.doesNotMatch(JSON.stringify(work), /Guest/, 'The window names no guest');
+    assert.deepEqual([work.pages, work.meetings, work.polls, work.clashes, work.hours], [1, 2, 0, 1, true]);
+    // Only numbers, whoever is chosen. Which meetings they are stays private until the handover.
+    for (const to of [adaId, maraId]) {
+      const answer = await data(await admin.get(`/api/people/${samId}/leaving?to=${to}`));
+      assert.deepEqual(Object.entries(answer).map(([key, value]) => `${key} ${typeof value}`).sort(), ['clashes number', 'hours boolean', 'meetings number', 'name string', 'pages number', 'polls number']);
+      assert.doesNotMatch(JSON.stringify(answer), /Guest|Intro|T09:00/);
+    }
     assert.equal((await admin.delete(`/api/people/${samId}`, { data: { to: samId, meetings: 'hand' } })).status(), 400);
     assert.deepEqual(await data(await admin.delete(`/api/people/${samId}`, { data: { to: adaId, meetings: 'hand' } })), { pages: 1, meetings: 2 });
     assert.equal((await sam.get('/api/me')).status(), 401, 'The access ends at once');
@@ -175,6 +184,16 @@ export async function peopleJourney({ origin, database, databaseUrl, auth, provi
     assert.equal(back.code, 'DEACTIVATED');
     for (const guest of ['guesta' + at, 'guestb' + at]) await waitFor(1, guest, 'Your meeting is now with Ada Quill');
     await waitFor(1, 'ada' + at, 'You now have 1 event type and 2 coming meetings');
+    // Now they are Ada's, so she hears which one clashes, and where the place is still Sam's.
+    const news = provider.state.attempts.filter(({ payload }) => payload.to[0] === 'ada' + at && payload.text.startsWith('You now have')).at(-1).payload.text;
+    assert.match(news, /At the same time as a meeting you have: Intro with us, .*9:00/);
+    assert.doesNotMatch(news.split('\n').find(line => line.startsWith('At the same time')), /12:00/);
+    assert.match(news, /Check the place, it was Sam Okoye’s: Intro with us: Studio/);
+    assert.match(await (await ada.get('/dashboard/bookings')).text(), /Clashes with another meeting/);
+    assert.match(await (await ada.get('/dashboard/bookings/' + secret)).text(), /At the same time.*Guestc/s);
+    assert.match(await (await ada.get('/dashboard/event-type')).text(), /Check it, it was (?:<!-- -->)?Sam Okoye/);
+    const taken = (await database.query('SELECT event_type_id AS id FROM handed_page WHERE user_id=$1 AND slug=$2', [samId, 'intro'])).rows[0].id;
+    assert.match(await (await ada.get('/dashboard/event-type/' + taken)).text(), /This was Sam Okoye’s place/);
     assert.equal((await database.query('SELECT 1 FROM booking WHERE host_id=$1', [samId])).rowCount, 0);
     assert.equal((await database.query('SELECT 1 FROM contact WHERE host_id=$1', [samId])).rowCount, 0);
     assert.match(await (await ada.get('/dashboard/bookings/' + secret)).text(), /Guesta/);
@@ -198,8 +217,14 @@ export async function peopleJourney({ origin, database, databaseUrl, auth, provi
     assert.deepEqual(await data(await admin.delete(`/api/people/${adaId}`, { data: { to: maraId, meetings: 'cancel' } })), { pages: 2, meetings: 4 });
     for (const guest of ['guesta', 'guestb', 'guestc', 'guestd']) {
       await waitFor(1, guest + at, 'Booking cancelled');
+      const mail = provider.state.attempts.filter(({ payload }) => payload.to[0] === guest + at).at(-1).payload.text;
+      assert.match(mail, /Reason: Ada Quill no longer takes meetings here/);
+      assert.doesNotMatch(mail, /Cancelled by/, 'An admin did it, not the host who left');
       assert.equal((await anonymous.get(`/api/public/availability?username=sam-okoye&eventSlug=intro&date=${day}&tz=UTC`)).status(), 200);
     }
+    const cancelled = await (await anonymous.get('/booking/' + second.confirmationToken)).text();
+    assert.match(cancelled, /This meeting is cancelled/);
+    assert.match(cancelled, /<dt>Reason</); assert.doesNotMatch(cancelled, /<dt>Cancelled by</);
     assert.match(await (await anonymous.get('/sam-okoye/intro')).text(), /Mara Lindt/, 'A page handed over twice still opens');
 
     // Olga runs another workspace with Pia, and moves here with everything.

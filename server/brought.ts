@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
-import { and, count, eq, inArray, max, sql } from "drizzle-orm";
+import { and, count, desc, eq, inArray, max, sql } from "drizzle-orm";
 
-import type { DbTransaction } from "./db";
+import { getDb, type DbTransaction } from "./db";
 import { normalizeEmail } from "./profile-validation";
 import { booking, bookingAttendee, bookingEmail } from "./schema";
 
@@ -17,12 +17,14 @@ export class BroughtError extends Error {
 }
 export const notWithOthersMessage = "You can’t bring others to this meeting. Take the added people out.";
 
+const yourselfMessage = "You are in this meeting already. Take your own address out of the added people.";
+
 export function readBrought(value: unknown, guest: string): string[] {
   if (value === undefined) return [];
   if (!Array.isArray(value) || value.length > maxBrought) throw new BroughtError(`Add up to ${maxBrought} people.`);
   const emails = value.map(normalizeEmail);
   if (emails.some(email => email === null)) throw new BroughtError("Check the email addresses of the people you add.");
-  if (emails.includes(normalizeEmail(guest))) throw new BroughtError("You are in this meeting already. Take your own address out of the added people.");
+  if (emails.includes(normalizeEmail(guest))) throw new BroughtError(yourselfMessage);
   if (new Set(emails).size < emails.length) throw new BroughtError("You added the same address twice.");
   return emails as string[];
 }
@@ -31,11 +33,10 @@ export function readBrought(value: unknown, guest: string): string[] {
 export async function insertBrought(transaction: DbTransaction, bookingId: string, emails: string[]) {
   if (!emails.length) return;
   const [meeting] = await transaction.select({ guest: booking.inviteeEmail, timezone: booking.inviteeTimezone, ever: booking.broughtEver, left: booking.broughtLeft }).from(booking).where(eq(booking.id, bookingId));
-  // The guest cannot be brought a second time, including from the receipt page.
-  readBrought(emails, meeting.guest);
   const [now] = await transaction.select({
     brought: count(bookingAttendee.token), last: max(bookingAttendee.position), again: sql<string | null>`min(${bookingAttendee.email}) filter (where ${inArray(bookingAttendee.email, emails)})`,
   }).from(bookingAttendee).where(eq(bookingAttendee.bookingId, bookingId));
+  if (emails.includes(normalizeEmail(meeting.guest)!)) throw new BroughtError(yourselfMessage);
   if (now.again) throw new BroughtError(`${now.again} is in this meeting already.`);
   const left = emails.find(email => meeting.left.includes(email));
   if (left) throw new BroughtError(`${left} left this meeting and can’t be added again.`, 409);
@@ -63,4 +64,11 @@ export async function toldAbout(transaction: Pick<DbTransaction, "select">, book
   const rows = await transaction.select({ email: bookingEmail.recipient }).from(bookingEmail)
     .where(and(eq(bookingEmail.bookingId, bookingId), eq(bookingEmail.audience, "brought"), inArray(bookingEmail.status, ["accepted", "unknown"])));
   return new Set(rows.map(({ email }) => email));
+}
+
+/** For the guest's own page: who came away without the latest email. */
+export async function missedOut(bookingId: string) {
+  const rows = await getDb().selectDistinctOn([bookingEmail.recipient], { email: bookingEmail.recipient, status: bookingEmail.status }).from(bookingEmail)
+    .where(and(eq(bookingEmail.bookingId, bookingId), eq(bookingEmail.audience, "brought"))).orderBy(bookingEmail.recipient, desc(bookingEmail.revision));
+  return new Set(rows.filter(({ status }) => status === "limited" || status === "failed").map(({ email }) => email));
 }

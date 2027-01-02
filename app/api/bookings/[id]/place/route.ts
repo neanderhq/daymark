@@ -17,7 +17,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   if (hostId instanceof Response) return hostId;
 
   try {
-    await changeBookingPlace({ hostId, bookingId: id, place });
+    await changeBookingPlace({ hostId, by: hostId === session.user.id ? undefined : session.user.name, bookingId: id, place });
     return Response.json({ location: place });
   } catch (error) {
     return bookingActionErrorResponse(error);
