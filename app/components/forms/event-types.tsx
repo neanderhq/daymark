@@ -17,7 +17,7 @@ import { RowMenu } from "../row-menu";
 import { send, words } from "../send";
 import { Button, EmptyState, Input, Status, TextArea } from "../ui";
 
-export type EventRecord = { id: string; name: string; description: string | null; durationMinutes: number; location: string | null; slug: string; active: boolean; requireEmailCode: boolean; bringsOthers: boolean; team: boolean; isDefault: boolean; updatedAt: string; /** Booked and still to come. */ meetings: number };
+export type EventRecord = { id: string; name: string; description: string | null; durationMinutes: number; location: string | null; slug: string; active: boolean; requireEmailCode: boolean; bringsOthers: boolean; team: boolean; isDefault: boolean; updatedAt: string; /** Who had it before, until the place is checked and saved. */ from: string | null; /** Booked and still to come. */ meetings: number };
 /** What a colleague shows to the team. */
 export type TeamEvent = { id: string; name: string; description: string | null; durationMinutes: number; slug: string; active: boolean; requireEmailCode: boolean; bringsOthers: boolean; username: string | null; host: { id: string; name: string } };
 
@@ -59,9 +59,9 @@ export function EventTypes({ events, username, origin, canSendEmail, team, toget
         </tr></thead>
         <tbody>{events.map(event => <tr key={event.id}>
           <td><Link data-row-open="" href={`/dashboard/event-type/${event.id}`}>{event.name}</Link>
-            {event.description && <span data-wide="" data-clamp="">{event.description}</span>}<span data-narrow="">{event.durationMinutes} minutes</span></td>
+            {event.description && <span data-wide="" data-clamp="">{event.description}</span>}{events.some(other => other !== event && other.name === event.name) && <span>/{event.slug}</span>}<span data-narrow="">{event.durationMinutes} minutes</span>{event.from && <span data-narrow="">Check the place</span>}</td>
           <td data-wide="">{event.durationMinutes} minutes</td>
-          <td data-wide="">{event.location ?? "No place set"}</td>
+          <td data-wide="">{event.location ?? "No place set"}{event.from && <small data-clash="">Check it, it was {event.from}’s</small>}</td>
           {together && <td data-wide="">{event.team ? "Shown" : "Not shown"}</td>}
           <td>{event.active ? <Status tone="success">Open</Status> : <Status tone="neutral">Paused</Status>}</td>
           <td data-link-column=""><CopyButton icon value={path(event) && origin + path(event)} disabled={!event.active} name={event.name} /></td>
@@ -128,7 +128,7 @@ function EventFields({ event, form, set, name, slug, slugError, hint, together, 
   return <>
     <Input id="event-name" label="Name" maxLength={80} required value={form.name} onChange={({ target }) => name ? name(target.value) : set({ name: target.value })} />
     <DurationField id="event-duration" value={form.duration} onChange={duration => set({ duration })} />
-    <Input id="event-location" label="Where" optional maxLength={500} hint={`${hint ?? ""}A video link, a phone number or an address. Guests see it when they book and in their emails.`} value={form.location} onChange={({ target }) => set({ location: target.value })} />
+    <Input id="event-location" label="Where" optional maxLength={500} hint={event?.from && event.location ? `This was ${event.from}’s place. Check it, change it if you need to, and save.` : `${hint ?? ""}A video link, a phone number or an address. Guests see it when they book and in their emails.`} value={form.location} onChange={({ target }) => set({ location: target.value })} />
     <TextArea id="event-description" label="Description" optional rows={4} maxLength={2000} value={form.description} onChange={({ target }) => set({ description: target.value })} />
     {event && !event.isDefault
       ? <div data-field=""><span>Link</span><p data-plain="">{address}/{event.slug}</p><p>The link stays as it is, so links you already shared keep working.</p></div>
@@ -180,6 +180,6 @@ export function EventDetails({ event, together, address, canSendEmail }: { event
   return <form data-panel="" aria-labelledby="section-title" onSubmit={save.submit}>
     <LeaveGuard unsaved={unsaved} />
     <div data-form="" data-record-page=""><EventFields event={event} form={form} set={set} slugError={save.errorFor("slug")} together={together} address={address} canSendEmail={canSendEmail} asked={kept.requireEmailCode} /></div>
-    <SaveFoot save={save} unsaved={unsaved} action="Save" />
+    <SaveFoot save={save} unsaved={unsaved} ready={unsaved || !!(event.from && event.location)} action="Save" />
   </form>;
 }

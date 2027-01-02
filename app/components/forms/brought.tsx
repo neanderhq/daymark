@@ -34,12 +34,12 @@ export function PeopleFields({ people, set, max, disabled, note }: { people: str
 }
 
 /** On the guest's own page: who comes along, and changing that. */
-export function BroughtPeople({ token, people, canAdd, canRemove, max, guestEmail }: { token: string; people: string[]; canAdd: boolean; canRemove: boolean; max: number; guestEmail: string }) {
+export function BroughtPeople({ token, people, canAdd, canRemove, max, guestEmail }: { token: string; people: { email: string; /** The latest email did not go out. */ missed: boolean }[]; canAdd: boolean; canRemove: boolean; max: number; guestEmail: string }) {
   const router = useRouter(), [adding, setAdding] = useState(false), [removing, setRemoving] = useState<string>();
   if (!people.length && !canAdd) return null;
   return <section data-brought-list="" aria-label="Others who come with you">
     <h3>Others who come with you</h3>
-    {people.length > 0 ? <ul aria-live="polite">{people.map(email => <li key={email}><span>{email}</span>
+    {people.length > 0 ? <ul aria-live="polite">{people.map(({ email, missed }) => <li key={email}><span>{email}{missed && <small>Our latest email didn’t go out to them. Forward yours, or tell them yourself.</small>}</span>
       {canRemove && <Tip label="Take off"><IconButton type="button" variant="ghost" size="icon" aria-label={`Take off ${email}`} onClick={() => setRemoving(email)}><X aria-hidden /></IconButton></Tip>}</li>)}</ul>
       : <p>Nobody yet.</p>}
     {canAdd && people.length < max && <div><Button type="button" variant="secondary" onClick={() => setAdding(true)}><Plus aria-hidden />Add people</Button></div>}

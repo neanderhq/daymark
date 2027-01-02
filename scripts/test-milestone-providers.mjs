@@ -25,7 +25,7 @@ export async function controlledProviders({ proxyMail = true, onMail } = {}) {
       if(path.pathname.startsWith('/scheduler/schedules/')){
         assert.match(request.headers.authorization,/^AWS4-HMAC-SHA256 /);
         const name=decodeURIComponent(path.pathname.split('/').at(-1));
-        assert.match(name,/^daymark-[0-9a-f]{48}$/);
+        assert.match(name,/^daymark-[0-9a-f]{48}(?:-[0-9a-f]{6})?$/);
         const body=raw?JSON.parse(raw):{};
         assert.equal(body.GroupName??path.searchParams.get('groupName'),'fixture-schedules');
         state.scheduleCalls.push({method:request.method,name,body});

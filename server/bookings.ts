@@ -551,7 +551,7 @@ async function writeBooking(input: NewBooking, publicChecks?: { proof?: BookingR
 }
 
 type BookingActionSelector =
-  | { kind: "host"; hostId: string; bookingId: string }
+  | { kind: "host"; hostId: string; bookingId: string; /** The colleague who does it for the host. */ by?: string }
   | { kind: "invitee"; confirmationToken: string };
 
 type BookingTransaction = Parameters<Parameters<ReturnType<typeof getDb>["transaction"]>[0]>[0];
@@ -619,7 +619,7 @@ async function cancelBooking(selector: BookingActionSelector, actor: "host" | "i
       .where(and(eq(booking.id, existing.id), eq(booking.status, "active"), gt(booking.startUtc, now)))
       .returning({ id: booking.id });
     if (!cancelled) throw new BookingNotAvailableError();
-    const deliveryIds = await queueBookingEmails(transaction, cancelled.id, "cancelled");
+    const deliveryIds = await queueBookingEmails(transaction, cancelled.id, "cancelled", undefined, undefined, selector.kind === "host" ? selector.by : undefined);
     return { cancelled, deliveryIds };
   });
   await deliverBookingEmails(result.deliveryIds);
@@ -627,8 +627,8 @@ async function cancelBooking(selector: BookingActionSelector, actor: "host" | "i
   return result.cancelled;
 }
 
-export function cancelBookingAsHost(input: { hostId: string; bookingId: string; reason?: unknown }) {
-  return cancelBooking({ kind: "host", hostId: input.hostId, bookingId: input.bookingId }, "host", input.reason);
+export function cancelBookingAsHost(input: { hostId: string; bookingId: string; by?: string; reason?: unknown }) {
+  return cancelBooking({ kind: "host", hostId: input.hostId, bookingId: input.bookingId, by: input.by }, "host", input.reason);
 }
 
 export function cancelBookingByConfirmationToken(input: { confirmationToken: string; reason?: unknown }) {
@@ -700,7 +700,7 @@ async function rescheduleBooking(selector: BookingActionSelector, startUtc: Date
     if (!updated) throw new BookingNotAvailableError();
 
     await upsertBookingContact(transaction, existing.hostId, existing.inviteeName, existing.inviteeEmail);
-    const deliveryIds = await queueBookingEmails(transaction, updated.id, "rescheduled");
+    const deliveryIds = await queueBookingEmails(transaction, updated.id, "rescheduled", undefined, undefined, selector.kind === "host" ? selector.by : undefined);
     return { updated, deliveryIds };
   }).catch(async (error: unknown) => {
     await recordCalendarFailure(error);
@@ -712,7 +712,7 @@ async function rescheduleBooking(selector: BookingActionSelector, startUtc: Date
 }
 
 /** For one meeting. Everybody in it gets an email, unless the place is the same as before. */
-export async function changeBookingPlace({ hostId, bookingId, place }: { hostId: string; bookingId: string; place: string | null }) {
+export async function changeBookingPlace({ hostId, bookingId, by, place }: { hostId: string; bookingId: string; by?: string; place: string | null }) {
   const deliveryIds = await getDb().transaction(async (transaction) => {
     const existing = await getLockedBooking(transaction, { kind: "host", hostId, bookingId });
     if (existing.status !== "active" || existing.startUtc.getTime() <= Date.now()) throw new BookingNotAvailableError();
@@ -722,14 +722,14 @@ export async function changeBookingPlace({ hostId, bookingId, place }: { hostId:
       .leftJoin(poll, eq(booking.pollId, poll.id)).where(eq(booking.id, existing.id));
     if (meetingLocation(meeting) === place) return [];
     await transaction.update(booking).set({ location: place ?? "", placeChanges: existing.placeChanges + 1, updatedAt: new Date() }).where(eq(booking.id, existing.id));
-    return queueBookingEmails(transaction, existing.id, "place");
+    return queueBookingEmails(transaction, existing.id, "place", undefined, undefined, by);
   });
   await deliverBookingEmails(deliveryIds);
   if (deliveryIds.length) await reconcileSavedBookingReminder(bookingId);
 }
 
-export function rescheduleBookingAsHost(input: { hostId: string; bookingId: string; startUtc: Date }) {
-  return rescheduleBooking({ kind: "host", hostId: input.hostId, bookingId: input.bookingId }, input.startUtc);
+export function rescheduleBookingAsHost(input: { hostId: string; bookingId: string; by?: string; startUtc: Date }) {
+  return rescheduleBooking({ kind: "host", hostId: input.hostId, bookingId: input.bookingId, by: input.by }, input.startUtc);
 }
 
 export function rescheduleBookingByConfirmationToken(input: { confirmationToken: string; startUtc: Date }) {

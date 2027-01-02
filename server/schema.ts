@@ -477,6 +477,7 @@ export const bookingReminder = pgTable("booking_reminder", {
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 });
 
+export type ReminderDelivery = "sent" | "refused" | "unknown";
 /** One entry in the scheduler for each time before the meeting. Who gets it is decided when it is sent. */
 export const meetingReminder = pgTable("meeting_reminder", {
   bookingId: text("booking_id").notNull().references(() => booking.id, { onDelete: "cascade" }),
@@ -489,6 +490,11 @@ export const meetingReminder = pgTable("meeting_reminder", {
   /** What it means for the guest. The host may still get one when the guest does not. */
   status: text("status").$type<BookingReminderStatus>().notNull(),
   scheduledFor: timestamp("scheduled_for").notNull(),
+  /** What became of it for each person. Without a word from the sender it stays unknown and is never sent again. */
+  deliveries: jsonb("deliveries").$type<Record<string, ReminderDelivery>>().default({}).notNull(),
+  attempts: integer("attempts").default(0).notNull(),
+  /** The next try, for those whose email was clearly refused. */
+  retryAt: timestamp("retry_at"),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 }, (table) => [primaryKey({ columns: [table.bookingId, table.minutes] })]);
 

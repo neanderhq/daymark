@@ -25,7 +25,7 @@ export async function POST(request: Request, context: RouteContext) {
   if (hostId instanceof Response) return hostId;
 
   try {
-    const updated = await rescheduleBookingAsHost({ hostId, bookingId: id, startUtc });
+    const updated = await rescheduleBookingAsHost({ hostId, by: hostId === session.user.id ? undefined : session.user.name, bookingId: id, startUtc });
     return Response.json({ ...updated, startUtc: startUtc.toISOString() });
   } catch (error) {
     return bookingActionErrorResponse(error);

@@ -42,7 +42,7 @@ export async function bookingAccess(viewerId: string, bookingId: string): Promis
 /** The host whose booking somebody may change, or the answer for everybody else. */
 export async function managedHost(viewerId: string, bookingId: string): Promise<string | Response> {
   const access = await bookingAccess(viewerId, bookingId);
-  if (!access) return Response.json({ error: "Booking not found." }, { status: 404 });
+  if (!access) return Response.json({ error: "You can’t open this booking any more. If a colleague shared it with you, the sharing has ended." }, { status: 404 });
   if (access.level === "read") return Response.json({ error: "You can see this meeting but not change it." }, { status: 403 });
   return access.hostId;
 }

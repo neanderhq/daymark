@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, type ReactNode } from "react";
 import type { BookingRecord } from "../../server/booking-records";
@@ -8,7 +9,7 @@ import { BookingActions, type BookingMode } from "./booking-confirmation-actions
 import { FormWindow, useSave } from "./form-drawer";
 import { InitialsAvatar } from "./initials-avatar";
 import { notify } from "./notices";
-import { span } from "./reminder-words";
+import { listed, span } from "./reminder-words";
 import { send } from "./send";
 import { Input, Status, type Tone } from "./ui";
 
@@ -41,8 +42,16 @@ const sent: Record<BookingRecord["emails"][number]["status"], string> = {
 };
 
 /** What became of one reminder, or when it goes out. */
-function reminderNow({ status, at, sent, host }: BookingRecord["reminders"][number], off: boolean, timezone: string, you: string, others: boolean) {
-  if (sent) return "Sent";
+function reminderNow({ status, at, sent, deliveries, retryAt, host }: BookingRecord["reminders"][number], off: boolean, timezone: string, you: string, others: boolean) {
+  if (sent) {
+    const missed = Object.keys(deliveries).filter(to => deliveries[to] === "refused"), all = Object.keys(deliveries).length;
+    const open = Object.values(deliveries).includes("unknown");
+    if (missed.length) {
+      const some = missed.length < all, who = !some ? "" : ` to ${listed([...(missed.includes("guest") ? ["the guest"] : []), ...(missed.some(to => to !== "guest" && to !== "host") ? ["somebody the guest brought"] : []), ...(missed.includes("host") ? [you] : [])])}`;
+      return `Not sent${who}${retryAt && new Date(retryAt).getTime() > Date.now() - 120_000 ? " yet" : ""}. The email service refused it.${retryAt && new Date(retryAt).getTime() > Date.now() - 120_000 ? ` The next try is at ${formatInstant(new Date(retryAt), timezone)}.` : ""}`;
+    }
+    return !open ? "Sent" : new Date(sent).getTime() > Date.now() - 120_000 ? "Being sent" : "May not have arrived";
+  }
   if (status === "unconfigured") return "Not sent. This app can’t send emails yet.";
   if (status === "too-soon") return "Not sent. It was too late for this one.";
   if (status === "failed") return "May not arrive";
@@ -74,6 +83,7 @@ export function BookingDetail({ record, timezone, rules, mode }: { record: Booki
     <Person name={guest.name} email={guest.email} note={<BookingStatus state={record.state} />} />
     <Facts items={[
       ["When", <>{formatSpan(start, end, timezone)}<small>{zoneName(timezone, start)}</small></>],
+      ["At the same time", record.clashes.length > 0 && <ul>{record.clashes.map(({ id, title, guest: name, start, end }) => <li key={id}><Link data-link="" href={`/dashboard/bookings/${id}`}>{title} with {name}</Link><small>{formatSpan(new Date(start), new Date(end), timezone)}</small></li>)}</ul>],
       ["For the guest", elsewhere && <>{formatSpan(start, end, guest.timezone)}<small>{zoneName(guest.timezone, start)}</small></>],
       ["Where", <>{record.place ? <Place place={record.place} /> : change ? "No place set. Tell the guest where to meet." : "No place set."}
         {change && <div><button type="button" data-link="" onClick={() => setPlacing(true)}>{record.place ? "Change place" : "Add a place"}</button></div>}</>],
@@ -82,7 +92,7 @@ export function BookingDetail({ record, timezone, rules, mode }: { record: Booki
       ["Reason", record.reason],
       ["Earlier times", record.earlier.length > 0 && <ul>{record.earlier.map((time, index) => <li key={index}>{formatInstant(new Date(time), timezone)}</li>)}</ul>],
     ]} />
-    {change && <BookingActions key={mode} initial={mode} authorization={{ kind: "host", bookingId: record.id }} username={record.source === "one-off" ? null : rules.username}
+    {change && <BookingActions key={mode} initial={mode} authorization={{ kind: "host", bookingId: record.id }} also={!record.attendees.length ? undefined : record.brought ? "brought" : "guests"} username={record.source === "one-off" ? null : rules.username}
       eventSlug={record.eventSlug ?? ""} durationMinutes={Math.round((end.getTime() - start.getTime()) / 60_000)} timezone={timezone} horizonDays={record.source === "poll" ? null : record.horizonDays ?? rules.horizonDays} />}
     {placing && change && <ChangePlace record={record} canSendEmail={rules.canSendEmail} close={() => setPlacing(false)} />}
     {rules.colleague && !change && record.state === "upcoming" && <p data-field-note="">Only {rules.colleague.name} can move or cancel this meeting.</p>}

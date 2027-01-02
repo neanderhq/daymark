@@ -30,4 +30,6 @@ export function bookingRevision({ history, placeChanges, cancelled = false }: { 
 }
 
 /** Guest's words for somebody else's mailbox: short and without links. */
-export const plainWords = (value: string) => value.replace(/(?:[a-z][a-z\d+.-]*:\/\/|www\.)\S+/gi, "[link removed]").slice(0, 200);
+export const plainWords = (value: string) => value.replace(/(?:[a-z][a-z\d+.-]*:\/\/|www\.)\S+/gi, "[link removed]")
+  // Mail apps turn "shop.com" into a link as well. With a space after the dot they don't, and "Dr.Meier" stays a name.
+  .replace(/(?<=\S)[.。．｡](?=[\p{L}\p{N}])/gu, ". ").slice(0, 200);

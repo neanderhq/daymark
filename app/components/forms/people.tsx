@@ -3,7 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { ArrowRightLeft, CalendarX2, Plus, ShieldCheck, UserRound } from "lucide-react";
-import { formatInstant, formatSpan } from "../../../server/timezone";
+import { formatInstant } from "../../../server/timezone";
 import { PanelHeading } from "../app-shell";
 import { ChoiceCards } from "../choice-cards";
 import { Confirm } from "../confirm-action";
@@ -19,7 +19,7 @@ type Role = "admin" | "member";
 type Person = { id: string; name: string; email: string; role: Role; pages: number; active: boolean };
 type Invitation = { id: string; email: string; role: Role; link: string; sent: boolean; until: string; ended: boolean };
 type Invited = { email: string; sent: boolean; link: string };
-type Leaving = { name: string; pages: number; meetings: number; polls: number; hours: boolean; clashes: { id: string; title: string; start: string; end: string }[] };
+type Leaving = { name: string; pages: number; meetings: number; polls: number; hours: boolean; /** How many. Which ones stays private until they are handed over. */ clashes: number };
 
 const roles = { admin: "Admin", member: "Member" };
 const roleCards = [
@@ -49,7 +49,7 @@ function Invite({ canEmail, close }: { canEmail: boolean; close: () => void }) {
 }
 
 /** Asks who takes over before the access ends, and shows what that person gets. */
-function Leave({ person, others, me, timezone, canEmail, close }: { canEmail: boolean; person: Person; others: Person[]; me: string; timezone: string; close: () => void }) {
+function Leave({ person, others, me, canEmail, close }: { canEmail: boolean; person: Person; others: Person[]; me: string; close: () => void }) {
   const router = useRouter();
   const [to, setTo] = useState(others.length === 1 ? others[0].id : ""), [meetings, setMeetings] = useState("hand"), [work, setWork] = useState<Leaving>(), [problem, setProblem] = useState("");
   useEffect(() => {
@@ -72,17 +72,16 @@ function Leave({ person, others, me, timezone, canEmail, close }: { canEmail: bo
       {options.length > 8 ? <SearchSelect id="leave-to" label="New host" value={to} options={options} onChange={value => { save.clear(); setTo(value); }} />
         : <Choice id="leave-to" value={to} options={options} placeholder="Choose somebody" onChange={value => { save.clear(); setTo(value); }} />}
     </Field>
-    {!!work?.clashes.length && to && <div data-clashes="" role="status">
-      <strong>{work.clashes.length === 1 ? "1 meeting clashes" : `${work.clashes.length} meetings clash`} with one that {nextName} already {next?.id === me ? "have" : "has"}</strong>
-      <ul>{work.clashes.slice(0, 5).map(meeting => <li key={meeting.id}><span>{meeting.title}</span>{formatSpan(new Date(meeting.start), new Date(meeting.end), timezone)}</li>)}</ul>
-      {work.clashes.length > 5 && <p>and {work.clashes.length - 5} more</p>}
+    {!!work?.clashes && next && <div data-clashes="" role="status">
+      <strong>{work.clashes === 1 ? "1 meeting clashes" : `${work.clashes} meetings clash`} with one that {nextName} already {next.id === me ? "have" : "has"}</strong>
+      <p>{next.id === me ? "Your bookings show which ones" : `${next.name} sees which ones`} after the handover.</p>
     </div>}
     {!!work?.meetings && <div data-field=""><span>Coming meetings</span>
       <ChoiceCards legend="Coming meetings" value={meetings} onChange={setMeetings} options={[
         { value: "hand", label: "Hand over", note: "At the same time and place", icon: ArrowRightLeft }, { value: "cancel", label: "Cancel", note: "Guests can book again", icon: CalendarX2 },
       ]} />
       <p>{canEmail ? "Every guest gets an email about it." : "This app can’t send emails yet, so tell the guests yourself."}</p></div>}
-    <p data-field-note="">The links keep working, with the new host’s name, free times and questions. Past bookings, answers and contacts go to the new host too. {person.name} can’t sign in from now on.</p>
+    <p data-field-note="">The links keep working, with the new host’s name, free times and questions. Places such as video links stay as they are until the new host changes them. Past bookings, answers and contacts go to the new host too. {person.name} can’t sign in from now on.</p>
     {problem && <ErrorField>{problem}</ErrorField>}
   </FormWindow>;
 }
@@ -106,7 +105,7 @@ export function People({ me, people, invited, timezone, canEmail }: { me: string
         <thead><tr><th scope="col">Name</th><th scope="col" data-wide="">Role</th><th scope="col">Status</th><th scope="col" data-wide="">Event types</th><th scope="col" data-menu=""><span className="sr-only">Actions</span></th></tr></thead>
         <tbody>
           {people.map(person => <tr key={person.id}>
-            <td><div data-person=""><InitialsAvatar id={person.id} name={person.name} size="small" /><div><strong>{person.name}{person.id === me && " (you)"}</strong><span>{person.email}</span></div></div></td>
+            <td><div data-person=""><InitialsAvatar id={person.id} name={person.name} size="small" /><div><strong>{person.name}{person.id === me && " (you)"}</strong><span>{person.email}</span>{person.active && person.role === "admin" && <span data-narrow="">{roles.admin}</span>}</div></div></td>
             <td data-wide="">{person.active ? roles[person.role] : "None"}</td>
             <td><Status tone={person.active ? "success" : "neutral"}>{person.active ? "Active" : "Deactivated"}</Status></td>
             <td data-wide="">{person.pages || "None"}</td>
@@ -131,7 +130,7 @@ export function People({ me, people, invited, timezone, canEmail }: { me: string
       </table>
     </div>
     {inviting && <Invite canEmail={canEmail} close={() => setInviting(false)} />}
-    {leaving && <Leave person={leaving} others={active.filter(({ id }) => id !== leaving.id)} me={me} timezone={timezone} canEmail={canEmail} close={() => setLeaving(undefined)} />}
+    {leaving && <Leave person={leaving} others={active.filter(({ id }) => id !== leaving.id)} me={me} canEmail={canEmail} close={() => setLeaving(undefined)} />}
     <Confirm open={!!cancelling} title={`Cancel the invitation for ${cancelling?.email ?? ""}?`} description="The link stops working. You can invite them again." action="Cancel invitation" onClose={() => setCancelling(undefined)}
       onConfirm={async () => { await send(`/api/people/invitations/${cancelling!.id}`, "DELETE"); notify("Invitation cancelled."); router.refresh(); }} />
   </div>;

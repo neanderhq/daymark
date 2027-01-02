@@ -905,6 +905,60 @@ try {
       for(const row of await stored(another.id)){assert.equal(row.status,'cancelled');assert.equal(provider.state.schedules.has(row.schedule_name),false);}
       for(const old of waiting)assert.deepEqual(await fire(old),[],'A cancelled meeting reminds nobody');
       assert.equal((await visitor.post('/api/public/bookings/'+another.confirmationToken+'/reminders',{data:{on:false}})).status(),409);
+
+      // Refused by the email service: tried again for those who got nothing, and never twice for the others.
+      await choose([{ minutes: 60, host: true }, { minutes: 1440, host: false }]);
+      const codesBefore=(await db.query('SELECT id FROM verification')).rows.map(({id})=>id);
+      const lost=await data(await book(defaultEvent.slug,at(3,10),'refused-proof'),201),lostGuest=email('refused-proof');
+      await choose(event.reminders);
+      const page=async()=>(await (await owner.get('/dashboard/bookings/'+lost.id)).text()).replaceAll('<!-- -->','');
+      const caught=SESv2Client.prototype.send;let refused=[],lostReply=false;
+      const no=Object.assign(new Error('Fictional refusal'),{$metadata:{httpStatusCode:429}});
+      SESv2Client.prototype.send=async command=>{if(refused.includes(command.input.Destination.ToAddresses[0]))throw no;const answer=await caught(command);if(lostReply)throw new Error('Reply lost');return answer;};
+      const [dayRow,hourRow]=await stored(lost.id),[day,soon]=payloads([dayRow,hourRow]);
+      const inMinutes=({expression})=>(Date.parse(expression.slice(3,-1)+'Z')-Date.now())/60_000;
+      refused=[lostGuest];assert.deepEqual(await fire(day),[]);
+      let [again]=await stored(lost.id);assert.deepEqual(again.deliveries,{guest:'refused'});assert.notEqual(again.schedule_name,dayRow.schedule_name);
+      let [retry]=payloads([again]);assert.ok(inMinutes(retry)>0.5&&inMinutes(retry)<2.1,'Soon tried again');
+      assert.match(await page(),/Not sent yet\. The email service refused it\. The next try is at/);
+      assert.deepEqual(await fire(retry),[]);[again]=await stored(lost.id);assert.equal(again.attempts,2);[retry]=payloads([again]);assert.ok(inMinutes(retry)>2.5,'Later each time');
+      refused=[];assert.deepEqual(await fire(retry),[lostGuest],'Email works again');
+      for(const old of [day,retry])assert.deepEqual(await fire(old),[],'Never twice');
+      assert.doesNotMatch(await page(),/Not sent/);
+      assert.equal((await stored(lost.id))[0].retry_at,null);
+
+      // The host got theirs, so only the guest is tried again. A move ends the wait.
+      refused=[lostGuest];assert.deepEqual(await fire(soon),[hostAddress]);
+      [,again]=await stored(lost.id);assert.deepEqual(again.deliveries,{guest:'refused',host:'sent'});[retry]=payloads([again]);
+      assert.match(await page(),/Not sent to the guest yet/);
+      await data(await owner.post(`/api/bookings/${lost.id}/place`,{data:{location:'Studio 10'}}));
+      const [,placed]=await stored(lost.id);assert.equal(placed.schedule_name,again.schedule_name);const [fresh]=payloads([placed]);
+      refused=[];assert.deepEqual(await fire(retry),[],'The key of the earlier version is gone');assert.deepEqual(await fire(fresh),[lostGuest],'A new place loses no reminder');assert.match(sent[0].text,/Where: Studio 10/);
+      await data(await visitor.post('/api/public/bookings/'+lost.confirmationToken+'/reschedule',{data:{startUtc:at(3,11)}}));
+      const renewed=await stored(lost.id);assert.ok(renewed.every(row=>row.claimed_at===null&&row.attempts===0&&!Object.keys(row.deliveries).length),'A new time starts anew');
+      const [dayAnew,hourAnew]=payloads(renewed);
+
+      // No answer: it may have arrived, so it is not sent again.
+      lostReply=true;assert.deepEqual(await fire(dayAnew),[lostGuest]);lostReply=false;
+      [again]=await stored(lost.id);assert.deepEqual([again.deliveries,again.retry_at],[{guest:'unknown'},null]);assert.deepEqual(await fire(dayAnew),[]);
+      await db.query("UPDATE meeting_reminder SET claimed_at=claimed_at-interval '5 minutes' WHERE booking_id=$1 AND minutes=1440",[lost.id]);
+      assert.match(await page(),/May not have arrived/);
+
+      // Too close to the meeting for another try: the page says so. Cancelled: nothing is tried again.
+      const start=(await db.query('SELECT start_utc FROM booking WHERE id=$1',[lost.id])).rows[0].start_utc;
+      refused=[lostGuest,hostAddress];
+      await db.query("UPDATE booking SET start_utc=(now() at time zone 'UTC')+interval '100 seconds' WHERE id=$1",[lost.id]);
+      assert.deepEqual(await fire(hourAnew),[]);assert.equal((await stored(lost.id))[1].retry_at,null);
+      assert.match(await page(),/Not sent\. The email service refused it\./);
+      await db.query('UPDATE booking SET start_utc=$2 WHERE id=$1',[lost.id,start]);
+      const last=await data(await book(defaultEvent.slug,at(3,12),'refused-cancel'),201);refused=[email('refused-cancel')];
+      await fire(payloads(await stored(last.id))[0]);[again]=await stored(last.id);assert.ok(again.retry_at);[retry]=payloads([again]);
+      await data(await visitor.post('/api/public/bookings/'+last.confirmationToken+'/cancel',{data:{}}));refused=[];
+      assert.equal(provider.state.schedules.has(again.schedule_name),false);assert.deepEqual(await fire(retry),[]);
+      await data(await visitor.post('/api/public/bookings/'+lost.confirmationToken+'/cancel',{data:{}}));
+      // The suite shares one window of the host's code limit.
+      await db.query('DELETE FROM verification WHERE NOT (id=ANY($1))',[codesBefore]);
+      assert.equal((await visitor.post('/api/public/booking-reminder/result',{data:{...day.payload,claimKey:'0'.repeat(64),results:{guest:'refused'}}})).status(),404);
     }finally{
       SESv2Client.prototype.send=send;
       for(const[key,value]of Object.entries(kept))if(value===undefined)delete process.env[key];else process.env[key]=value;
@@ -966,22 +1020,64 @@ try {
     // A reminder goes to the guest and to everybody who still comes.
     const sent=[],send=SESv2Client.prototype.send,kept={NEANDER_EMAIL_FROM:process.env.NEANDER_EMAIL_FROM,AWS_SES_CONFIGURATION_SET:process.env.AWS_SES_CONFIGURATION_SET};
     Object.assign(process.env,{NEANDER_EMAIL_FROM:'daymark@example.invalid',AWS_SES_CONFIGURATION_SET:'fixture-config'});
-    SESv2Client.prototype.send=async command=>{sent.push(command.input.Destination.ToAddresses[0]);return{MessageId:'fixture'}};
+    let refused=one;
+    SESv2Client.prototype.send=async command=>{const to=command.input.Destination.ToAddresses[0];if(to===refused)throw Object.assign(new Error('Fictional refusal'),{$metadata:{httpStatusCode:429}});sent.push(to);return{MessageId:'fixture'}};
     try{
-      const row=(await db.query('SELECT schedule_name FROM meeting_reminder WHERE booking_id=$1 AND minutes=60',[created.id])).rows[0];
-      const payload=JSON.parse(provider.state.schedules.get(row.schedule_name).Target.Input);
-      await handler(payload);assert.deepEqual(sent.sort(),[guestAddress,one,later].sort());
-      sent.length=0;await handler(payload);assert.deepEqual(sent,[]);
+      const waiting=async()=>JSON.parse(provider.state.schedules.get((await db.query('SELECT schedule_name FROM meeting_reminder WHERE booking_id=$1 AND minutes=60',[created.id])).rows[0].schedule_name).Target.Input);
+      const payload=await waiting();
+      await handler(payload);assert.deepEqual(sent.sort(),[guestAddress,later].sort());
+      assert.match((await (await owner.get('/dashboard/bookings/'+created.id)).text()).replaceAll('<!-- -->',''),/Not sent to somebody the guest brought yet/);
+      refused='';sent.length=0;
+      const retry=await waiting();await handler(retry);assert.deepEqual(sent,[one],'Another try is only for the one who got nothing');
+      sent.length=0;await handler(retry);await handler(payload);assert.deepEqual(sent,[]);
     }finally{SESv2Client.prototype.send=send;for(const[key,value]of Object.entries(kept))if(value===undefined)delete process.env[key];else process.env[key]=value;}
 
     // Not more than five at once, nor ten over the whole life of a meeting.
     for(let index=0;index<6;index++){await data(await visitor.post(path+'/people',{data:{people:[email('cycle-'+index)]}}));await data(await visitor.delete(path+'/people',{data:{email:email('cycle-'+index)}}));}
     assert.equal((await visitor.post(path+'/people',{data:{people:[email('cycle-6')]}})).status(),409);assert.equal(mails(email('cycle-6')).length,0);
 
-    await data(await visitor.post(path+'/cancel',{data:{}}));
+    assert.match((await data(await visitor.post(path+'/people',{data:{people:[guestAddress.toUpperCase()]}}),400)).error,/You are in this meeting already/);
+
+    // A window gives the keyboard back to the button that opened it.
+    await guest.goto(origin.origin+guestOnly);
+    for(const name of ['Cancel meeting','Take off '+one]){
+      const opener=guest.getByRole('button',{name});await opener.focus();await guest.keyboard.press('Enter');await expect(guest.getByRole('alertdialog')).toBeVisible();
+      if(name==='Cancel meeting')await expect(guest.getByText('Only the host can read it.')).toBeVisible();
+      await guest.keyboard.press('Escape');await expect(guest.getByRole('alertdialog')).toHaveCount(0);await expect(opener).toBeFocused();
+    }
+
+    // The reason is for the host alone, as the field says.
+    const hostAddress=(await db.query('SELECT email FROM "user" WHERE id=$1',[host.id])).rows[0].email;
+    await data(await visitor.post(path+'/cancel',{data:{reason:'Fictional private reason'}}));
+    assert.match(mails(hostAddress).at(-1).text,/Reason: Fictional private reason/);
+    const everything=async(id,addresses)=>(await db.query('SELECT recipient, subject, message, html_message, calendar_file FROM booking_email WHERE booking_id=$1 AND recipient=ANY($2)',[id,addresses])).rows;
+    for(const mail of await everything(created.id,[guestAddress,one,two,three,later]))assert.ok(!JSON.stringify(mail).includes('private reason'),mail.recipient);
+    assert.ok(!(await (await visitor.get('/booking/with/'+ownPage(one))).text()).includes('private reason'));
     assert.deepEqual([one,two,three,later].map(address=>mails(address).length),[3,2,2,2]);
     assert.match(mails(one).at(-1).text,/^Booking cancelled/);assert.equal(mails(email('cycle-0')).length,1);
     assert.equal((await visitor.post(path+'/people',{data:{people:[email('too-late')]}})).status(),409);
+
+    // The host's reason is for the guest alone. A name never becomes a link.
+    const other=email('bring-second'),brought=email('bring-reason'),second={...input(longEvent.slug,at(3,13),'bring-second'),name:'Win at evil-shop.example',people:[brought]};
+    await data(await postBooking(second),202);const held=await data(await postBooking({...second,verificationCode:readCode(other)}),201);
+    assert.match(mails(brought)[0].text,/Win at evil-shop\. example/);for(const mail of await everything(held.id,[brought,other,hostAddress]))assert.doesNotMatch(JSON.stringify(mail),/evil-shop\.example/,mail.recipient);
+
+    // One guest uses up a tenth of what the host has for this, whatever stands after a plus, and is told who got nothing.
+    const reserved=(await db.query("SELECT split_part(id,':',2) AS guest, id FROM booking_notification_reservation WHERE recipient=$1 AND id LIKE 'brought:%'",[brought])).rows[0];
+    await db.query("INSERT INTO booking_notification_reservation (id,host_id,recipient,expires_at) SELECT 'brought:'||$1||':full-'||n,$2,'filler-'||n||'@example.invalid',(now() at time zone 'UTC')+interval '1 hour' FROM generate_series(1,19) n",[reserved.guest,host.id]);
+    const unlucky=email('bring-unlucky'),secondPath='/api/public/bookings/'+held.confirmationToken;
+    await data(await visitor.post(secondPath+'/people',{data:{people:[unlucky]}}));assert.equal(mails(unlucky).length,0);
+    await guest.goto(origin.origin+'/booking/'+held.confirmationToken);
+    await expect(guest.getByRole('listitem').filter({hasText:unlucky})).toContainText('Our latest email didn’t go out to them.');
+    await expect(guest.getByRole('listitem').filter({hasText:brought})).not.toContainText('didn’t go out');
+    const plus={...input(longEvent.slug,at(3,15),'bring-second'),email:other.replace('@','+more@'),people:[email('bring-plus')]};
+    await data(await postBooking(plus),202);const more=await data(await postBooking({...plus,verificationCode:readCode(plus.email)}),201);assert.equal(mails(email('bring-plus')).length,0,'The same mailbox');
+    const third={...input(longEvent.slug,at(3,11),'bring-third'),people:[email('bring-lucky')]};
+    await data(await postBooking(third),202);const lucky=await data(await postBooking({...third,verificationCode:readCode(email('bring-third'))}),201);assert.equal(mails(email('bring-lucky')).length,1,'Other guests still can');
+    await db.query("DELETE FROM booking_notification_reservation WHERE id LIKE '%:full-%'");
+    await data(await owner.post(`/api/bookings/${held.id}/cancel`,{data:{reason:'Fictional host reason'}}));
+    assert.match(mails(other).at(-1).text,/Reason: Fictional host reason/);assert.match(mails(brought).at(-1).text,/^Booking cancelled/);assert.doesNotMatch(mails(brought).at(-1).text,/Reason|host reason/);
+    for(const booked of [more,lucky])await data(await visitor.post('/api/public/bookings/'+booked.confirmationToken+'/cancel',{data:{}}));
 
     // Booked alone and without a code: the code comes first, once somebody is added.
     const alone=await data(await postBooking({...input(longEvent.slug,at(3,11),'bring-alone')}),201),alonePath='/api/public/bookings/'+alone.confirmationToken+'/people',added=email('bring-after');

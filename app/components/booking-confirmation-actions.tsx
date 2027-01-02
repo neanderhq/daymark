@@ -14,12 +14,13 @@ export type BookingMode = "idle" | "cancel" | "move" | "place";
 type Authorization = { kind: "invitee"; token: string } | { kind: "host"; bookingId: string };
 
 /** Move or cancel a meeting, for the host and for the guest. */
-export function BookingActions({ authorization, username, eventSlug, durationMinutes, timezone, horizonDays, initial = "idle", onMove }: {
+export function BookingActions({ authorization, username, eventSlug, durationMinutes, timezone, horizonDays, initial = "idle", also, onMove }: {
   authorization: Authorization;
   /** Empty when the times of this meeting are fixed. */
   username: string | null;
   eventSlug: string; durationMinutes: number; timezone: string; horizonDays: number | null;
   initial?: BookingMode;
+  /** Who else is in it: guests of a poll, or people the guest brought. */ also?: "guests" | "brought";
   /** Opens the new times somewhere else instead of here. */ onMove?: () => void;
 }) {
   const router = useRouter();
@@ -57,7 +58,7 @@ export function BookingActions({ authorization, username, eventSlug, durationMin
           <AlertDialogTitle>Cancel this meeting?</AlertDialogTitle>
           <AlertDialogDescription>The time becomes free again. This cannot be undone.</AlertDialogDescription>
         </AlertDialogHeader>
-        <TextArea id={`${id}-reason`} label="Reason" optional rows={3} maxLength={500} value={reason} onChange={event => setReason(event.target.value)} hint={host ? "The guest can read it." : "The host can read it."} />
+        <TextArea id={`${id}-reason`} label="Reason" optional rows={3} maxLength={500} value={reason} onChange={event => setReason(event.target.value)} hint={host ? also === "guests" ? "All guests can read it." : `The guest can read it.${also === "brought" ? " The people they brought can’t." : ""}` : "Only the host can read it."} />
         {error && <ErrorField>{error}</ErrorField>}
         <AlertDialogFooter>
           <AlertDialogCancel disabled={pending}>Keep meeting</AlertDialogCancel>

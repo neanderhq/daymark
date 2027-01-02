@@ -37,10 +37,10 @@ export function SaveFoot(props: Parameters<typeof SaveWords>[0]) {
   return <div data-setting-foot=""><SaveWords {...props} /></div>;
 }
 
-export function SaveWords({ save, unsaved, action }: { save: Save; unsaved: boolean; action: string }) {
+export function SaveWords({ save, unsaved, ready = unsaved, action }: { save: Save; unsaved: boolean; /** When saving makes sense without a change. */ ready?: boolean; action: string }) {
   return <>
     {save.problem ? <p role="alert">{save.problem.text}</p> : unsaved && <p>You have changes that are not saved.</p>}
-    <Button type="submit" disabled={save.saving || !unsaved}>{save.saving ? "Saving…" : action}</Button>
+    <Button type="submit" disabled={save.saving || !ready}>{save.saving ? "Saving…" : action}</Button>
   </>;
 }
 

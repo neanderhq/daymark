@@ -16,9 +16,9 @@ export function reminderReservationId(emailId: string) {
   return `reminder:${emailId}`;
 }
 
-/** Says who brought somebody, without their address. */
+/** Says who brought somebody, without their address. One mailbox counts once, whatever stands after a plus. */
 export function broughtReservationId(guest: string, id: string) {
-  return `brought:${createHmac("sha256", process.env.DAYMARK_APP_SECRET ?? "").update("daymark.brought:" + guest).digest("hex").slice(0, 24)}:${id}`;
+  return `brought:${createHmac("sha256", process.env.DAYMARK_APP_SECRET ?? "").update("daymark.brought:" + guest.toLowerCase().replace(/\+[^@]*(?=@)/, "")).digest("hex").slice(0, 24)}:${id}`;
 }
 
 export async function retireReminderReservations(transaction: Pick<DbTransaction, "update">, ids: string[]) {
@@ -66,7 +66,7 @@ export async function reserveBookingNotifications(
   const guests = pool === "guest", brought = pool === "brought", guestMail = like(table.id, "guest:%");
   const guestReminder = sql`exists (select 1 from ${bookingEmail} join ${booking} on ${booking.id} = ${bookingEmail.bookingId}
     where 'reminder:' || ${bookingEmail.id} = ${table.id} and ${booking.pollId} is null)`;
-  // People a guest brought never use up what others need, and one guest can't write to many.
+  // People a guest brought never use up what others need, and one guest gets a tenth of it at most.
   const broughtMail = like(table.id, "brought:%"), sameGuest = brought ? like(table.id, reservations[0].id.split(":").slice(0, 2).join(":") + ":%") : sql`false`;
   const host = and(eq(table.hostId, hostId), brought ? broughtMail : guests ? guestMail : sql`not (${guestMail} or ${guestReminder} or ${broughtMail})`);
   const mailbox = and(eq(table.recipient, recipient), brought ? broughtMail : and(notLike(table.id, "brought:%"), guests ? notLike(table.id, "reminder:%") : undefined));
@@ -79,10 +79,10 @@ export async function reserveBookingNotifications(
     or(host, mailbox, sameGuest),
     notInArray(table.id, reservations.map(({ id }) => id)),
   ));
-  const hostLimit = brought ? 100 : guests ? 300 : configuredLimit(process.env.DAYMARK_UNVERIFIED_BOOKING_HOST_LIMIT, 20);
+  const hostLimit = brought ? 200 : guests ? 300 : configuredLimit(process.env.DAYMARK_UNVERIFIED_BOOKING_HOST_LIMIT, 20);
   const recipientLimit = guests ? 10 : configuredLimit(process.env.DAYMARK_UNVERIFIED_BOOKING_RECIPIENT_LIMIT, 4);
   const wanted = guests ? reservations.filter(({ scheduledFor }) => !scheduledFor).length : reservations.length;
-  if (usage.host + wanted > hostLimit || usage.recipient + wanted > recipientLimit || (brought && usage.guest + wanted > 40)) return false;
+  if (usage.host + wanted > hostLimit || usage.recipient + wanted > recipientLimit || (brought && usage.guest + wanted > 20)) return false;
 
   // Keep outstanding reminders charged until a full window after their planned delivery.
   await transaction.insert(table).values(reservations.map(({ id, scheduledFor }) => ({
